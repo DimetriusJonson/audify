@@ -21,6 +21,7 @@ gloo-storage = "0.4"
 gloo-timers = { version = "0.3", features = ["futures"] }
 http = "1"
 http-body = "1"
+imagesize = { version = "0.15", default-features = false, features = ["bmp", "gif", "jpeg", "png", "tiff", "webp"] }
 js-sys = "0.3"
 leptos = { version = "0.8", default-features = false }
 leptos_meta = "0.8"

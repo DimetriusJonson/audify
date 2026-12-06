@@ -119,11 +119,152 @@ async fn scan_filters_hidden_dirs_and_extensions() {
     write_wav(&source.join(".hidden").join("secret.wav"), 1);
     write_wav(&source.join("$RECYCLE.BIN").join("junk.wav"), 1);
     std::fs::write(source.join("readme.txt"), b"x").unwrap();
+    write_png(&source.join("cover.png"), 100, 100);
+    write_png(&source.join(".hidden").join("cover.png"), 100, 100);
 
     let cancel = std::sync::atomic::AtomicBool::new(false);
-    let entries = model::importer::scan::scan_audio_files(&source, &cancel).unwrap();
-    assert_eq!(entries.len(), 1);
-    assert!(entries[0].path.ends_with("ok.wav"));
+    let scan = model::importer::scan::scan_tree(&source, &cancel).unwrap();
+    assert_eq!(scan.audio.len(), 1);
+    assert!(scan.audio[0].path.ends_with("ok.wav"));
+
+    // Sidecar images are grouped by folder; hidden folders stay skipped.
+    assert_eq!(scan.images.get(&source).map(Vec::len), Some(1));
+    assert!(!scan.images.contains_key(&source.join(".hidden")));
+}
+
+/// Writes a WAV carrying an ID3v2.3 "id3 " chunk with an album tag — the way rips
+/// often store tags inside WAV files, and what lofty reads back.
+fn write_wav_with_album(path: &Path, album: &str) {
+    let sample_rate: u32 = 8000;
+    let data_len = sample_rate; // one second of silence
+
+    // One TALB frame (album), encoding 0 = ISO-8859-1.
+    let text = album.as_bytes();
+    let mut frames = Vec::new();
+    frames.extend_from_slice(b"TALB");
+    frames.extend_from_slice(&(text.len() as u32 + 3).to_be_bytes()); // size + flags + encoding
+    frames.extend_from_slice(&[0u8; 2]); // flags
+    frames.push(0u8); // ISO-8859-1
+    frames.extend_from_slice(text);
+
+    // ID3v2 header with a synchsafe size of the frame section.
+    let synchsafe = |n: usize| -> [u8; 4] {
+        [
+            ((n >> 21) & 0x7f) as u8,
+            ((n >> 14) & 0x7f) as u8,
+            ((n >> 7) & 0x7f) as u8,
+            (n & 0x7f) as u8,
+        ]
+    };
+    let mut id3 = Vec::new();
+    id3.extend_from_slice(b"ID3");
+    id3.extend_from_slice(&[3, 0]); // v2.3.0
+    id3.extend_from_slice(&[0u8]); // flags
+    id3.extend_from_slice(&synchsafe(frames.len()));
+    id3.extend_from_slice(&frames);
+    if id3.len() % 2 == 1 {
+        id3.push(0); // RIFF chunks are padded to an even size.
+    }
+
+    let riff_size = 4 + (8 + id3.len()) + (8 + 16) + (8 + data_len as usize);
+    let mut out = Vec::new();
+    out.extend_from_slice(b"RIFF");
+    out.extend_from_slice(&(riff_size as u32).to_le_bytes());
+    out.extend_from_slice(b"WAVE");
+    out.extend_from_slice(b"id3 ");
+    out.extend_from_slice(&(id3.len() as u32).to_le_bytes());
+    out.extend_from_slice(&id3);
+    out.extend_from_slice(b"fmt ");
+    out.extend_from_slice(&16u32.to_le_bytes());
+    out.extend_from_slice(&1u16.to_le_bytes()); // PCM
+    out.extend_from_slice(&1u16.to_le_bytes()); // mono
+    out.extend_from_slice(&sample_rate.to_le_bytes());
+    out.extend_from_slice(&sample_rate.to_le_bytes());
+    out.extend_from_slice(&1u16.to_le_bytes()); // block align
+    out.extend_from_slice(&8u16.to_le_bytes()); // bits per sample
+    out.extend_from_slice(b"data");
+    out.extend_from_slice(&data_len.to_le_bytes());
+    out.extend_from_slice(&vec![128u8; data_len as usize]);
+
+    std::fs::write(path, out).unwrap();
+}
+
+/// Minimal PNG: signature + IHDR with the given dimensions. The importer only probes
+/// headers for the square check, it never decodes the pixels.
+fn write_png(path: &Path, width: u32, height: u32) {
+    let mut bytes = Vec::new();
+    bytes.extend_from_slice(b"\x89PNG\r\n\x1a\n");
+    bytes.extend_from_slice(&13u32.to_be_bytes());
+    bytes.extend_from_slice(b"IHDR");
+    bytes.extend_from_slice(&width.to_be_bytes());
+    bytes.extend_from_slice(&height.to_be_bytes());
+    std::fs::write(path, bytes).unwrap();
+}
+
+#[tokio::test]
+async fn folder_images_become_album_cover_with_front_priority() {
+    let paths = temp_paths("cover-front");
+    let source = paths.data_dir.join("source");
+    let album_dir = source.join("My Album");
+    std::fs::create_dir_all(&album_dir).unwrap();
+    write_wav_with_album(&album_dir.join("01 - song.wav"), "My Album");
+
+    // None of the images is square; `front` still wins by name.
+    write_png(&album_dir.join("a_back.png"), 800, 400);
+    write_png(&album_dir.join("fRONT.png"), 900, 300);
+
+    let job = run_import(&paths, &source).await;
+    assert_eq!(job.status, "done");
+    assert_eq!(job.imported, 1);
+
+    let pool = db::create_pool(&paths).await.unwrap();
+    let cover: (Option<String>,) =
+        sqlx::query_as("SELECT cover_path FROM albums").fetch_one(&pool).await.unwrap();
+    let cover = cover.0.expect("album has a cover");
+    assert!(cover.starts_with("covers/albums/"));
+
+    let stored = std::fs::read(paths.data_dir.join(&cover)).unwrap();
+    assert_eq!(stored, std::fs::read(album_dir.join("fRONT.png")).unwrap());
+}
+
+#[tokio::test]
+async fn folder_images_fall_back_to_square_then_order() {
+    let paths = temp_paths("cover-square");
+    let source = paths.data_dir.join("source");
+    let album_dir = source.join("Other Album");
+    std::fs::create_dir_all(&album_dir).unwrap();
+    write_wav_with_album(&album_dir.join("song.wav"), "Other Album");
+
+    // No front: the square image beats the one that comes first in order.
+    write_png(&album_dir.join("a_wide.png"), 800, 400);
+    write_png(&album_dir.join("z_square.png"), 500, 500);
+
+    let job = run_import(&paths, &source).await;
+    assert_eq!(job.imported, 1);
+
+    let pool = db::create_pool(&paths).await.unwrap();
+    let cover: (Option<String>,) =
+        sqlx::query_as("SELECT cover_path FROM albums").fetch_one(&pool).await.unwrap();
+    let stored = std::fs::read(paths.data_dir.join(cover.0.unwrap())).unwrap();
+    assert_eq!(stored, std::fs::read(album_dir.join("z_square.png")).unwrap());
+}
+
+#[tokio::test]
+async fn unrelated_folder_name_ignores_images() {
+    let paths = temp_paths("cover-unrelated");
+    let source = paths.data_dir.join("source");
+    let album_dir = source.join("Random Stuff");
+    std::fs::create_dir_all(&album_dir).unwrap();
+    write_wav_with_album(&album_dir.join("song.wav"), "My Album");
+    write_png(&album_dir.join("front.png"), 500, 500);
+
+    let job = run_import(&paths, &source).await;
+    assert_eq!(job.imported, 1);
+
+    let pool = db::create_pool(&paths).await.unwrap();
+    let cover: (Option<String>,) =
+        sqlx::query_as("SELECT cover_path FROM albums").fetch_one(&pool).await.unwrap();
+    assert_eq!(cover.0, None);
 }
 
 #[tokio::test]

@@ -1,3 +1,4 @@
+pub mod covers;
 pub mod event_bus;
 pub mod scan;
 pub mod tags;
@@ -7,6 +8,10 @@ use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 
+use covers::{folder_matches_album, pick_cover};
+use event_bus::ImportEvents;
+use scan::scan_tree;
+use tags::{AudioMeta, read_audio_meta, sanitize_year};
 use tracing::{info, warn};
 
 use crate::config::AppPaths;
@@ -15,11 +20,11 @@ use crate::error::AppError;
 use crate::models::{ImportEvent, ImportJob, now_rfc3339};
 use crate::repo;
 use crate::sanitize::{sanitize_component, unique_path};
-use event_bus::ImportEvents;
-use scan::scan_audio_files;
-use tags::{AudioMeta, read_audio_meta, sanitize_year};
 
 const AUDIO_EXTS: &[&str] = &["mp3", "flac", "ogg", "opus", "wav", "m4a", "aac", "wma"];
+
+/// Extensions of sidecar images next to the audio files; they may be album artwork.
+const IMAGE_EXTS: &[&str] = &["jpg", "jpeg", "png", "webp", "bmp", "gif", "tiff", "tif"];
 
 const UNKNOWN_ARTIST: &str = "Неизвестный артист";
 const SINGLES_ALBUM: &str = "Синглы";
@@ -124,15 +129,15 @@ impl ImportManager {
         repo::imports::mark_running(&self.pool, job_id).await.map_err(|e| e.to_string())?;
         self.broadcast(job_id).await;
 
-        let files = scan_audio_files(source, cancel).map_err(|e| e.to_string())?;
-        let total = files.len() as i64;
+        let scan = scan_tree(source, cancel).map_err(|e| e.to_string())?;
+        let total = scan.audio.len() as i64;
 
         let mut processed: i64 = 0;
         let mut imported: i64 = 0;
         let mut skipped: i64 = 0;
         let mut failed: i64 = 0;
 
-        for (index, entry) in files.into_iter().enumerate() {
+        for (index, entry) in scan.audio.into_iter().enumerate() {
             if cancel.load(Ordering::Relaxed) {
                 repo::imports::set_status(&self.pool, job_id, "canceled")
                     .await
@@ -141,7 +146,14 @@ impl ImportManager {
             }
 
             let current = entry.path.display().to_string();
-            let outcome = self.import_file(&entry.path).await;
+            // Images from the track's own folder may be the album artwork.
+            let sidecars = entry
+                .path
+                .parent()
+                .and_then(|dir| scan.images.get(dir))
+                .map(Vec::as_slice)
+                .unwrap_or_default();
+            let outcome = self.import_file(&entry.path, sidecars).await;
 
             match outcome {
                 FileOutcome::Imported => imported += 1,
@@ -170,7 +182,7 @@ impl ImportManager {
 
     /// One file end-to-end: hash, tags, copy, DB transaction. A failure on a single
     /// file is counted, never fatal for the job.
-    async fn import_file(&self, source: &Path) -> FileOutcome {
+    async fn import_file(&self, source: &Path, sidecars: &[PathBuf]) -> FileOutcome {
         let file_hash = match tokio::fs::read(source).await {
             Ok(bytes) => {
                 let hash = blake3::hash(&bytes).to_hex().to_string();
@@ -183,7 +195,7 @@ impl ImportManager {
             Err(e) => return FileOutcome::Failed(e.to_string()),
         };
 
-        match self.process_file(source, &file_hash).await {
+        match self.process_file(source, &file_hash, sidecars).await {
             Ok(inserted) if inserted => {
                 info!(file = %source.display(), "track imported");
                 FileOutcome::Imported
@@ -201,7 +213,12 @@ impl ImportManager {
         Ok(existing.is_some())
     }
 
-    async fn process_file(&self, source: &Path, file_hash: &str) -> Result<bool, AppError> {
+    async fn process_file(
+        &self,
+        source: &Path,
+        file_hash: &str,
+        sidecars: &[PathBuf],
+    ) -> Result<bool, AppError> {
         let bytes = std::fs::read(source)?;
         let meta = read_audio_meta(&bytes)?;
 
@@ -242,8 +259,10 @@ impl ImportManager {
             return Err(AppError::Io(e));
         }
 
-        // Cover: named after the file hash so a re-import finds it without tags.
-        let cover_rel = self.write_cover(&meta, file_hash);
+        // Cover: sidecar image from a relevant folder first, else the embedded picture.
+        let cover_rel = self
+            .folder_cover(source, &meta, sidecars)
+            .or_else(|| self.write_cover(&meta, file_hash));
 
         let rel_path = dest
             .strip_prefix(&self.paths.data_dir)
@@ -273,20 +292,47 @@ impl ImportManager {
         Ok(inserted)
     }
 
+    /// Images next to the tracks are the album artwork when the folder name matches
+    /// the album tag; the picked image (`front.*` → square → first) becomes the
+    /// album cover.
+    fn folder_cover(
+        &self,
+        source: &Path,
+        meta: &AudioMeta,
+        sidecars: &[PathBuf],
+    ) -> Option<String> {
+        let album = meta.album.as_deref()?;
+        let folder = source.parent()?.file_name()?.to_string_lossy();
+        if !folder_matches_album(&folder, album) {
+            return None;
+        }
+
+        let image = pick_cover(sidecars)?;
+        let bytes = std::fs::read(&image).ok()?;
+        let name = blake3::hash(&bytes).to_hex().to_string();
+        let ext = image.extension().and_then(|e| e.to_str()).map(str::to_lowercase);
+        self.store_cover(&name, ext.as_deref(), &bytes)
+    }
+
     /// Extracts the first embedded picture into `covers/`, returns its path relative
     /// to the data dir.
     fn write_cover(&self, meta: &AudioMeta, file_hash: &str) -> Option<String> {
         let picture = meta.picture.as_ref()?;
-        let ext =
-            picture.mime_ext.as_deref().filter(|e| !e.is_empty() && e.len() <= 5).unwrap_or("img");
+        self.store_cover(file_hash, picture.mime_ext.as_deref(), &picture.data)
+    }
+
+    /// Stores cover bytes under `covers/albums/<name>.<ext>`, returns the path
+    /// relative to the data dir. Hash-based naming lets a re-import reuse the file.
+    fn store_cover(&self, name: &str, ext: Option<&str>, data: &[u8]) -> Option<String> {
+        let ext = ext.filter(|e| !e.is_empty() && e.len() <= 5).unwrap_or("img");
         let dir = self.paths.covers_dir.join("albums");
         std::fs::create_dir_all(&dir).ok()?;
-        let name = format!("{file_hash}.{ext}");
-        let path = dir.join(&name);
+        let file_name = format!("{name}.{ext}");
+        let path = dir.join(&file_name);
         if !path.exists() {
-            std::fs::write(&path, &picture.data).ok()?;
+            std::fs::write(&path, data).ok()?;
         }
-        Some(format!("covers/albums/{name}"))
+        Some(format!("covers/albums/{file_name}"))
     }
 
     /// artist → album → track in one transaction; `false` when the track already exists.

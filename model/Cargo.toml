@@ -7,6 +7,7 @@ edition.workspace = true
 blake3.workspace = true
 chrono.workspace = true
 dirs.workspace = true
+imagesize.workspace = true
 lofty.workspace = true
 serde.workspace = true
 sqlx.workspace = true
