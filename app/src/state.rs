@@ -242,6 +242,8 @@ impl PlayerState {
             Some("one") => RepeatMode::One,
             _ => RepeatMode::Off,
         };
+        // Offsets from the right/bottom edges, so the default lands in the
+        // bottom-right corner of the viewport.
         let (panel_x, panel_y): (i32, i32) = LocalStorage::get(PANEL_POS_KEY).unwrap_or((24, 24));
 
         PlayerState {
@@ -376,6 +378,11 @@ impl PlayerState {
         self.repeat
     }
 
+    /// The playlist the current queue came from, if any.
+    pub fn context_playlist(&self) -> RwSignal<Option<i64>> {
+        self.context_playlist
+    }
+
     pub fn position_ms(&self) -> RwSignal<u64> {
         self.position_ms
     }
@@ -444,6 +451,11 @@ impl PlayerState {
         if self.is_playing.get_untracked() {
             let _ = audio.pause();
         } else {
+            // Resuming while the panel is closed brings it back.
+            if !self.panel_visible.get_untracked() {
+                self.panel_visible.set(true);
+                let _ = LocalStorage::set(PANEL_VISIBLE_KEY, true);
+            }
             self.play_promise(audio.play());
         }
     }
@@ -569,9 +581,11 @@ impl PlayerState {
     pub fn close_panel(&self) {
         self.panel_visible.set(false);
         let _ = LocalStorage::set(PANEL_VISIBLE_KEY, false);
+        // Closing the panel stops the music, not just hides the controls.
         if let Some(audio) = self.audio.get() {
             let _ = audio.pause();
         }
+        self.is_playing.set(false);
     }
 
     // -- audio element -----------------------------------------------------------

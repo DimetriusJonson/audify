@@ -24,6 +24,8 @@ fn drag_panel(player: Arc<PlayerState>) -> Arc<dyn Fn(web_sys::PointerEvent) + S
     let base_y = AtomicI32::new(0);
     let dragging = AtomicBool::new(false);
 
+    // The panel is anchored to the right/bottom edges, so dragging right or up
+    // shrinks the offsets.
     Arc::new(move |e: web_sys::PointerEvent| match e.type_().as_str() {
         "pointerdown" => {
             dragging.store(true, Ordering::Relaxed);
@@ -41,8 +43,8 @@ fn drag_panel(player: Arc<PlayerState>) -> Arc<dyn Fn(web_sys::PointerEvent) + S
             let dx = e.client_x() - start_x.load(Ordering::Relaxed);
             let dy = e.client_y() - start_y.load(Ordering::Relaxed);
             let (vw, vh) = viewport();
-            let x = (base_x.load(Ordering::Relaxed) + dx).clamp(8, (vw - 120).max(8));
-            let y = (base_y.load(Ordering::Relaxed) + dy).clamp(8, (vh - 60).max(8));
+            let x = (base_x.load(Ordering::Relaxed) - dx).clamp(8, (vw - 120).max(8));
+            let y = (base_y.load(Ordering::Relaxed) - dy).clamp(8, (vh - 60).max(8));
             player.panel_x.set(x);
             player.panel_y.set(y);
         }
@@ -98,7 +100,7 @@ pub fn PlayerPanel(player: Arc<PlayerState>) -> impl IntoView {
                 if visible.get() { "fade-in" } else { "hidden" }
             )
             style=move || format!(
-                "left: {}px; top: {}px;",
+                "right: {}px; bottom: {}px;",
                 style_player.panel_x.get(),
                 style_player.panel_y.get()
             )

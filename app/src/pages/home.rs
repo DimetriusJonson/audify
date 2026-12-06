@@ -7,10 +7,10 @@ use leptos::prelude::*;
 use crate::api::{self, ArtistWithCounts, PlaylistSummary, RecentPlayed};
 use crate::components::cards::{AlbumCard, ArtistCard, CardShelf, PlaylistCard, Section};
 use crate::components::ui::{EmptyState, SectionTitle, Spinner};
-use crate::state::ToastStore;
+use crate::state::{PlayerState, ToastStore};
 
 #[component]
-pub fn HomePage(toasts: Arc<ToastStore>) -> impl IntoView {
+pub fn HomePage(player: Arc<PlayerState>, toasts: Arc<ToastStore>) -> impl IntoView {
     let (recent, set_recent) = signal(Option::<RecentPlayed>::None);
     let (artists, set_artists) = signal(Option::<Vec<ArtistWithCounts>>::None);
     let (playlists, set_playlists) = signal(Option::<Vec<PlaylistSummary>>::None);
@@ -61,6 +61,12 @@ pub fn HomePage(toasts: Arc<ToastStore>) -> impl IntoView {
     let create_for_recent = create_playlist.clone();
     let create_for_playlists = create_playlist.clone();
 
+    // Each shelf renders its cards inside its own view closure, so every closure
+    // needs its own handle of the shared player.
+    let recent_player = player.clone();
+    let artists_player = player.clone();
+    let playlists_player = player.clone();
+
     view! {
         <div class="flex flex-col gap-10">
             {move || match recent.get() {
@@ -91,56 +97,47 @@ pub fn HomePage(toasts: Arc<ToastStore>) -> impl IntoView {
                         _ => ().into_any(),
                     }
                 }
-                Some(recent) => view! {
-                    <section>
-                        <SectionTitle>"Недавние"</SectionTitle>
-                        <div class="flex flex-col gap-6">
-                            {(!recent.albums.is_empty()).then(|| view! {
-                                <div>
-                                    <p class="mb-3 text-sm font-medium text-ink-muted">"Альбомы"</p>
-                                    <CardShelf>
-                                        {recent.albums.iter().cloned()
-                                            .map(|album| view! { <AlbumCard album /> })
-                                            .collect_view()}
-                                    </CardShelf>
-                                </div>
-                            })}
-                            {(!recent.artists.is_empty()).then(|| view! {
-                                <div>
-                                    <p class="mb-3 text-sm font-medium text-ink-muted">"Артисты"</p>
-                                    <CardShelf>
-                                        {recent.artists.iter().cloned()
-                                            .map(|artist| view! { <ArtistCard artist /> })
-                                            .collect_view()}
-                                    </CardShelf>
-                                </div>
-                            })}
-                            {(!recent.playlists.is_empty()).then(|| view! {
-                                <div>
-                                    <p class="mb-3 text-sm font-medium text-ink-muted">"Плейлисты"</p>
-                                    <CardShelf>
-                                        {recent.playlists.iter().cloned()
-                                            .map(|playlist| view! { <PlaylistCard playlist /> })
-                                            .collect_view()}
-                                    </CardShelf>
-                                </div>
-                            })}
-                        </div>
-                    </section>
+                Some(recent) => {
+                    // All three kinds share one wrapped row. Cards are collected
+                    // up front: a component's children get wrapped in a `move`
+                    // closure, which would otherwise capture `recent_player` out
+                    // of the outer reactive closure and break FnMut.
+                    let mut cards: Vec<AnyView> = Vec::new();
+                    cards.extend(recent.albums.iter().cloned()
+                        .map(|album| view! { <AlbumCard album player=recent_player.clone() /> }.into_any()));
+                    cards.extend(recent.artists.iter().cloned()
+                        .map(|artist| view! { <ArtistCard artist player=recent_player.clone() /> }.into_any()));
+                    cards.extend(recent.playlists.iter().cloned()
+                        .map(|playlist| view! { <PlaylistCard playlist player=recent_player.clone() /> }.into_any()));
+                    view! {
+                        <section>
+                            <SectionTitle>"Недавние"</SectionTitle>
+                            <CardShelf wrap=true>{cards.into_iter().collect_view()}</CardShelf>
+                        </section>
+                    }
+                    .into_any()
                 }
-                .into_any(),
             }}
 
             {move || artists.get().and_then(|list| {
-                (!list.is_empty()).then(|| view! {
-                    <Section title="Артисты">
-                        {list.into_iter().map(|artist| view! { <ArtistCard artist /> }).collect_view()}
-                    </Section>
+                (!list.is_empty()).then(|| {
+                    // Collected up front so the component-children `move`
+                    // closure does not capture `artists_player` out of the
+                    // outer reactive closure.
+                    let cards = list.into_iter()
+                        .map(|artist| view! { <ArtistCard artist player=artists_player.clone() /> })
+                        .collect_view();
+                    view! {
+                        <Section title="Артисты">{cards}</Section>
+                    }
                 })
             })}
 
             {move || {
                 let create = create_for_playlists.clone();
+                // The inner shelf closure is stored reactively, so it needs its
+                // own owned handle of the player.
+                let cards_player = playlists_player.clone();
                 Some(view! {
                     <Section title="Плейлисты">
                         <button
@@ -158,7 +155,7 @@ pub fn HomePage(toasts: Arc<ToastStore>) -> impl IntoView {
                                 .get()
                                 .unwrap_or_default()
                                 .into_iter()
-                                .map(|playlist| view! { <PlaylistCard playlist /> })
+                                .map(|playlist| view! { <PlaylistCard playlist player=cards_player.clone() /> })
                                 .collect_view()
                         }}
                     </Section>

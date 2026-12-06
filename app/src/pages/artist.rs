@@ -80,12 +80,18 @@ pub fn ArtistPage(player: Arc<PlayerState>, toasts: Arc<ToastStore>) -> impl Int
                                 on_play=on_play
                             />
 
-                            {(!albums.is_empty()).then(|| view! {
-                                <div class="mb-10">
-                                    <Section title="Альбомы">
-                                        {albums.into_iter().map(|album| view! { <AlbumCard album /> }).collect_view()}
-                                    </Section>
-                                </div>
+                            {(!albums.is_empty()).then(|| {
+                                // Collected up front so the component-children
+                                // `move` closure does not capture `player` out
+                                // of the outer reactive closure.
+                                let cards = albums.into_iter()
+                                    .map(|album| view! { <AlbumCard album player=player.clone() /> })
+                                    .collect_view();
+                                view! {
+                                    <div class="mb-10">
+                                        <Section title="Альбомы">{cards}</Section>
+                                    </div>
+                                }
                             })}
 
                             <TrackTable player=player.clone() tracks=tracks show_album=true />

@@ -1,25 +1,123 @@
 //! Horizontal-scroll card shelves used on the home page and detail pages.
 
+use std::sync::Arc;
+
 use leptos::prelude::*;
 use leptos_router::components::A;
 
-use crate::api::{AlbumWithArtist, ArtistWithCounts, PlaylistSummary};
+use crate::api::{self, AlbumWithArtist, ArtistWithCounts, PlaylistSummary};
 use crate::components::cover::Cover;
+use crate::components::icons::{IconPause, IconPlay};
+use crate::state::PlayerState;
+
+/// What a card's Play button loads when pressed: the collection's first track.
+#[derive(Clone, Copy)]
+enum CardQueue {
+    Artist(i64),
+    Album(i64),
+    Playlist(i64),
+}
+
+/// The centred Play/Pause button on a card. While the card's own collection is
+/// the one on the decks it shows Pause and stops pulsing; pressing it then
+/// toggles playback. Otherwise it fetches the collection's tracks, starts the
+/// first one — which opens the player panel — and attributes playlist queues.
+#[component]
+fn CardPlayButton(player: Arc<PlayerState>, queue: CardQueue) -> impl IntoView {
+    let current = player.current();
+    let is_playing = player.is_playing();
+    let context_playlist = player.context_playlist();
+
+    // Is this card's collection the one currently loaded? Shared as an Arc so
+    // every reactive closure below can hold its own owned, 'static handle.
+    let is_on_decks: Arc<dyn Fn() -> bool + Send + Sync> = Arc::new(move || match queue {
+        CardQueue::Artist(artist_id) => {
+            current.get().as_ref().is_some_and(|t| t.artist_id == artist_id)
+        }
+        CardQueue::Album(album_id) => {
+            current.get().as_ref().is_some_and(|t| t.album_id == Some(album_id))
+        }
+        CardQueue::Playlist(playlist_id) => context_playlist.get() == Some(playlist_id),
+    });
+
+    let on_click = {
+        let is_on_decks = Arc::clone(&is_on_decks);
+        move |e: web_sys::MouseEvent| {
+            // The card is a link: the button must not navigate away.
+            e.stop_propagation();
+            e.prevent_default();
+            if is_on_decks() {
+                player.toggle_play();
+                return;
+            }
+            let player = player.clone();
+            wasm_bindgen_futures::spawn_local(async move {
+                let loaded = match queue {
+                    CardQueue::Artist(id) => {
+                        api::get_artist(id).await.ok().map(|d| (d.tracks, None))
+                    }
+                    CardQueue::Album(id) => api::get_album(id).await.ok().map(|d| (d.tracks, None)),
+                    CardQueue::Playlist(id) => {
+                        api::get_playlist(id).await.ok().map(|d| (d.tracks, Some(id)))
+                    }
+                };
+                if let Some((tracks, playlist_id)) = loaded {
+                    player.play_context(tracks, 0, true, playlist_id);
+                }
+            });
+        }
+    };
+
+    let decks_for_class = Arc::clone(&is_on_decks);
+    let decks_for_label = Arc::clone(&is_on_decks);
+    let decks_for_icon = Arc::clone(&is_on_decks);
+
+    view! {
+        <button
+            class=move || {
+                let playing = decks_for_class() && is_playing.get();
+                format!(
+                    "absolute left-1/2 top-1/2 flex h-11 w-11 -translate-x-1/2 -translate-y-1/2 items-center justify-center rounded-full bg-primary text-primary-ink transition-transform hover:scale-105{}",
+                    if playing { "" } else { " play-pulse" },
+                )
+            }
+            aria-label=move || {
+                if decks_for_label() && is_playing.get() {
+                    "Пауза"
+                } else {
+                    "Играть"
+                }
+            }
+            on:click=on_click
+        >
+            {move || {
+                if decks_for_icon() && is_playing.get() {
+                    view! { <IconPause class="h-5 w-5" /> }.into_any()
+                } else {
+                    view! { <IconPlay class="h-5 w-5" /> }.into_any()
+                }
+            }}
+        </button>
+    }
+}
 
 #[component]
-pub fn AlbumCard(album: AlbumWithArtist) -> impl IntoView {
+pub fn AlbumCard(album: AlbumWithArtist, player: Arc<PlayerState>) -> impl IntoView {
     let title = album.title.clone();
     let title_cover = album.title.clone();
     view! {
         <div class="w-44 shrink-0 snap-start">
-            <A href=format!("/albums/{}", album.id) attr:class="block group">
-                <Cover
-                    kind="album"
-                    id=album.id
-                    name=title_cover
-                    class="w-full"
-                />
-            </A>
+            <div class="relative">
+                <A href=format!("/albums/{}", album.id) attr:class="block group">
+                    <Cover
+                        kind="album"
+                        id=album.id
+                        name=title_cover
+                        class="w-full"
+                    />
+                </A>
+                <CardPlayButton player=player queue=CardQueue::Album(album.id) />
+            </div>
             <a href=format!("/albums/{}", album.id) class="mt-2 block truncate text-sm font-medium text-ink hover:text-primary">
                 {title}
             </a>
@@ -32,15 +130,18 @@ pub fn AlbumCard(album: AlbumWithArtist) -> impl IntoView {
 }
 
 #[component]
-pub fn ArtistCard(artist: ArtistWithCounts) -> impl IntoView {
+pub fn ArtistCard(artist: ArtistWithCounts, player: Arc<PlayerState>) -> impl IntoView {
     view! {
         <a href=format!("/artists/{}", artist.id) class="w-36 shrink-0 snap-start text-center">
-            <Cover
-                kind="artist"
-                id=artist.id
-                name=artist.name.clone()
-                class="w-full rounded-full"
-            />
+            <div class="relative">
+                <Cover
+                    kind="artist"
+                    id=artist.id
+                    name=artist.name.clone()
+                    class="w-full rounded-full"
+                />
+                <CardPlayButton player=player queue=CardQueue::Artist(artist.id) />
+            </div>
             <span class="mt-2 block truncate text-sm font-medium text-ink hover:text-primary">
                 {artist.name.clone()}
             </span>
@@ -52,15 +153,18 @@ pub fn ArtistCard(artist: ArtistWithCounts) -> impl IntoView {
 }
 
 #[component]
-pub fn PlaylistCard(playlist: PlaylistSummary) -> impl IntoView {
+pub fn PlaylistCard(playlist: PlaylistSummary, player: Arc<PlayerState>) -> impl IntoView {
     view! {
         <a href=format!("/playlists/{}", playlist.id) class="w-44 shrink-0 snap-start">
-            <Cover
-                kind="playlist"
-                id=playlist.id
-                name=playlist.title.clone()
-                class="w-full"
-            />
+            <div class="relative">
+                <Cover
+                    kind="playlist"
+                    id=playlist.id
+                    name=playlist.title.clone()
+                    class="w-full"
+                />
+                <CardPlayButton player=player queue=CardQueue::Playlist(playlist.id) />
+            </div>
             <span class="mt-2 block truncate text-sm font-medium text-ink hover:text-primary">
                 {playlist.title.clone()}
             </span>
@@ -72,9 +176,19 @@ pub fn PlaylistCard(playlist: PlaylistSummary) -> impl IntoView {
 }
 
 #[component]
-pub fn CardShelf(children: Children) -> impl IntoView {
+pub fn CardShelf(
+    children: Children,
+    /// Lay cards out in wrapped rows instead of a horizontal scroller.
+    #[prop(optional)]
+    wrap: bool,
+) -> impl IntoView {
+    let class = if wrap {
+        "flex flex-wrap gap-4"
+    } else {
+        "-mx-1 flex snap-x gap-4 overflow-x-auto px-1 pb-2"
+    };
     view! {
-        <div class="-mx-1 flex snap-x gap-4 overflow-x-auto px-1 pb-2">
+        <div class=class>
             {children()}
         </div>
     }

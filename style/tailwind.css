@@ -251,6 +251,25 @@ html[data-theme="dark"] {
   background: var(--scrim);
 }
 
+/****************** Artist card Play pulse *********************/
+
+/* Endless halo pulsing out of the centred Play button so the card reads as the
+   main action; the ring takes the accent's focus alpha and fades to nothing. */
+.play-pulse {
+  animation: play-pulse 1.8s cubic-bezier(0, 0, 0.2, 1) infinite;
+}
+
+@keyframes play-pulse {
+  0% {
+    box-shadow: 0 0 0 0 var(--focus-outline);
+  }
+
+  70%,
+  100% {
+    box-shadow: 0 0 0 14px transparent;
+  }
+}
+
 /****************** Range inputs (progress / volume) *********************/
 
 input[type="range"].audify-range {

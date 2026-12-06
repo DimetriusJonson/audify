@@ -92,7 +92,7 @@ pub struct Stores {
 #[component]
 fn HomePageView() -> impl IntoView {
     let s = stores();
-    view! { <HomePage toasts=s.toasts /> }
+    view! { <HomePage player=s.player toasts=s.toasts /> }
 }
 
 #[component]
