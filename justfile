@@ -9,7 +9,7 @@ default:
     @just --list
 
 set-env: 
-    LEPTOS_TAILWIND_VERSION="v4.3.3"
+    npx cross-env LEPTOS_TAILWIND_VERSION=\"v4.3.3\"
 
 build: (set-env)
     TAURI_SIGNING_PRIVATE_KEY=$(cat ~/.tauri/audiofy.key) cargo tauri build

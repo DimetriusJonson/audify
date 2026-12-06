@@ -4,8 +4,9 @@
   "version": "0.1.0",
   "identifier": "com.shz.app.Audify",
   "build": {
-    "beforeBuildCommand": "cargo leptos build --release",
-    "frontendDist": "../site",
+    "beforeDevCommand": "npx cross-env LEPTOS_RELOAD_PORT=3002 cargo leptos watch",
+    "beforeBuildCommand": "cargo leptos build --frontend-only --release",
+    "devUrl": "http://localhost:3000",
     "removeUnusedCommands": false
   },
   "app": {
