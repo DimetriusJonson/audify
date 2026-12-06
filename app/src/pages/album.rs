@@ -50,7 +50,7 @@ pub fn AlbumPage(player: Arc<PlayerState>, toasts: Arc<ToastStore>) -> impl Into
                         let on_play: Arc<dyn Fn() + Send + Sync> = {
                             let player = player.clone();
                             let tracks = detail.tracks.clone();
-                            Arc::new(move || player.play_context(tracks.clone(), 0, true))
+                            Arc::new(move || player.play_context(tracks.clone(), 0, true, None))
                         };
 
                         let album = detail.album;

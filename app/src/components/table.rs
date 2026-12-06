@@ -80,7 +80,7 @@ fn TrackRow(
         if is_current() {
             player.toggle_play();
         } else {
-            player.play_context(all.clone(), index, true);
+            player.play_context(all.clone(), index, true, None);
         }
     };
 
@@ -152,7 +152,7 @@ pub fn PlayShuffleBar(player: Arc<PlayerState>, tracks: Vec<TrackView>) -> impl 
     let play_all = {
         let player = player.clone();
         let tracks = tracks.clone();
-        move || player.play_context(tracks.clone(), 0, true)
+        move || player.play_context(tracks.clone(), 0, true, None)
     };
 
     let play_shuffled = {
@@ -166,7 +166,7 @@ pub fn PlayShuffleBar(player: Arc<PlayerState>, tracks: Vec<TrackView>) -> impl 
                 let j = (seed >> 33) as usize % (i + 1);
                 shuffled.swap(i, j);
             }
-            player.play_context(shuffled, 0, true);
+            player.play_context(shuffled, 0, true, None);
         }
     };
 

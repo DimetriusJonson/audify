@@ -1,18 +1,17 @@
-//! Home page: recent tracks plus shelves of artists and playlists.
+//! Home page: the recent-played shelf plus shelves of artists and playlists.
 
 use std::sync::Arc;
 
 use leptos::prelude::*;
 
-use crate::api::{self, ArtistWithCounts, PlaylistSummary, TrackView};
-use crate::components::cards::{ArtistCard, PlaylistCard, Section};
-use crate::components::table::TrackTable;
+use crate::api::{self, ArtistWithCounts, PlaylistSummary, RecentPlayed};
+use crate::components::cards::{AlbumCard, ArtistCard, CardShelf, PlaylistCard, Section};
 use crate::components::ui::{EmptyState, SectionTitle, Spinner};
-use crate::state::{PlayerState, ToastStore};
+use crate::state::ToastStore;
 
 #[component]
-pub fn HomePage(player: Arc<PlayerState>, toasts: Arc<ToastStore>) -> impl IntoView {
-    let (recent, set_recent) = signal(Option::<Vec<TrackView>>::None);
+pub fn HomePage(toasts: Arc<ToastStore>) -> impl IntoView {
+    let (recent, set_recent) = signal(Option::<RecentPlayed>::None);
     let (artists, set_artists) = signal(Option::<Vec<ArtistWithCounts>>::None);
     let (playlists, set_playlists) = signal(Option::<Vec<PlaylistSummary>>::None);
 
@@ -66,27 +65,67 @@ pub fn HomePage(player: Arc<PlayerState>, toasts: Arc<ToastStore>) -> impl IntoV
         <div class="flex flex-col gap-10">
             {move || match recent.get() {
                 None => view! { <Spinner /> }.into_any(),
-                Some(list) if list.is_empty() => {
-                    let create = create_for_recent.clone();
-                    view! {
-                        <EmptyState
-                            title="Библиотека пуста"
-                            hint="Импортируйте музыкальные файлы, чтобы начать. Поддерживаются mp3, flac, ogg, opus, wav, m4a, aac и wma."
-                        >
-                            <button
-                                class="rounded-lg bg-primary px-4 py-2 font-medium text-primary-ink hover:bg-primary-hover"
-                                on:click=move |_| create()
-                            >
-                                "Создать первый плейлист"
-                            </button>
-                        </EmptyState>
+                Some(recent) if recent.albums.is_empty() && recent.artists.is_empty()
+                    && recent.playlists.is_empty() =>
+                {
+                    // Nothing played yet: greet an empty library, hide the block
+                    // when the library already has content.
+                    match artists.get() {
+                        Some(list) if list.is_empty() => {
+                            let create = create_for_recent.clone();
+                            view! {
+                                <EmptyState
+                                    title="Библиотека пуста"
+                                    hint="Импортируйте музыкальные файлы, чтобы начать. Поддерживаются mp3, flac, ogg, opus, wav, m4a, aac и wma."
+                                >
+                                    <button
+                                        class="rounded-lg bg-primary px-4 py-2 font-medium text-primary-ink hover:bg-primary-hover"
+                                        on:click=move |_| create()
+                                    >
+                                        "Создать первый плейлист"
+                                    </button>
+                                </EmptyState>
+                            }
+                            .into_any()
+                        }
+                        _ => ().into_any(),
                     }
-                    .into_any()
                 }
-                Some(list) => view! {
+                Some(recent) => view! {
                     <section>
-                        <SectionTitle>"Недавно добавленные"</SectionTitle>
-                        <TrackTable player=player.clone() tracks=list show_album=true />
+                        <SectionTitle>"Недавние"</SectionTitle>
+                        <div class="flex flex-col gap-6">
+                            {(!recent.albums.is_empty()).then(|| view! {
+                                <div>
+                                    <p class="mb-3 text-sm font-medium text-ink-muted">"Альбомы"</p>
+                                    <CardShelf>
+                                        {recent.albums.iter().cloned()
+                                            .map(|album| view! { <AlbumCard album /> })
+                                            .collect_view()}
+                                    </CardShelf>
+                                </div>
+                            })}
+                            {(!recent.artists.is_empty()).then(|| view! {
+                                <div>
+                                    <p class="mb-3 text-sm font-medium text-ink-muted">"Артисты"</p>
+                                    <CardShelf>
+                                        {recent.artists.iter().cloned()
+                                            .map(|artist| view! { <ArtistCard artist /> })
+                                            .collect_view()}
+                                    </CardShelf>
+                                </div>
+                            })}
+                            {(!recent.playlists.is_empty()).then(|| view! {
+                                <div>
+                                    <p class="mb-3 text-sm font-medium text-ink-muted">"Плейлисты"</p>
+                                    <CardShelf>
+                                        {recent.playlists.iter().cloned()
+                                            .map(|playlist| view! { <PlaylistCard playlist /> })
+                                            .collect_view()}
+                                    </CardShelf>
+                                </div>
+                            })}
+                        </div>
                     </section>
                 }
                 .into_any(),

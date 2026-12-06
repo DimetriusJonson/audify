@@ -5,7 +5,8 @@ use crate::{
     error::AppError,
     models::{
         AlbumSummary, AlbumWithArtist, ArtistDetail, ArtistSummary, ArtistWithCounts,
-        SearchResults, TRACK_VIEW_COLUMNS, TRACK_VIEW_FROM, TrackPage, TrackView,
+        PlaylistSummary, RecentPlayed, SearchResults, TRACK_VIEW_COLUMNS, TRACK_VIEW_FROM,
+        TrackPage, TrackView,
     },
 };
 
@@ -73,44 +74,58 @@ pub async fn search(pool: &DbPool, q: &str, limit: i64) -> Result<SearchResults,
     Ok(SearchResults { tracks, artists, albums, playlists })
 }
 
-/// Recently played tracks first, then tracks added in the last 30 days, deduplicated,
-/// capped at `limit`. Two small queries instead of one UNION keep the ordering
-/// deterministic and the SQL readable.
-pub async fn recent(pool: &DbPool, limit: i64) -> Result<Vec<TrackView>, AppError> {
+/// The "recent" shelf: the albums, artists and playlists whose tracks were played
+/// most recently. An album or artist counts as played when any of its tracks is in
+/// the history; a playlist only when it was the source of the queue. Ordering is by
+/// the newest listen in each group, `play_history.id` breaking exact-time ties.
+pub async fn recent(pool: &DbPool, limit: i64) -> Result<RecentPlayed, AppError> {
     let limit = limit.clamp(1, 100);
 
-    let played: Vec<TrackView> = sqlx::query_as(crate::sqlsafe::safe(format!(
-        "SELECT {TRACK_VIEW_COLUMNS} {TRACK_VIEW_FROM} \
-         JOIN play_history ph ON ph.track_id = t.id \
-         ORDER BY ph.played_at DESC, ph.id DESC LIMIT ?"
-    )))
+    let albums: Vec<AlbumWithArtist> = sqlx::query_as(
+        "SELECT al.id AS id, al.artist_id AS artist_id, ar.name AS artist_name, \
+         al.title AS title, al.year AS year, al.genre AS genre, al.cover_path AS cover_path, \
+         al.created_at AS created_at, \
+         (SELECT COUNT(*) FROM tracks t WHERE t.album_id = al.id) AS track_count \
+         FROM albums al \
+         JOIN artists ar ON ar.id = al.artist_id \
+         JOIN tracks pl ON pl.album_id = al.id \
+         JOIN play_history ph ON ph.track_id = pl.id \
+         GROUP BY al.id \
+         ORDER BY MAX(ph.played_at) DESC, MAX(ph.id) DESC LIMIT ?",
+    )
     .bind(limit)
     .fetch_all(pool)
     .await?;
 
-    if played.len() as i64 >= limit {
-        return Ok(played);
-    }
-
-    let fresh: Vec<TrackView> = sqlx::query_as(crate::sqlsafe::safe(format!(
-        "SELECT {TRACK_VIEW_COLUMNS} {TRACK_VIEW_FROM} \
-         WHERE t.added_at >= strftime('%Y-%m-%dT%H:%M:%fZ', 'now', '-30 days') \
-         ORDER BY t.added_at DESC LIMIT ?"
-    )))
-    .bind(limit - played.len() as i64)
+    let artists: Vec<ArtistWithCounts> = sqlx::query_as(
+        "SELECT a.id AS id, a.name AS name, a.genre AS genre, a.bio AS bio, \
+         a.image_path AS image_path, a.created_at AS created_at, \
+         (SELECT COUNT(*) FROM tracks t WHERE t.artist_id = a.id) AS track_count, \
+         (SELECT COUNT(*) FROM albums al WHERE al.artist_id = a.id) AS album_count \
+         FROM artists a \
+         JOIN tracks pl ON pl.artist_id = a.id \
+         JOIN play_history ph ON ph.track_id = pl.id \
+         GROUP BY a.id \
+         ORDER BY MAX(ph.played_at) DESC, MAX(ph.id) DESC LIMIT ?",
+    )
+    .bind(limit)
     .fetch_all(pool)
     .await?;
 
-    let mut seen: Vec<i64> = played.iter().map(|t| t.id).collect();
-    let mut out = played;
-    for track in fresh {
-        if !seen.contains(&track.id) {
-            seen.push(track.id);
-            out.push(track);
-        }
-    }
+    let playlists: Vec<PlaylistSummary> = sqlx::query_as(
+        "SELECT p.id AS id, p.title AS title, p.genre AS genre, p.description AS description, \
+         p.cover_path AS cover_path, p.created_at AS created_at, p.updated_at AS updated_at, \
+         (SELECT COUNT(*) FROM playlist_tracks pt WHERE pt.playlist_id = p.id) AS track_count \
+         FROM playlists p \
+         JOIN play_history ph ON ph.playlist_id = p.id \
+         GROUP BY p.id \
+         ORDER BY MAX(ph.played_at) DESC, MAX(ph.id) DESC LIMIT ?",
+    )
+    .bind(limit)
+    .fetch_all(pool)
+    .await?;
 
-    Ok(out)
+    Ok(RecentPlayed { albums, artists, playlists })
 }
 
 pub async fn list_tracks(pool: &DbPool, limit: i64, offset: i64) -> Result<TrackPage, AppError> {

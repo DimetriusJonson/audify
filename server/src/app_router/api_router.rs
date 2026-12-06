@@ -24,6 +24,11 @@ pub struct SearchQuery {
 }
 
 #[derive(Deserialize)]
+pub struct PlayedQuery {
+    pub playlist_id: Option<i64>,
+}
+
+#[derive(Deserialize)]
 pub struct CreatePlaylistBody {
     pub title: String,
     pub genre: Option<String>,
@@ -91,8 +96,8 @@ async fn search(
 async fn recent(
     State(state): State<AppState>,
     Query(query): Query<LimitQuery>,
-) -> Result<Json<Vec<models::TrackView>>, ApiError> {
-    let limit = query.limit.unwrap_or(20).clamp(1, 100);
+) -> Result<Json<models::RecentPlayed>, ApiError> {
+    let limit = query.limit.unwrap_or(12).clamp(1, 100);
     Ok(Json(repo::library::recent(&state.pool, limit).await?))
 }
 
@@ -115,8 +120,9 @@ async fn get_track(
 async fn mark_played(
     State(state): State<AppState>,
     Path(id): Path<i64>,
+    Query(query): Query<PlayedQuery>,
 ) -> Result<StatusCode, ApiError> {
-    repo::history::mark_played(&state.pool, id).await?;
+    repo::history::mark_played(&state.pool, id, query.playlist_id).await?;
     Ok(StatusCode::NO_CONTENT)
 }
 

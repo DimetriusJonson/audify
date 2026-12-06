@@ -120,19 +120,27 @@ async fn search_finds_tracks_artists_albums() {
 }
 
 #[tokio::test]
-async fn recent_returns_played_then_fresh() {
+async fn recent_returns_played_albums_artists_and_playlists() {
     let pool = pool().await;
 
     sqlx::query("INSERT INTO artists (name) VALUES ('A')").execute(&pool).await.unwrap();
     let artist_id: (i64,) =
         sqlx::query_as("SELECT id FROM artists WHERE name = 'A'").fetch_one(&pool).await.unwrap();
+    let album_id: (i64,) =
+        sqlx::query_as("INSERT INTO albums (artist_id, title) VALUES (?, 'Альбом') RETURNING id")
+            .bind(artist_id.0)
+            .fetch_one(&pool)
+            .await
+            .unwrap();
+    let playlist = repo::playlists::create(&pool, "Челл", None, None).await.unwrap();
 
     for i in 0..3 {
         sqlx::query(
-            "INSERT INTO tracks (artist_id, title, duration_ms, path, file_hash, added_at) \
-             VALUES (?, ?, 1000, ?, ?, ?)",
+            "INSERT INTO tracks (artist_id, album_id, title, duration_ms, path, file_hash, added_at) \
+             VALUES (?, ?, ?, 1000, ?, ?, ?)",
         )
         .bind(artist_id.0)
+        .bind(album_id.0)
         .bind(format!("Т{i}"))
         .bind(format!("media/t{i}.wav"))
         .bind(format!("h{i}"))
@@ -140,24 +148,46 @@ async fn recent_returns_played_then_fresh() {
         .execute(&pool)
         .await
         .unwrap();
+        if i < 2 {
+            repo::playlists::add_track(&pool, playlist.id, i + 1).await.unwrap();
+        }
     }
 
     let all = repo::library::list_tracks(&pool, 10, 0).await.unwrap();
-    assert_eq!(all.tracks.len(), 3);
+    let (t1, t2, t3) = (all.tracks[0].id, all.tracks[1].id, all.tracks[2].id);
 
-    // Play the middle one; it must lead the recent list.
-    let middle = all.tracks[1].id;
-    repo::history::mark_played(&pool, middle).await.unwrap();
-    repo::history::mark_played(&pool, middle).await.unwrap();
+    // Nothing played: the shelf is empty.
+    let recent = repo::library::recent(&pool, 20).await.unwrap();
+    assert!(recent.albums.is_empty() && recent.artists.is_empty() && recent.playlists.is_empty());
+
+    // A listen outside any playlist reaches the album and artist shelves, but not
+    // the playlist one.
+    repo::history::mark_played(&pool, t1, None).await.unwrap();
 
     let recent = repo::library::recent(&pool, 20).await.unwrap();
-    assert_eq!(recent[0].id, middle);
-    assert!(recent.len() >= 3);
+    assert_eq!(recent.albums.len(), 1);
+    assert_eq!(recent.albums[0].id, album_id.0);
+    assert_eq!(recent.artists.len(), 1);
+    assert_eq!(recent.artists[0].id, artist_id.0);
+    assert!(recent.playlists.is_empty());
 
-    // play_count incremented exactly twice.
-    let track = repo::library::get_track(&pool, middle).await.unwrap();
+    // Playing from the playlist attributes the listen to it.
+    repo::history::mark_played(&pool, t2, Some(playlist.id)).await.unwrap();
+
+    let recent = repo::library::recent(&pool, 20).await.unwrap();
+    assert_eq!(recent.playlists.len(), 1);
+    assert_eq!(recent.playlists[0].id, playlist.id);
+    assert_eq!(recent.albums.len(), 1);
+
+    // play_count and history still work as before.
+    repo::history::mark_played(&pool, t2, None).await.unwrap();
+    let track = repo::library::get_track(&pool, t2).await.unwrap();
     assert_eq!(track.play_count, 2);
     assert!(track.last_played_at.is_some());
+
+    // The untouched track never shows up.
+    let all = repo::library::list_tracks(&pool, 10, 0).await.unwrap();
+    assert!(all.tracks.iter().any(|t| t.id == t3));
 }
 
 #[tokio::test]

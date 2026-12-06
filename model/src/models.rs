@@ -179,6 +179,15 @@ pub struct SearchResults {
     pub playlists: Vec<PlaylistSummary>,
 }
 
+/// The "recent" shelf on the home page: albums, artists and playlists ordered by
+/// the time their tracks were last played.
+#[derive(Debug, Clone, Serialize)]
+pub struct RecentPlayed {
+    pub albums: Vec<AlbumWithArtist>,
+    pub artists: Vec<ArtistWithCounts>,
+    pub playlists: Vec<PlaylistSummary>,
+}
+
 #[derive(Debug, Clone, Serialize)]
 pub struct ArtistDetail {
     pub artist: ArtistWithCounts,

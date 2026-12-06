@@ -122,6 +122,14 @@ pub struct SearchResults {
     pub playlists: Vec<PlaylistSummary>,
 }
 
+/// The "recent" shelf: albums, artists and playlists by last listen.
+#[derive(Debug, Clone, Deserialize)]
+pub struct RecentPlayed {
+    pub albums: Vec<AlbumWithArtist>,
+    pub artists: Vec<ArtistWithCounts>,
+    pub playlists: Vec<PlaylistSummary>,
+}
+
 #[derive(Debug, Clone, Deserialize)]
 pub struct ArtistDetail {
     pub artist: ArtistWithCounts,
@@ -280,7 +288,7 @@ pub async fn search(q: &str, limit: i64) -> Result<SearchResults, ApiError> {
     get_json(&format!("/search?q={q}&limit={limit}")).await
 }
 
-pub async fn recent(limit: i64) -> Result<Vec<TrackView>, ApiError> {
+pub async fn recent(limit: i64) -> Result<RecentPlayed, ApiError> {
     get_json(&format!("/recent?limit={limit}")).await
 }
 
@@ -366,8 +374,12 @@ pub async fn cancel_import(job_id: i64) -> Result<(), ApiError> {
     send_empty("POST", &format!("/imports/{job_id}/cancel")).await
 }
 
-pub async fn mark_played(track_id: i64) {
-    let _ = send_empty("POST", &format!("/tracks/{track_id}/played")).await;
+pub async fn mark_played(track_id: i64, playlist_id: Option<i64>) {
+    let path = match playlist_id {
+        Some(id) => format!("/tracks/{track_id}/played?playlist_id={id}"),
+        None => format!("/tracks/{track_id}/played"),
+    };
+    let _ = send_empty("POST", &path).await;
 }
 
 pub async fn get_settings() -> Result<std::collections::HashMap<String, String>, ApiError> {

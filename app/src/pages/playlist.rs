@@ -58,7 +58,9 @@ pub fn PlaylistPage(player: Arc<PlayerState>, toasts: Arc<ToastStore>) -> impl I
                         let on_play: Arc<dyn Fn() + Send + Sync> = {
                             let player = player.clone();
                             let tracks = detail.tracks.clone();
-                            Arc::new(move || player.play_context(tracks.clone(), 0, true))
+                            Arc::new(move || {
+                                player.play_context(tracks.clone(), 0, true, Some(playlist.id))
+                            })
                         };
 
                         let (rename, remove_playlist) = {
@@ -399,7 +401,7 @@ fn PlaylistTracks(
             let play = {
                 let player = player.clone();
                 let tracks = tracks.clone();
-                move |_| player.play_context(tracks.clone(), index, true)
+                move |_| player.play_context(tracks.clone(), index, true, Some(playlist_id))
             };
 
             view! {

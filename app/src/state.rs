@@ -211,6 +211,9 @@ pub struct PlayerState {
     pub queue: RwSignal<Vec<TrackView>>,
     /// The queue in its natural order, kept so shuffle can be turned off again.
     original_queue: RwSignal<Vec<TrackView>>,
+    /// The playlist the current queue came from, if any — rides along with every
+    /// `played` report so playlists show up in the recent shelf.
+    context_playlist: RwSignal<Option<i64>>,
     pub index: RwSignal<Option<usize>>,
     pub is_playing: RwSignal<bool>,
     pub volume: RwSignal<f64>,
@@ -244,6 +247,7 @@ impl PlayerState {
         PlayerState {
             queue: RwSignal::new(Vec::new()),
             original_queue: RwSignal::new(Vec::new()),
+            context_playlist: RwSignal::new(None),
             index: RwSignal::new(None),
             is_playing: RwSignal::new(false),
             volume: RwSignal::new(volume.clamp(0.0, 1.0)),
@@ -404,14 +408,22 @@ impl PlayerState {
 
     // -- controls --------------------------------------------------------------
 
-    /// Sets the queue and starts (or stops) at `start`.
-    pub fn play_context(&self, tracks: Vec<TrackView>, start: usize, autoplay: bool) {
+    /// Sets the queue and starts (or stops) at `start`. `playlist_id` names the
+    /// playlist the queue came from, so listens can be attributed to it.
+    pub fn play_context(
+        &self,
+        tracks: Vec<TrackView>,
+        start: usize,
+        autoplay: bool,
+        playlist_id: Option<i64>,
+    ) {
         if tracks.is_empty() {
             return;
         }
         let start = start.min(tracks.len() - 1);
         self.original_queue.set(tracks.clone());
         self.queue.set(tracks);
+        self.context_playlist.set(playlist_id);
         self.index.set(Some(start));
         self.position_ms.set(0);
         if autoplay {
@@ -569,12 +581,14 @@ impl PlayerState {
             return;
         };
 
-        // Report the play exactly once per track per session.
+        // Report the play exactly once per track per session, attributed to the
+        // playlist the queue came from, when there is one.
         let fresh = self.reported.lock().map(|mut set| set.insert(track.id)).unwrap_or(false);
         if fresh {
             let id = track.id;
+            let playlist_id = self.context_playlist.get_untracked();
             wasm_bindgen_futures::spawn_local(async move {
-                api::mark_played(id).await;
+                api::mark_played(id, playlist_id).await;
             });
         }
 
