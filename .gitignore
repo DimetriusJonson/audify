@@ -1,9 +1,20 @@
-/target
-/site
-**/target
+target/
 **/*.rs.bk
 .env
 .env.*
 *.log
-node_modulesopencode.jsonc
-src-tauri/gen
+
+# Tauri
+src-tauri/gen/
+# Written by `AppManifest::commands` on every build, from the command list in `lib.rs`
+src-tauri/permissions/
+src-tauri/target/
+src-tauri/binaries/
+src-tauri/Cargo.lock
+
+node_modules
+package-lock.json
+site
+
+opencode.*
+
