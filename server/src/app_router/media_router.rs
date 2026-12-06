@@ -1,0 +1,188 @@
+use axum::{
+    body::Body,
+    extract::{Path, Request, State},
+    http::{HeaderValue, StatusCode, header},
+    response::{IntoResponse, Response},
+};
+use tokio::io::{AsyncReadExt, AsyncSeekExt};
+use tokio_util::io::ReaderStream;
+
+use crate::{
+    AppState,
+    error::{app_error_response, problem},
+};
+use model::importer::media_path_for;
+
+/// `GET /api/media/tracks/:id` — audio with `Range` support (206/416), used by the
+/// `<audio>` element for seeking.
+pub async fn stream_track(
+    State(state): State<AppState>,
+    Path(id): Path<i64>,
+    req: Request,
+) -> Response {
+    let track = match model::repo::library::get_track(&state.pool, id).await {
+        Ok(track) => track,
+        Err(e) => return app_error_response(e),
+    };
+
+    // Path-traversal guard: the stored relative path must stay inside the data dir.
+    let Some(path) = media_path_for(&state.paths, &track.path) else {
+        return problem(
+            StatusCode::NOT_FOUND,
+            "not_found",
+            format!("файл трека {} недоступен", track.path),
+        );
+    };
+
+    let Ok(metadata) = tokio::fs::metadata(&path).await else {
+        return problem(
+            StatusCode::NOT_FOUND,
+            "not_found",
+            format!("файл трека {} отсутствует на диске", path.display()),
+        );
+    };
+    let total = metadata.len() as i64;
+
+    let range =
+        req.headers().get(header::RANGE).and_then(|v| v.to_str().ok()).and_then(parse_range);
+
+    let (start, end) = match range {
+        None => (0, total - 1),
+        Some(None) => {
+            return problem(
+                StatusCode::RANGE_NOT_SATISFIABLE,
+                "invalid_range",
+                "некорректный заголовок Range",
+            );
+        }
+        Some(Some((start, end))) => {
+            if start >= total {
+                return problem(
+                    StatusCode::RANGE_NOT_SATISFIABLE,
+                    "invalid_range",
+                    "диапазон вне файла",
+                )
+                .into_response();
+            }
+            (start, end.min(total - 1))
+        }
+    };
+
+    let length = (end - start + 1) as usize;
+
+    let mut file = match tokio::fs::File::open(&path).await {
+        Ok(file) => file,
+        Err(_) => return problem(StatusCode::NOT_FOUND, "not_found", "файл не читается"),
+    };
+    if let Err(e) = file.seek(tokio::io::SeekFrom::Start(start as u64)).await {
+        return problem(StatusCode::INTERNAL_SERVER_ERROR, "io_error", e.to_string());
+    }
+
+    // Stream exactly `length` bytes so Content-Length always matches the body.
+    let stream = ReaderStream::new(tokio::io::BufReader::new(file).take(length as u64));
+    let body = Body::from_stream(stream);
+
+    let mut builder = Response::builder()
+        .status(if range.is_some() { StatusCode::PARTIAL_CONTENT } else { StatusCode::OK })
+        .header(header::CONTENT_TYPE, content_type_for(&path))
+        .header(header::ACCEPT_RANGES, "bytes")
+        .header(header::CACHE_CONTROL, "private, max-age=86400")
+        .header(header::CONTENT_LENGTH, length);
+
+    if range.is_some() {
+        builder = builder.header(header::CONTENT_RANGE, format!("bytes {start}-{end}/{total}"));
+    }
+
+    builder
+        .body(body)
+        .unwrap_or_else(|_| problem(StatusCode::INTERNAL_SERVER_ERROR, "io_error", "сбой ответа"))
+}
+
+/// Parses `bytes=start-end` (open-ended ranges accepted). Returns:
+/// `None` for a malformed header, `Some(None)` for a syntactically valid but
+/// unusable range, `Some(Some((start, end)))` on success.
+fn parse_range(value: &str) -> Option<Option<(i64, i64)>> {
+    let spec = value.strip_prefix("bytes=")?.trim();
+    let (start_s, end_s) = spec.split_once('-')?;
+
+    let start: i64 = if start_s.trim().is_empty() { 0 } else { start_s.trim().parse().ok()? };
+    let end: i64 = if end_s.trim().is_empty() { i64::MAX } else { end_s.trim().parse().ok()? };
+
+    if start > end {
+        return Some(None);
+    }
+    Some(Some((start, end)))
+}
+
+fn content_type_for(path: &std::path::Path) -> &'static str {
+    match path.extension().and_then(|e| e.to_str()).unwrap_or("").to_ascii_lowercase().as_str() {
+        "mp3" => "audio/mpeg",
+        "flac" => "audio/flac",
+        "ogg" | "oga" => "audio/ogg",
+        "opus" => "audio/ogg; codecs=opus",
+        "wav" => "audio/wav",
+        "m4a" | "aac" | "mp4" => "audio/mp4",
+        "wma" => "audio/x-ms-wma",
+        _ => "application/octet-stream",
+    }
+}
+
+/// `GET /api/media/covers/:kind/:id` — cover image; a 404 makes the UI show a
+/// placeholder. `kind` is `artist|album|playlist`.
+pub async fn serve_cover(
+    State(state): State<AppState>,
+    Path((kind, id)): Path<(String, i64)>,
+) -> Response {
+    let rel = match kind.as_str() {
+        "album" => album_cover_rel(&state, id).await,
+        "artist" => artist_cover_rel(&state, id).await,
+        // Playlist covers are not stored anywhere yet.
+        "playlist" => None,
+        _ => None,
+    };
+
+    let Some(rel) = rel else {
+        return problem(
+            StatusCode::NOT_FOUND,
+            "not_found",
+            format!("обложка {kind}/{id} не найдена"),
+        );
+    };
+
+    let Some(path) = media_path_for(&state.paths, &rel) else {
+        return problem(StatusCode::NOT_FOUND, "not_found", "обложка недоступна");
+    };
+
+    let Ok(bytes) = tokio::fs::read(&path).await else {
+        return problem(StatusCode::NOT_FOUND, "not_found", "файл обложки отсутствует");
+    };
+
+    Response::builder()
+        .status(StatusCode::OK)
+        .header(header::CONTENT_TYPE, image_content_type(&path))
+        .header(header::CACHE_CONTROL, "private, max-age=604800")
+        .body(Body::from(bytes))
+        .unwrap_or_else(|_| problem(StatusCode::INTERNAL_SERVER_ERROR, "io_error", "сбой ответа"))
+}
+
+async fn album_cover_rel(state: &AppState, album_id: i64) -> Option<String> {
+    let detail = model::repo::library::get_album(&state.pool, album_id).await.ok()?;
+    detail.album.cover_path
+}
+
+async fn artist_cover_rel(state: &AppState, artist_id: i64) -> Option<String> {
+    let detail = model::repo::library::get_artist(&state.pool, artist_id).await.ok()?;
+    detail.artist.image_path
+}
+
+fn image_content_type(path: &std::path::Path) -> HeaderValue {
+    let mime =
+        match path.extension().and_then(|e| e.to_str()).unwrap_or("").to_ascii_lowercase().as_str()
+        {
+            "png" => "image/png",
+            "gif" => "image/gif",
+            "webp" => "image/webp",
+            _ => "image/jpeg",
+        };
+    HeaderValue::from_static(mime)
+}

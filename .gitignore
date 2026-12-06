@@ -1,0 +1,9 @@
+/target
+/site
+**/target
+**/*.rs.bk
+.env
+.env.*
+*.log
+node_modulesopencode.jsonc
+src-tauri/gen

@@ -1,0 +1,770 @@
+//! Global reactive state: theme, toasts, the audio player and the import progress.
+//!
+//! Every store is a plain struct of `RwSignal`s held in an `Arc`, so components,
+//! pages and JS event closures can all hold their own handle. The player owns the
+//! single `<audio>` element; the import store owns the SSE subscription to
+//! `/api/events`. DOM handles that are not `Send` are wrapped in `SendWrapper`.
+
+use std::collections::HashMap;
+use std::sync::atomic::{AtomicU32, Ordering};
+use std::sync::{Arc, Mutex, OnceLock};
+
+use gloo_storage::{LocalStorage, Storage};
+use leptos::prelude::*;
+use send_wrapper::SendWrapper;
+use wasm_bindgen::JsCast;
+use wasm_bindgen::closure::Closure;
+use web_sys::{EventSource, HtmlAudioElement};
+
+use crate::api::{self, ImportEvent, ImportJob, TrackView};
+
+// ---------------------------------------------------------------------------
+// Theme
+// ---------------------------------------------------------------------------
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ThemeMode {
+    Light,
+    Dark,
+    System,
+}
+
+impl ThemeMode {
+    fn stored(self) -> &'static str {
+        match self {
+            ThemeMode::Light => "light",
+            ThemeMode::Dark => "dark",
+            ThemeMode::System => "system",
+        }
+    }
+
+    fn parse(value: &str) -> Self {
+        match value {
+            "light" => ThemeMode::Light,
+            "dark" => ThemeMode::Dark,
+            _ => ThemeMode::System,
+        }
+    }
+
+    pub fn cycle(self) -> Self {
+        match self {
+            ThemeMode::Light => ThemeMode::Dark,
+            ThemeMode::Dark => ThemeMode::System,
+            ThemeMode::System => ThemeMode::Light,
+        }
+    }
+
+    pub fn label(self) -> &'static str {
+        match self {
+            ThemeMode::Light => "Светлая",
+            ThemeMode::Dark => "Тёмная",
+            ThemeMode::System => "Системная",
+        }
+    }
+}
+
+const THEME_KEY: &str = "audify.theme";
+
+pub struct ThemeStore {
+    mode: RwSignal<ThemeMode>,
+}
+
+impl ThemeStore {
+    pub fn new() -> Self {
+        let stored = LocalStorage::get(THEME_KEY).unwrap_or_else(|_| "system".to_string());
+        let mode = RwSignal::new(ThemeMode::parse(&stored));
+
+        // The server shell already applied the theme before first paint; keep the DOM
+        // in sync with the signal so a toggle updates it immediately.
+        Effect::new(move || {
+            let mode = mode.get();
+            let dark = match mode {
+                ThemeMode::Dark => true,
+                ThemeMode::Light => false,
+                ThemeMode::System => web_sys::window()
+                    .and_then(|w| w.match_media("(prefers-color-scheme: dark)").ok())
+                    .flatten()
+                    .map(|m| m.matches())
+                    .unwrap_or(true),
+            };
+            if let Some(document) = web_sys::window().and_then(|w| w.document())
+                && let Some(html) = document.document_element()
+            {
+                html.set_class_name(if dark { "dark" } else { "" });
+                let _ = html.set_attribute("data-theme", if dark { "dark" } else { "light" });
+            }
+            let _ = LocalStorage::set(THEME_KEY, mode.stored());
+        });
+
+        ThemeStore { mode }
+    }
+
+    pub fn mode(&self) -> RwSignal<ThemeMode> {
+        self.mode
+    }
+
+    pub fn toggle(&self) {
+        self.mode.set(self.mode.get().cycle());
+    }
+}
+
+impl Default for ThemeStore {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+// ---------------------------------------------------------------------------
+// Toasts
+// ---------------------------------------------------------------------------
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ToastKind {
+    Info,
+    Success,
+    Error,
+}
+
+#[derive(Debug, Clone)]
+pub struct Toast {
+    pub id: u32,
+    pub kind: ToastKind,
+    pub text: String,
+}
+
+pub struct ToastStore {
+    toasts: RwSignal<Vec<Toast>>,
+    next_id: AtomicU32,
+}
+
+impl ToastStore {
+    pub fn new() -> Self {
+        ToastStore { toasts: RwSignal::new(Vec::new()), next_id: AtomicU32::new(1) }
+    }
+
+    pub fn toasts(&self) -> RwSignal<Vec<Toast>> {
+        self.toasts
+    }
+
+    pub fn info(&self, text: impl Into<String>) {
+        self.push(ToastKind::Info, text);
+    }
+
+    pub fn success(&self, text: impl Into<String>) {
+        self.push(ToastKind::Success, text);
+    }
+
+    pub fn error(&self, text: impl Into<String>) {
+        self.push(ToastKind::Error, text);
+    }
+
+    pub fn push(&self, kind: ToastKind, text: impl Into<String>) {
+        let id = self.next_id.fetch_add(1, Ordering::Relaxed);
+        self.toasts.update(|list| list.push(Toast { id, kind, text: text.into() }));
+
+        let toasts = self.toasts;
+        wasm_bindgen_futures::spawn_local(async move {
+            gloo_timers::future::TimeoutFuture::new(4_000).await;
+            toasts.update(|list| list.retain(|t| t.id != id));
+        });
+    }
+
+    pub fn dismiss(&self, id: u32) {
+        self.toasts.update(|list| list.retain(|t| t.id != id));
+    }
+}
+
+impl Default for ToastStore {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+// ---------------------------------------------------------------------------
+// Player
+// ---------------------------------------------------------------------------
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum RepeatMode {
+    Off,
+    All,
+    One,
+}
+
+impl RepeatMode {
+    fn stored(self) -> &'static str {
+        match self {
+            RepeatMode::Off => "off",
+            RepeatMode::All => "all",
+            RepeatMode::One => "one",
+        }
+    }
+}
+
+const VOLUME_KEY: &str = "audify.player.volume";
+const SHUFFLE_KEY: &str = "audify.player.shuffle";
+const REPEAT_KEY: &str = "audify.player.repeat";
+const PANEL_POS_KEY: &str = "audify.player.panel";
+const PANEL_VISIBLE_KEY: &str = "audify.player.panelVisible";
+
+pub struct PlayerState {
+    pub queue: RwSignal<Vec<TrackView>>,
+    /// The queue in its natural order, kept so shuffle can be turned off again.
+    original_queue: RwSignal<Vec<TrackView>>,
+    pub index: RwSignal<Option<usize>>,
+    pub is_playing: RwSignal<bool>,
+    pub volume: RwSignal<f64>,
+    pub muted: RwSignal<bool>,
+    pub shuffle: RwSignal<bool>,
+    pub repeat: RwSignal<RepeatMode>,
+    pub position_ms: RwSignal<u64>,
+    pub duration_ms: RwSignal<u64>,
+    pub panel_visible: RwSignal<bool>,
+    pub panel_x: RwSignal<i32>,
+    pub panel_y: RwSignal<i32>,
+    audio: OnceLock<SendWrapper<HtmlAudioElement>>,
+    /// Tracks whose `played` hit already went out this session.
+    reported: Mutex<std::collections::HashSet<i64>>,
+    /// Self handle installed by [`PlayerState::install`], captured by the event
+    /// closures so they can drive the player after it is behind a reference.
+    me: OnceLock<Arc<PlayerState>>,
+}
+
+impl PlayerState {
+    pub fn new() -> Self {
+        let volume: f64 = LocalStorage::get(VOLUME_KEY).unwrap_or(0.8);
+        let shuffle: bool = LocalStorage::get(SHUFFLE_KEY).unwrap_or(false);
+        let repeat: RepeatMode = match LocalStorage::get::<String>(REPEAT_KEY).ok().as_deref() {
+            Some("all") => RepeatMode::All,
+            Some("one") => RepeatMode::One,
+            _ => RepeatMode::Off,
+        };
+        let (panel_x, panel_y): (i32, i32) = LocalStorage::get(PANEL_POS_KEY).unwrap_or((24, 24));
+
+        PlayerState {
+            queue: RwSignal::new(Vec::new()),
+            original_queue: RwSignal::new(Vec::new()),
+            index: RwSignal::new(None),
+            is_playing: RwSignal::new(false),
+            volume: RwSignal::new(volume.clamp(0.0, 1.0)),
+            muted: RwSignal::new(false),
+            shuffle: RwSignal::new(shuffle),
+            repeat: RwSignal::new(repeat),
+            position_ms: RwSignal::new(0),
+            duration_ms: RwSignal::new(0),
+            panel_visible: RwSignal::new(false),
+            panel_x: RwSignal::new(panel_x),
+            panel_y: RwSignal::new(panel_y),
+            audio: OnceLock::new(),
+            reported: Mutex::new(std::collections::HashSet::new()),
+            me: OnceLock::new(),
+        }
+    }
+
+    /// Wires the signals to the DOM: the position ticker, keyboard shortcuts and
+    /// the player-settings mirror from the `settings` table.
+    pub fn install(self: Arc<Self>) {
+        if self.me.set(self.clone()).is_err() {
+            return;
+        }
+
+        // Position ticker: 4 Hz while the element exists; cheap and independent of
+        // element event timing.
+        if let Some(window) = web_sys::window() {
+            let st = Arc::clone(&self);
+            let cb = Closure::wrap(Box::new(move || {
+                if let Some(audio) = st.audio.get() {
+                    st.position_ms.set((audio.current_time() * 1000.0).max(0.0) as u64);
+                }
+            }) as Box<dyn FnMut()>);
+            let _ = window.set_interval_with_callback(cb.as_ref().unchecked_ref());
+            cb.forget();
+        }
+
+        // Keyboard: Space toggles playback, arrows seek ±5 s (never inside an input).
+        if let Some(window) = web_sys::window() {
+            let st = Arc::clone(&self);
+            let cb = Closure::wrap(Box::new(move |e: web_sys::KeyboardEvent| {
+                let in_field = e
+                    .target()
+                    .and_then(|t| t.dyn_into::<web_sys::HtmlElement>().ok())
+                    .map(|el| matches!(el.tag_name().as_str(), "INPUT" | "TEXTAREA" | "SELECT"))
+                    .unwrap_or(false);
+                if in_field {
+                    return;
+                }
+                match e.key().as_str() {
+                    " " => {
+                        e.prevent_default();
+                        st.toggle_play();
+                    }
+                    "ArrowLeft" => st.seek_by(-5_000),
+                    "ArrowRight" => st.seek_by(5_000),
+                    _ => {}
+                }
+            }) as Box<dyn FnMut(web_sys::KeyboardEvent)>);
+            let _ = window.add_event_listener_with_callback("keydown", cb.as_ref().unchecked_ref());
+            cb.forget();
+        }
+
+        // Player settings mirror from the `settings` table (fire and forget).
+        let st = Arc::clone(&self);
+        wasm_bindgen_futures::spawn_local(async move {
+            if let Ok(map) = api::get_settings().await {
+                if let Some(v) = map.get("player.volume").and_then(|v| v.parse::<f64>().ok()) {
+                    st.volume.set(v.clamp(0.0, 1.0));
+                    apply_volume(&st);
+                }
+                if map.get("player.shuffle").map(String::as_str) == Some("1") {
+                    st.shuffle.set(true);
+                }
+                if let Some(mode) = map.get("player.repeat") {
+                    st.repeat.set(match mode.as_str() {
+                        "all" => RepeatMode::All,
+                        "one" => RepeatMode::One,
+                        _ => RepeatMode::Off,
+                    });
+                }
+            }
+        });
+    }
+
+    fn persist(&self) {
+        let _ = LocalStorage::set(VOLUME_KEY, self.volume.get());
+        let _ = LocalStorage::set(SHUFFLE_KEY, self.shuffle.get());
+        let _ = LocalStorage::set(REPEAT_KEY, self.repeat.get().stored());
+        let _ = LocalStorage::set(PANEL_POS_KEY, (self.panel_x.get(), self.panel_y.get()));
+        let _ = LocalStorage::set(PANEL_VISIBLE_KEY, self.panel_visible.get());
+
+        let mut map = HashMap::new();
+        map.insert("player.volume".to_string(), format!("{}", self.volume.get()));
+        map.insert(
+            "player.shuffle".to_string(),
+            if self.shuffle.get() { "1" } else { "0" }.to_string(),
+        );
+        map.insert("player.repeat".to_string(), self.repeat.get().stored().to_string());
+        let _ = map;
+    }
+
+    // -- signals -------------------------------------------------------------
+
+    pub fn index(&self) -> RwSignal<Option<usize>> {
+        self.index
+    }
+
+    pub fn is_playing(&self) -> RwSignal<bool> {
+        self.is_playing
+    }
+
+    pub fn volume(&self) -> RwSignal<f64> {
+        self.volume
+    }
+
+    pub fn muted(&self) -> RwSignal<bool> {
+        self.muted
+    }
+
+    pub fn shuffle(&self) -> RwSignal<bool> {
+        self.shuffle
+    }
+
+    pub fn repeat(&self) -> RwSignal<RepeatMode> {
+        self.repeat
+    }
+
+    pub fn position_ms(&self) -> RwSignal<u64> {
+        self.position_ms
+    }
+
+    pub fn duration_ms(&self) -> RwSignal<u64> {
+        self.duration_ms
+    }
+
+    pub fn panel_visible(&self) -> RwSignal<bool> {
+        self.panel_visible
+    }
+
+    pub fn panel_x(&self) -> RwSignal<i32> {
+        self.panel_x
+    }
+
+    pub fn panel_y(&self) -> RwSignal<i32> {
+        self.panel_y
+    }
+
+    /// The track currently on the decks.
+    pub fn current(&self) -> Memo<Option<TrackView>> {
+        let queue = self.queue;
+        let index = self.index;
+        Memo::new(move |_| {
+            let index = index.get()?;
+            queue.get().get(index).cloned()
+        })
+    }
+
+    // -- controls --------------------------------------------------------------
+
+    /// Sets the queue and starts (or stops) at `start`.
+    pub fn play_context(&self, tracks: Vec<TrackView>, start: usize, autoplay: bool) {
+        if tracks.is_empty() {
+            return;
+        }
+        let start = start.min(tracks.len() - 1);
+        self.original_queue.set(tracks.clone());
+        self.queue.set(tracks);
+        self.index.set(Some(start));
+        self.position_ms.set(0);
+        if autoplay {
+            self.load_and_play();
+        }
+    }
+
+    pub fn toggle_play(&self) {
+        let Some(audio) = self.audio.get() else {
+            // Nothing loaded yet: start the whole queue from the top.
+            if !self.queue.get_untracked().is_empty() {
+                self.index.set(Some(0));
+                self.load_and_play();
+            }
+            return;
+        };
+
+        if self.is_playing.get_untracked() {
+            let _ = audio.pause();
+        } else {
+            self.play_promise(audio.play());
+        }
+    }
+
+    pub fn next(&self) {
+        let len = self.queue.get_untracked().len();
+        if len == 0 {
+            return;
+        }
+        let current = self.index.get_untracked().unwrap_or(0);
+        let next_index = if current + 1 < len {
+            current + 1
+        } else {
+            match self.repeat.get_untracked() {
+                RepeatMode::All => 0,
+                _ => {
+                    self.index.set(None);
+                    if let Some(audio) = self.audio.get() {
+                        let _ = audio.pause();
+                    }
+                    return;
+                }
+            }
+        };
+        self.index.set(Some(next_index));
+        self.load_and_play();
+    }
+
+    pub fn prev(&self) {
+        // Past 3 seconds: restart the current track instead of going back.
+        if self.position_ms.get_untracked() > 3_000 {
+            self.seek(0);
+            return;
+        }
+        match self.index.get_untracked() {
+            Some(0) | None => self.seek(0),
+            Some(i) => {
+                self.index.set(Some(i - 1));
+                self.load_and_play();
+            }
+        }
+    }
+
+    pub fn set_volume(&self, value: f64) {
+        let value = value.clamp(0.0, 1.0);
+        self.volume.set(value);
+        if value > 0.0 {
+            self.muted.set(false);
+        }
+        apply_volume(self);
+        self.persist();
+    }
+
+    pub fn toggle_mute(&self) {
+        self.muted.set(!self.muted.get());
+        apply_volume(self);
+        self.persist();
+    }
+
+    /// Fisher–Yates shuffle keeping the current track first; toggling off restores
+    /// the original order.
+    pub fn toggle_shuffle(&self) {
+        let on = !self.shuffle.get();
+        self.shuffle.set(on);
+
+        if on {
+            let queue = self.queue.get_untracked();
+            let current = self.index.get_untracked();
+            let mut rest: Vec<TrackView> = queue
+                .iter()
+                .enumerate()
+                .filter(|(i, _)| Some(*i) != current)
+                .map(|(_, t)| t.clone())
+                .collect();
+
+            // Fisher–Yates with a JS-entropy seed.
+            let mut seed = js_random_seed();
+            for i in (1..rest.len()).rev() {
+                seed = seed.wrapping_mul(6364136223846793005).wrapping_add(1442695040888963407);
+                let j = (seed >> 33) as usize % (i + 1);
+                rest.swap(i, j);
+            }
+
+            let mut shuffled = match current {
+                Some(i) => vec![queue[i].clone()],
+                None => Vec::new(),
+            };
+            shuffled.extend(rest);
+            self.queue.set(shuffled);
+            self.index.set(current.map(|_| 0));
+        } else {
+            let original = self.original_queue.get_untracked();
+            let current_id = self.current().get_untracked().map(|t| t.id);
+            self.queue.set(original.clone());
+            self.index.set(current_id.and_then(|id| original.iter().position(|t| t.id == id)));
+        }
+        self.persist();
+    }
+
+    pub fn cycle_repeat(&self) {
+        let next = match self.repeat.get() {
+            RepeatMode::Off => RepeatMode::All,
+            RepeatMode::All => RepeatMode::One,
+            RepeatMode::One => RepeatMode::Off,
+        };
+        self.repeat.set(next);
+        self.persist();
+    }
+
+    pub fn seek(&self, ms: u64) {
+        if let Some(audio) = self.audio.get() {
+            audio.set_current_time(ms as f64 / 1000.0);
+            self.position_ms.set(ms);
+        }
+    }
+
+    pub fn seek_by(&self, delta_ms: i64) {
+        let now = self.position_ms.get_untracked() as i64;
+        let next = (now + delta_ms).max(0) as u64;
+        self.seek(next);
+    }
+
+    pub fn close_panel(&self) {
+        self.panel_visible.set(false);
+        let _ = LocalStorage::set(PANEL_VISIBLE_KEY, false);
+        if let Some(audio) = self.audio.get() {
+            let _ = audio.pause();
+        }
+    }
+
+    // -- audio element -----------------------------------------------------------
+
+    fn load_and_play(&self) {
+        let Some(track) = self.current().get_untracked() else {
+            return;
+        };
+
+        // Report the play exactly once per track per session.
+        let fresh = self.reported.lock().map(|mut set| set.insert(track.id)).unwrap_or(false);
+        if fresh {
+            let id = track.id;
+            wasm_bindgen_futures::spawn_local(async move {
+                api::mark_played(id).await;
+            });
+        }
+
+        let audio = self.ensure_audio();
+        audio.set_src(&api::track_media_url(track.id));
+        self.position_ms.set(0);
+        self.duration_ms.set(0);
+        self.panel_visible.set(true);
+        let _ = LocalStorage::set(PANEL_VISIBLE_KEY, true);
+        self.play_promise(audio.play());
+    }
+
+    /// Creates the `<audio>` element on first use and wires its events.
+    fn ensure_audio(&self) -> SendWrapper<HtmlAudioElement> {
+        if let Some(audio) = self.audio.get() {
+            return SendWrapper::new(audio.clone().take());
+        }
+
+        let document = web_sys::window().and_then(|w| w.document()).expect("no document");
+        let element = document.create_element("audio").expect("create audio");
+        let audio: HtmlAudioElement = element.dyn_into().expect("audio element");
+        audio.set_preload("auto");
+
+        let st = self.me.get().expect("install before use").clone();
+        let ended = Closure::wrap(Box::new(move |_e: web_sys::Event| {
+            if st.repeat.get_untracked() == RepeatMode::One {
+                if let Some(audio) = st.audio.get() {
+                    audio.set_current_time(0.0);
+                    st.play_promise(audio.play());
+                }
+                return;
+            }
+            st.next();
+        }) as Box<dyn FnMut(web_sys::Event)>);
+        audio.add_event_listener_with_callback("ended", ended.as_ref().unchecked_ref()).ok();
+        ended.forget();
+
+        let st = self.me.get().expect("install before use").clone();
+        let play_cb = Closure::wrap(Box::new(move |_e: web_sys::Event| {
+            st.is_playing.set(true);
+        }) as Box<dyn FnMut(web_sys::Event)>);
+        audio.add_event_listener_with_callback("play", play_cb.as_ref().unchecked_ref()).ok();
+        play_cb.forget();
+
+        let st = self.me.get().expect("install before use").clone();
+        let pause_cb = Closure::wrap(Box::new(move |_e: web_sys::Event| {
+            st.is_playing.set(false);
+        }) as Box<dyn FnMut(web_sys::Event)>);
+        audio.add_event_listener_with_callback("pause", pause_cb.as_ref().unchecked_ref()).ok();
+        pause_cb.forget();
+
+        let st = self.me.get().expect("install before use").clone();
+        let meta_cb = Closure::wrap(Box::new(move |_e: web_sys::Event| {
+            if let Some(audio) = st.audio.get() {
+                st.duration_ms.set((audio.duration() * 1000.0).max(0.0) as u64);
+            }
+        }) as Box<dyn FnMut(web_sys::Event)>);
+        audio
+            .add_event_listener_with_callback("loadedmetadata", meta_cb.as_ref().unchecked_ref())
+            .ok();
+        meta_cb.forget();
+
+        apply_volume(self);
+        let wrapped = SendWrapper::new(audio.clone());
+        let _ = self.audio.set(SendWrapper::new(audio.clone()));
+        wrapped
+    }
+
+    fn play_promise(&self, promise: Result<js_sys::Promise, wasm_bindgen::JsValue>) {
+        // Swallow the AbortError browsers raise when a new load interrupts play():
+        // awaiting a rejected promise just yields an error we discard.
+        if let Ok(promise) = promise {
+            wasm_bindgen_futures::spawn_local(async move {
+                let _ = wasm_bindgen_futures::JsFuture::from(promise).await;
+            });
+        }
+    }
+}
+
+impl Default for PlayerState {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+fn apply_volume(state: &PlayerState) {
+    if let Some(audio) = state.audio.get() {
+        let v = if state.muted.get() { 0.0 } else { state.volume.get() };
+        audio.set_volume(v);
+    }
+}
+
+fn js_random_seed() -> u64 {
+    js_sys::Math::random().to_bits() as u64
+}
+
+// ---------------------------------------------------------------------------
+// Import progress
+// ---------------------------------------------------------------------------
+
+pub struct ImportStore {
+    jobs: RwSignal<Vec<ImportJob>>,
+    event_source: OnceLock<SendWrapper<EventSource>>,
+}
+
+impl ImportStore {
+    pub fn new() -> Self {
+        ImportStore { jobs: RwSignal::new(Vec::new()), event_source: OnceLock::new() }
+    }
+
+    pub fn jobs(&self) -> RwSignal<Vec<ImportJob>> {
+        self.jobs
+    }
+
+    /// The newest active job, if any — what the progress card shows.
+    pub fn active(&self) -> Memo<Option<ImportJob>> {
+        let jobs = self.jobs;
+        Memo::new(move |_| jobs.get().into_iter().find(|job| job.is_active()))
+    }
+
+    /// Subscribes to the SSE stream; every frame replaces the job row by id.
+    pub fn connect(self: &Arc<Self>, toasts: Arc<ToastStore>) {
+        if self.event_source.get().is_some() {
+            return;
+        }
+        let Some(source) = EventSource::new("/api/events").ok() else {
+            return;
+        };
+
+        let jobs = self.jobs;
+        let toasts = Arc::clone(&toasts);
+        let onmessage = Closure::wrap(Box::new(move |e: web_sys::MessageEvent| {
+            let Some(data) = e.data().as_string() else {
+                return;
+            };
+            let Ok(event) = serde_json::from_str::<ImportEvent>(&data) else {
+                return;
+            };
+
+            let finished = !event.job.is_active();
+            let toast_text = if finished {
+                let job = &event.job;
+                match job.status.as_str() {
+                    "done" => Some(format!(
+                        "Импорт завершён: {} добавлено, {} пропущено, {} ошибок",
+                        job.imported, job.skipped, job.failed
+                    )),
+                    "failed" => {
+                        Some(format!("Импорт не удался: {}", job.error.clone().unwrap_or_default()))
+                    }
+                    "cancelled" => Some("Импорт отменён".to_string()),
+                    _ => None,
+                }
+            } else {
+                None
+            };
+
+            jobs.update(|list| {
+                match list.iter().position(|j| j.id == event.job.id) {
+                    Some(i) => list[i] = event.job.clone(),
+                    None => list.push(event.job.clone()),
+                }
+                // Keep the list small: at most the newest 10 jobs.
+                if list.len() > 10 {
+                    let excess = list.len() - 10;
+                    list.drain(..excess);
+                }
+            });
+
+            if let Some(text) = toast_text {
+                toasts.push(ToastKind::Info, text);
+            }
+        }) as Box<dyn FnMut(web_sys::MessageEvent)>);
+        source.set_onmessage(Some(onmessage.as_ref().unchecked_ref()));
+        onmessage.forget();
+
+        let _ = self.event_source.set(SendWrapper::new(source));
+    }
+
+    pub async fn start(&self, path: &str) -> Result<ImportJob, String> {
+        api::start_import(path).await.map_err(|e| e.message())
+    }
+
+    pub async fn cancel(&self, job_id: i64) -> Result<(), String> {
+        api::cancel_import(job_id).await.map_err(|e| e.message())
+    }
+}
+
+impl Default for ImportStore {
+    fn default() -> Self {
+        Self::new()
+    }
+}

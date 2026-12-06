@@ -1,0 +1,14 @@
+[package]
+name = "frontend"
+version.workspace = true
+edition.workspace = true
+
+[lib]
+crate-type = ["cdylib", "rlib"]
+
+[dependencies]
+app = { path = "../app", default-features = false, features = ["csr"] }
+console_error_panic_hook.workspace = true
+leptos = { workspace = true, features = ["csr"] }
+wasm-bindgen.workspace = true
+web-sys.workspace = true

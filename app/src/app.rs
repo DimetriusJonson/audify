@@ -1,0 +1,136 @@
+//! The App component: shell, router, player panel, toasts and import progress.
+
+use std::sync::Arc;
+
+use leptos::prelude::*;
+use leptos_meta::{Stylesheet, Title, provide_meta_context};
+use leptos_router::components::{A, Outlet, ParentRoute, Route, Router, Routes};
+use leptos_router::path;
+
+use crate::components::import::ImportProgress;
+use crate::components::layout::Header;
+use crate::components::player::PlayerPanel;
+use crate::components::toast::ToastHost;
+use crate::pages::album::AlbumPage;
+use crate::pages::artist::ArtistPage;
+use crate::pages::home::HomePage;
+use crate::pages::library::LibraryPage;
+use crate::pages::playlist::PlaylistPage;
+use crate::state::{ImportStore, PlayerState, ThemeStore, ToastStore};
+
+#[component]
+pub fn App() -> impl IntoView {
+    provide_meta_context();
+
+    let theme = Arc::new(ThemeStore::new());
+    let toasts = Arc::new(ToastStore::new());
+    let player = Arc::new(PlayerState::new());
+    let imports = Arc::new(ImportStore::new());
+
+    // One-time wiring: ticker, shortcuts, settings mirror, SSE subscription.
+    player.clone().install();
+    imports.connect(toasts.clone());
+    // Route views are plain `fn` items (they must be `Send + Clone`), so the
+    // shared stores travel through a thread-local instead of reactive context.
+    STORES.with(|cell| {
+        *cell.borrow_mut() = Some(Stores { player: player.clone(), toasts: toasts.clone() })
+    });
+
+    view! {
+        <Stylesheet id="leptos" href="/pkg/audify.css"/>
+        <Title text="Audify"/>
+
+        <Router>
+            <div class="flex h-screen flex-col bg-app text-ink">
+                <Header imports=imports.clone() toasts=toasts.clone() theme=theme />
+
+                <main class="min-h-0 flex-1 overflow-y-auto">
+                    <div class="mx-auto w-full max-w-6xl px-4 py-8 md:px-6">
+                        <Routes fallback=NotFound>
+                            <Route path=path!("/") view=HomePageView />
+                            <ParentRoute path=path!("/artists") view=Outlet>
+                                <Route path=path!(":id") view=ArtistPageView />
+                            </ParentRoute>
+                            <ParentRoute path=path!("/albums") view=Outlet>
+                                <Route path=path!(":id") view=AlbumPageView />
+                            </ParentRoute>
+                            <ParentRoute path=path!("/playlists") view=Outlet>
+                                <Route path=path!(":id") view=PlaylistPageView />
+                            </ParentRoute>
+                            <Route path=path!("/tracks") view=LibraryPageView />
+                        </Routes>
+                    </div>
+                </main>
+
+                <PlayerPanel player=player.clone() />
+                <ImportProgress imports=imports.clone() />
+                <ToastHost toasts=toasts.clone() />
+            </div>
+        </Router>
+    }
+}
+
+// ---------------------------------------------------------------------------
+// Route views
+// ---------------------------------------------------------------------------
+
+thread_local! {
+    static STORES: std::cell::RefCell<Option<Stores>> = const { std::cell::RefCell::new(None) };
+}
+
+fn stores() -> Stores {
+    STORES.with(|cell| cell.borrow().clone()).expect("stores set by App")
+}
+
+/// Shared handles every page needs.
+#[derive(Clone)]
+pub struct Stores {
+    pub player: Arc<PlayerState>,
+    pub toasts: Arc<ToastStore>,
+}
+
+#[component]
+fn HomePageView() -> impl IntoView {
+    let s = stores();
+    view! { <HomePage player=s.player toasts=s.toasts /> }
+}
+
+#[component]
+fn ArtistPageView() -> impl IntoView {
+    let s = stores();
+    view! { <ArtistPage player=s.player toasts=s.toasts /> }
+}
+
+#[component]
+fn AlbumPageView() -> impl IntoView {
+    let s = stores();
+    view! { <AlbumPage player=s.player toasts=s.toasts /> }
+}
+
+#[component]
+fn PlaylistPageView() -> impl IntoView {
+    let s = stores();
+    view! { <PlaylistPage player=s.player toasts=s.toasts /> }
+}
+
+#[component]
+fn LibraryPageView() -> impl IntoView {
+    let s = stores();
+    view! { <LibraryPage player=s.player /> }
+}
+
+#[component]
+fn NotFound() -> impl IntoView {
+    view! {
+        <div class="flex flex-col items-center gap-4 py-24 text-center">
+            <p class="text-5xl font-bold text-ink">404</p>
+            <p class="text-ink-muted">"Такой страницы нет"</p>
+            <A
+                href="/"
+                attr:class="rounded-lg bg-primary px-4 py-2 font-medium text-primary-ink hover:bg-primary-hover"
+            >
+                "На главную"
+            </A>
+        </div>
+    }
+}

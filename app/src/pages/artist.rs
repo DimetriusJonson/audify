@@ -1,0 +1,111 @@
+//! Artist page: header with cover, album shelf and full track list.
+
+use std::sync::Arc;
+
+use leptos::prelude::*;
+
+use crate::api::{self, ArtistDetail};
+use crate::components::cards::{AlbumCard, Section};
+use crate::components::table::TrackTable;
+use crate::components::ui::Spinner;
+use crate::pages::{DetailHeader, PageError, id_param};
+use crate::state::{PlayerState, ToastStore};
+
+#[component]
+pub fn ArtistPage(player: Arc<PlayerState>, toasts: Arc<ToastStore>) -> impl IntoView {
+    let _ = toasts;
+    let id = id_param();
+
+    let (data, set_data) = signal(Option::<ArtistDetail>::None);
+    let (error, set_error) = signal(Option::<String>::None);
+
+    Effect::new(move |_| {
+        let Some(id) = id.get() else {
+            set_error.set(Some("Артист не найден".to_string()));
+            return;
+        };
+        let (set_data, set_error) = (set_data, set_error);
+        wasm_bindgen_futures::spawn_local(async move {
+            match api::get_artist(id).await {
+                Ok(detail) => {
+                    set_error.set(None);
+                    set_data.set(Some(detail));
+                }
+                Err(err) => {
+                    set_data.set(None);
+                    set_error.set(Some(err.message()));
+                }
+            }
+        });
+    });
+
+    view! {
+        <div class="fade-in">
+            {move || {
+                if let Some(err) = error.get() {
+                    return view! { <PageError text=err /> }.into_any();
+                }
+                match data.get() {
+                    None => view! { <Spinner /> }.into_any(),
+                    Some(detail) => {
+                        let on_play: Arc<dyn Fn() + Send + Sync> = {
+                            let player = player.clone();
+                            let tracks = detail.tracks.clone();
+                            Arc::new(move || player.play_context(tracks.clone(), 0, true))
+                        };
+
+                        let meta = vec![
+                            "Артист".to_string(),
+                            format!(
+                                "{} {} · {} {}",
+                                detail.artist.track_count,
+                                plural(detail.artist.track_count, "трек", "трека", "треков"),
+                                detail.artist.album_count,
+                                plural(detail.artist.album_count, "альбом", "альбома", "альбомов"),
+                            ),
+                            detail.artist.genre.clone().unwrap_or_default(),
+                        ];
+
+                        let albums = detail.albums.clone();
+                        let tracks = detail.tracks.clone();
+
+                        view! {
+                            <DetailHeader
+                                kind="artist"
+                                id=detail.artist.id
+                                name=detail.artist.name.clone()
+                                meta=meta
+                                description=detail.artist.bio.clone()
+                                tracks=detail.tracks.clone()
+                                on_play=on_play
+                            />
+
+                            {(!albums.is_empty()).then(|| view! {
+                                <div class="mb-10">
+                                    <Section title="Альбомы">
+                                        {albums.into_iter().map(|album| view! { <AlbumCard album /> }).collect_view()}
+                                    </Section>
+                                </div>
+                            })}
+
+                            <TrackTable player=player.clone() tracks=tracks show_album=true />
+                        }
+                        .into_any()
+                    }
+                }
+            }}
+        </div>
+    }
+}
+
+/// Russian plural: one/few/many forms.
+pub fn plural<'a>(n: i64, one: &'a str, few: &'a str, many: &'a str) -> &'a str {
+    let n = n.abs();
+    if n % 10 == 1 && n % 100 != 11 {
+        one
+    } else if matches!(n % 10, 2..=4) && !matches!(n % 100, 12..=14) {
+        few
+    } else {
+        many
+    }
+}

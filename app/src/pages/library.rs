@@ -1,0 +1,80 @@
+//! Library page: the full track list with pagination.
+
+use std::sync::Arc;
+
+use leptos::prelude::*;
+
+use crate::api::{self, TrackView};
+use crate::components::table::{PlayShuffleBar, TrackTable};
+use crate::components::ui::{EmptyState, Spinner};
+use crate::state::PlayerState;
+
+const PAGE_SIZE: i64 = 50;
+
+#[component]
+pub fn LibraryPage(player: Arc<PlayerState>) -> impl IntoView {
+    let (tracks, set_tracks) = signal(Option::<Vec<TrackView>>::None);
+    let (total, set_total) = signal(0i64);
+    let (offset, set_offset) = signal(0i64);
+
+    Effect::new(move |_| {
+        let offset = offset.get();
+        let set_tracks = set_tracks;
+        let set_total = set_total;
+        wasm_bindgen_futures::spawn_local(async move {
+            match api::list_tracks(PAGE_SIZE, offset).await {
+                Ok(page) => {
+                    set_total.set(page.total);
+                    if offset == 0 {
+                        set_tracks.set(Some(page.tracks));
+                    } else {
+                        set_tracks.update(|list| {
+                            if let Some(list) = list {
+                                list.extend(page.tracks);
+                            }
+                        });
+                    }
+                }
+                Err(_) => set_tracks.set(Some(Vec::new())),
+            }
+        });
+    });
+
+    let has_more = move || {
+        let total = total.get();
+        offset.get() + PAGE_SIZE < total
+    };
+
+    view! {
+        <div>
+            <h1 class="mb-4 text-2xl font-bold text-ink">"Все треки"</h1>
+            {move || match tracks.get() {
+                None => view! { <Spinner /> }.into_any(),
+                Some(list) if list.is_empty() => view! {
+                    <EmptyState
+                        title="Библиотека пуста"
+                        hint="Импортируйте музыкальные файлы, чтобы начать."
+                    ></EmptyState>
+                }
+                .into_any(),
+                Some(list) => view! {
+                    <>
+                        <PlayShuffleBar player=player.clone() tracks=list.clone() />
+                        <TrackTable player=player.clone() tracks=list show_album=true />
+                        {has_more().then(|| view! {
+                            <div class="mt-4 text-center">
+                                <button
+                                    class="rounded-lg border border-line px-4 py-2 text-sm font-medium text-ink transition-colors hover:bg-surface-alt"
+                                    on:click=move |_| set_offset.update(|o| *o += PAGE_SIZE)
+                                >
+                                    "Показать ещё"
+                                </button>
+                            </div>
+                        })}
+                    </>
+                }
+                .into_any(),
+            }}
+        </div>
+    }
+}

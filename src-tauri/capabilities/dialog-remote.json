@@ -1,0 +1,10 @@
+{
+  "identifier": "dialog-remote",
+  "description": "Lets the embedded-server page open the native folder dialog.",
+  "windows": ["main"],
+  "local": false,
+  "remote": {
+    "urls": ["http://127.0.0.1:*", "http://localhost:*"]
+  },
+  "permissions": ["dialog:allow-open"]
+}

@@ -1,0 +1,24 @@
+[package]
+name = "app"
+version.workspace = true
+edition.workspace = true
+
+[dependencies]
+gloo-net.workspace = true
+gloo-storage.workspace = true
+gloo-timers.workspace = true
+js-sys.workspace = true
+leptos = { workspace = true, features = ["csr"] }
+leptos_meta.workspace = true
+leptos_router.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+send_wrapper = "0.6"
+urlencoding.workspace = true
+wasm-bindgen.workspace = true
+wasm-bindgen-futures.workspace = true
+web-sys.workspace = true
+
+[features]
+default = ["csr"]
+csr = ["leptos/csr"]

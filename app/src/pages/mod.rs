@@ -1,0 +1,71 @@
+pub mod album;
+pub mod artist;
+pub mod home;
+pub mod library;
+pub mod playlist;
+
+use std::sync::Arc;
+
+use leptos::prelude::*;
+
+use crate::api::TrackView;
+use crate::components::cover::Cover;
+
+/// Reads the `:id` path param as i64 (None if absent or malformed).
+pub fn id_param() -> Memo<Option<i64>> {
+    let params = leptos_router::hooks::use_params_map();
+    Memo::new(move |_| params.get().get("id").and_then(|s| s.parse().ok()))
+}
+
+/// Error text block for pages whose fetch failed.
+#[component]
+pub fn PageError(text: String) -> impl IntoView {
+    view! { <p class="py-24 text-center text-ink-muted">{text}</p> }
+}
+
+/// Header block shared by artist/album/playlist pages: cover + title + meta.
+#[component]
+pub fn DetailHeader(
+    kind: &'static str,
+    id: i64,
+    name: String,
+    meta: Vec<String>,
+    description: Option<String>,
+    tracks: Vec<TrackView>,
+    on_play: Arc<dyn Fn() + Send + Sync>,
+) -> impl IntoView {
+    view! {
+        <div class="mb-6 flex flex-col gap-6 sm:flex-row sm:items-end">
+            <Cover kind=kind id=id name=name.clone() class="h-40 w-40 sm:h-52 sm:w-52" />
+            <div class="min-w-0">
+                <p class="text-xs font-semibold uppercase tracking-wide text-ink-muted">
+                    {meta.first().cloned().unwrap_or_default()}
+                </p>
+                <h1 class="mt-1 text-3xl font-bold text-ink sm:text-4xl">{name.clone()}</h1>
+                {meta.get(1).map(|rest| view! {
+                    <p class="mt-1 text-sm text-ink-muted">{rest.clone()}</p>
+                })}
+                {description.map(|text| view! { <div class="mt-3"><crate::components::clamp::DescriptionClamp text=text /></div> })}
+                <div class="mt-4">
+                    {move || if tracks.is_empty() {
+                        view! { <span class="text-sm text-ink-muted">"Нет треков"</span> }.into_any()
+                    } else {
+                        let play = on_play.clone();
+                        view! {
+                            <button
+                                class="inline-flex items-center gap-2 rounded-full bg-primary px-5 py-2.5 font-medium text-primary-ink transition-colors hover:bg-primary-hover"
+                                on:click=move |_| play()
+                            >
+                                <svg class="h-5 w-5" viewBox="0 0 24 24" fill="currentColor">
+                                    <path d="M8 5.5v13l11-6.5z"/>
+                                </svg>
+                                "Воспроизвести"
+                            </button>
+                        }
+                        .into_any()
+                    }}
+                </div>
+            </div>
+        </div>
+    }
+}

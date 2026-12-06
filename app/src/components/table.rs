@@ -1,0 +1,208 @@
+//! The track table with sticky header and hover play buttons.
+
+use std::sync::Arc;
+
+use leptos::prelude::*;
+
+use crate::api::TrackView;
+use crate::components::icons::{IconPause, IconPlay};
+use crate::state::{PlayerState, RepeatMode};
+
+/// The track list: clicking anywhere plays the track from that row.
+#[component]
+pub fn TrackTable(
+    player: Arc<PlayerState>,
+    tracks: Vec<TrackView>,
+    #[prop(optional)] show_album: bool,
+) -> impl IntoView {
+    if tracks.is_empty() {
+        return view! { <p class="py-8 text-center text-sm text-ink-muted">"Нет треков"</p> }
+            .into_any();
+    }
+
+    let rows: Vec<_> = tracks
+        .iter()
+        .cloned()
+        .enumerate()
+        .map(|(i, track)| {
+            view! {
+                <TrackRow
+                    player=player.clone()
+                    track=track
+                    all=tracks.clone()
+                    index=i
+                    show_album=show_album
+                />
+            }
+            .into_any()
+        })
+        .collect();
+
+    view! {
+        <div class="overflow-hidden rounded-xl border border-line">
+            <div class="max-h-[60vh] overflow-y-auto">
+                <table class="w-full border-collapse text-sm">
+                    <thead class="sticky top-0 z-10 bg-surface-alt text-left text-xs uppercase tracking-wide text-ink-muted">
+                        <tr>
+                            <th class="w-10 px-3 py-2 font-medium">#</th>
+                            <th class="px-3 py-2 font-medium">Название</th>
+                            <th class="hidden px-3 py-2 font-medium md:table-cell">Артист</th>
+                            {show_album.then(|| view! {
+                                <th class="hidden px-3 py-2 font-medium lg:table-cell">Альбом</th>
+                            })}
+                            <th class="px-3 py-2 text-right font-medium">Длительность</th>
+                        </tr>
+                    </thead>
+                    <tbody>
+                        {rows}
+                    </tbody>
+                </table>
+            </div>
+        </div>
+    }
+    .into_any()
+}
+
+#[component]
+fn TrackRow(
+    player: Arc<PlayerState>,
+    track: TrackView,
+    all: Vec<TrackView>,
+    index: usize,
+    show_album: bool,
+) -> impl IntoView {
+    let current = player.current();
+    let is_playing = player.is_playing;
+
+    let is_current = move || current.get().as_ref().map(|t| t.id == track.id).unwrap_or(false);
+
+    let on_click = move || {
+        if is_current() {
+            player.toggle_play();
+        } else {
+            player.play_context(all.clone(), index, true);
+        }
+    };
+
+    view! {
+        <tr
+            class=move || {
+                if is_current() {
+                    "row-active cursor-pointer bg-surface-alt/60"
+                } else {
+                    "cursor-pointer hover:bg-row-hover"
+                }
+            }
+            on:click=move |_| on_click()
+        >
+            <td class="px-3 py-2 text-ink-muted">
+                <span class=move || if is_current() { "hidden" } else { "inline" }>
+                    {track.track_no.map(|n| n.to_string()).unwrap_or_else(|| (index + 1).to_string())}
+                </span>
+                <span class=move || if is_current() { "text-primary" } else { "hidden" }>
+                    {move || if is_playing.get() {
+                        view! { <IconPause class="h-4 w-4"/> }.into_any()
+                    } else {
+                        view! { <IconPlay class="h-4 w-4"/> }.into_any()
+                    }}
+                </span>
+            </td>
+            <td class="max-w-0 px-3 py-2">
+                <span class="block truncate font-medium text-ink">{track.title.clone()}</span>
+            </td>
+            <td class="hidden px-3 py-2 md:table-cell">
+                <a
+                    href=format!("/artists/{}", track.artist_id)
+                    class="block truncate text-ink-muted hover:text-primary hover:underline"
+                    on:click=move |e| e.stop_propagation()
+                >
+                    {track.artist_name.clone()}
+                </a>
+            </td>
+            {show_album.then(|| view! {
+                <td class="hidden px-3 py-2 lg:table-cell">
+                    {track.album_title.clone().map(|title| {
+                        let album_id = track.album_id.unwrap_or(0);
+                        view! {
+                            <a
+                                href=format!("/albums/{album_id}")
+                                class="block truncate text-ink-muted hover:text-primary hover:underline"
+                                on:click=move |e| e.stop_propagation()
+                            >
+                                {title}
+                            </a>
+                        }
+                    })}
+                </td>
+            })}
+            <td class="px-3 py-2 text-right tabular-nums text-ink-muted">
+                {crate::api::format_duration(track.duration_ms)}
+            </td>
+        </tr>
+    }
+}
+
+/// The two headline buttons above a track list: Play and Shuffle-play.
+#[component]
+pub fn PlayShuffleBar(player: Arc<PlayerState>, tracks: Vec<TrackView>) -> impl IntoView {
+    if tracks.is_empty() {
+        return ().into_any();
+    }
+
+    let play_all = {
+        let player = player.clone();
+        let tracks = tracks.clone();
+        move || player.play_context(tracks.clone(), 0, true)
+    };
+
+    let play_shuffled = {
+        let player = player.clone();
+        let tracks = tracks.clone();
+        move || {
+            let mut shuffled = tracks.clone();
+            let mut seed = (js_sys::Math::random() * u32::MAX as f64) as u64;
+            for i in (1..shuffled.len()).rev() {
+                seed = seed.wrapping_mul(6364136223846793005).wrapping_add(1442695040888963407);
+                let j = (seed >> 33) as usize % (i + 1);
+                shuffled.swap(i, j);
+            }
+            player.play_context(shuffled, 0, true);
+        }
+    };
+
+    view! {
+        <div class="mb-4 flex items-center gap-3">
+            <button
+                class="inline-flex items-center gap-2 rounded-full bg-primary px-5 py-2.5 font-medium text-primary-ink transition-colors hover:bg-primary-hover"
+                on:click=move |_| play_all()
+            >
+                <IconPlay class="h-5 w-5"/>
+                "Воспроизвести"
+            </button>
+            <button
+                class="inline-flex h-11 w-11 items-center justify-center rounded-full border border-line text-ink-muted transition-colors hover:bg-surface-alt hover:text-ink"
+                title="Перемешать и воспроизвести"
+                on:click=move |_| play_shuffled()
+            >
+                <svg class="h-5 w-5" viewBox="0 0 24 24" fill="none" stroke="currentColor"
+                     stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+                    <path d="M16 3h5v5"/>
+                    <path d="M4 20L21 3"/>
+                    <path d="M21 16v5h-5"/>
+                    <path d="M15 15l6 6"/>
+                    <path d="M4 4l5 5"/>
+                </svg>
+            </button>
+        </div>
+    }
+    .into_any()
+}
+
+/// Convenience for the player panel's repeat label.
+pub fn repeat_label(mode: RepeatMode) -> &'static str {
+    match mode {
+        RepeatMode::Off => "Повтор выключен",
+        RepeatMode::All => "Повтор всех",
+        RepeatMode::One => "Повтор одного",
+    }
+}

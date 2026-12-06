@@ -1,0 +1,491 @@
+//! Playlist page: header, description clamp, playable table with remove and
+//! reorder actions, plus an add-tracks search box.
+
+use std::sync::Arc;
+
+use leptos::prelude::*;
+
+use crate::api::{self, PlaylistDetail, TrackView};
+use crate::components::clamp::DescriptionClamp;
+use crate::components::cover::Cover;
+use crate::components::icons::{IconPencil, IconTrash};
+use crate::components::ui::Spinner;
+use crate::pages::{PageError, id_param};
+use crate::state::{PlayerState, ToastStore};
+
+#[component]
+pub fn PlaylistPage(player: Arc<PlayerState>, toasts: Arc<ToastStore>) -> impl IntoView {
+    let id = id_param();
+
+    let (data, set_data) = signal(Option::<PlaylistDetail>::None);
+    let (error, set_error) = signal(Option::<String>::None);
+
+    // Re-fetch helper shared by the effect and the mutating actions.
+    let reload: Arc<dyn Fn() + Send + Sync> = Arc::new(move || {
+        let Some(id) = id.get_untracked() else { return };
+        let (set_data, set_error) = (set_data, set_error);
+        wasm_bindgen_futures::spawn_local(async move {
+            match api::get_playlist(id).await {
+                Ok(detail) => {
+                    set_error.set(None);
+                    set_data.set(Some(detail));
+                }
+                Err(err) => {
+                    set_data.set(None);
+                    set_error.set(Some(err.message()));
+                }
+            }
+        });
+    });
+
+    let reload_effect = reload.clone();
+    Effect::new(move |_| {
+        if id.get().is_some() {
+            reload_effect();
+        }
+    });
+
+    view! {
+        <div class="fade-in">
+            {move || {
+                if let Some(err) = error.get() {
+                    return view! { <PageError text=err /> }.into_any();
+                }
+                match data.get() {
+                    None => view! { <Spinner /> }.into_any(),
+                    Some(detail) => {
+                        let playlist = detail.playlist.clone();
+                        let on_play: Arc<dyn Fn() + Send + Sync> = {
+                            let player = player.clone();
+                            let tracks = detail.tracks.clone();
+                            Arc::new(move || player.play_context(tracks.clone(), 0, true))
+                        };
+
+                        let (rename, remove_playlist) = {
+                            let playlist_id = playlist.id;
+                            let remove = {
+                                let toasts = toasts.clone();
+                                let reload = reload.clone();
+                                let title = playlist.title.clone();
+                                move || {
+                                    let toasts = toasts.clone();
+                                    let reload = reload.clone();
+                                    if !web_sys::window()
+                                        .and_then(|w| {
+                                            w.confirm_with_message(&format!(
+                                                "Удалить плейлист «{title}»?"
+                                            ))
+                                            .ok()
+                                        })
+                                        .unwrap_or(false)
+                                    {
+                                        return;
+                                    }
+                                    wasm_bindgen_futures::spawn_local(async move {
+                                        match api::delete_playlist(playlist_id).await {
+                                            Ok(()) => {
+                                                toasts.success("Плейлист удалён");
+                                                reload();
+                                            }
+                                            Err(err) => toasts.error(err.message()),
+                                        }
+                                    });
+                                }
+                            };
+                            let rename = {
+                                let toasts = toasts.clone();
+                                let reload = reload.clone();
+                                move || {
+                                    let toasts = toasts.clone();
+                                    let reload = reload.clone();
+                                    let title = web_sys::window()
+                                        .and_then(|w| {
+                                            w.prompt_with_message("Новое название плейлиста").ok()
+                                        })
+                                        .flatten()
+                                        .unwrap_or_default();
+                                    let title = title.trim().to_string();
+                                    if title.is_empty() {
+                                        return;
+                                    }
+                                    wasm_bindgen_futures::spawn_local(async move {
+                                        match api::update_playlist(playlist_id, Some(&title), None, None).await {
+                                            Ok(_) => {
+                                                toasts.success("Плейлист обновлён");
+                                                reload();
+                                            }
+                                            Err(err) => toasts.error(err.message()),
+                                        }
+                                    });
+                                }
+                            };
+                            (rename, remove)
+                        };
+
+                        let add_form = AddTracksForm {
+                            playlist_id: playlist.id,
+                            reload: reload.clone(),
+                            toasts: toasts.clone(),
+                        };
+
+                        view! {
+                            <div class="mb-6 flex flex-col gap-6 sm:flex-row sm:items-end">
+                                <Cover
+                                    kind="playlist"
+                                    id=playlist.id
+                                    name=playlist.title.clone()
+                                    class="h-40 w-40 sm:h-52 sm:w-52"
+                                />
+                                <div class="min-w-0">
+                                    <p class="text-xs font-semibold uppercase tracking-wide text-ink-muted">
+                                        "Плейлист"
+                                    </p>
+                                    <h1 class="mt-1 text-3xl font-bold text-ink sm:text-4xl">
+                                        {playlist.title.clone()}
+                                    </h1>
+                                    <p class="mt-1 text-sm text-ink-muted">
+                                        {format!(
+                                            "{} {}",
+                                            playlist.track_count,
+                                            crate::pages::artist::plural(
+                                                playlist.track_count,
+                                                "трек",
+                                                "трека",
+                                                "треков"
+                                            )
+                                        )}
+                                    </p>
+                                    {playlist.description.as_ref().map(|text| view! {
+                                        <div class="mt-3"><DescriptionClamp text=text.clone() /></div>
+                                    })}
+                                    <div class="mt-4 flex flex-wrap items-center gap-2">
+                                        {(!detail.tracks.is_empty()).then(|| view! {
+                                            <button
+                                                class="inline-flex items-center gap-2 rounded-full bg-primary px-5 py-2.5 font-medium text-primary-ink transition-colors hover:bg-primary-hover"
+                                                on:click=move |_| on_play()
+                                            >
+                                                <svg class="h-5 w-5" viewBox="0 0 24 24" fill="currentColor">
+                                                    <path d="M8 5.5v13l11-6.5z"/>
+                                                </svg>
+                                                "Воспроизвести"
+                                            </button>
+                                        })}
+                                        <button
+                                            class="inline-flex items-center gap-1.5 rounded-lg border border-line px-3 py-2 text-sm text-ink-muted transition-colors hover:bg-surface-alt hover:text-ink"
+                                            title="Переименовать"
+                                            on:click=move |_| rename()
+                                        >
+                                            <IconPencil class="h-4 w-4"/>
+                                            "Изменить"
+                                        </button>
+                                        <button
+                                            class="inline-flex items-center gap-1.5 rounded-lg px-3 py-2 text-sm text-danger transition-colors hover:bg-danger-bg"
+                                            title="Удалить плейлист"
+                                            on:click=move |_| remove_playlist()
+                                        >
+                                            <IconTrash class="h-4 w-4"/>
+                                            "Удалить"
+                                        </button>
+                                    </div>
+                                </div>
+                            </div>
+
+                            {add_form.view()}
+
+                            {if detail.tracks.is_empty() {
+                                view! {
+                                    <p class="py-16 text-center text-sm text-ink-muted">
+                                        "Плейлист пуст — добавьте треки через поиск выше."
+                                    </p>
+                                }
+                                    .into_any()
+                            } else {
+                                view! {
+                                    <PlaylistTracks
+                                        player=player.clone()
+                                        tracks=detail.tracks.clone()
+                                        playlist_id=playlist.id
+                                        reload=reload.clone()
+                                        toasts=toasts.clone()
+                                    />
+                                }
+                                .into_any()
+                            }}
+                        }
+                        .into_any()
+                    }
+                }
+            }}
+        </div>
+    }
+}
+
+// ---------------------------------------------------------------------------
+// Add tracks
+// ---------------------------------------------------------------------------
+
+struct AddTracksForm {
+    playlist_id: i64,
+    reload: Arc<dyn Fn() + Send + Sync>,
+    toasts: Arc<ToastStore>,
+}
+
+impl AddTracksForm {
+    fn view(self) -> impl IntoView {
+        let (query, set_query) = signal(String::new());
+        let (results, set_results) = signal(Option::<Vec<TrackView>>::None);
+
+        Effect::new(move |_| {
+            let q = query.get();
+            if q.trim().len() < 2 {
+                set_results.set(None);
+                return;
+            }
+            let set_results = set_results;
+            wasm_bindgen_futures::spawn_local(async move {
+                gloo_timers::future::TimeoutFuture::new(250).await;
+                if query.get_untracked() != q {
+                    return;
+                }
+                if let Ok(found) = api::search(&q, 8).await {
+                    set_results.set(Some(found.tracks));
+                }
+            });
+        });
+
+        let playlist_id = self.playlist_id;
+        let reload = self.reload.clone();
+        let toasts = self.toasts.clone();
+
+        view! {
+            <div class="mb-6 max-w-xl">
+                <div class="relative">
+                    <input
+                        type="search"
+                        class="w-full rounded-lg border border-line bg-surface px-3 py-2 text-sm text-ink placeholder:text-ink-faint focus:outline-2 focus:outline-focus"
+                        placeholder="Найти трек и добавить в плейлист…"
+                        prop:value=move || query.get()
+                        on:input=move |e| set_query.set(event_target_value(&e))
+                    />
+                </div>
+                {move || results.get().map(|tracks| {
+                    if tracks.is_empty() {
+                        return view! {
+                            <p class="mt-2 text-sm text-ink-muted">"Ничего не найдено"</p>
+                        }
+                        .into_any();
+                    }
+                    view! {
+                        <div class="fade-in mt-2 max-h-64 overflow-y-auto rounded-xl border border-line bg-surface py-1 shadow-panel">
+                            {tracks
+                                .into_iter()
+                                .map(|t| add_row(playlist_id, reload.clone(), toasts.clone(), t))
+                                .collect_view()}
+                        </div>
+                    }
+                    .into_any()
+                })}
+            </div>
+        }
+    }
+}
+
+fn add_row(
+    playlist_id: i64,
+    reload: Arc<dyn Fn() + Send + Sync>,
+    toasts: Arc<ToastStore>,
+    track: TrackView,
+) -> impl IntoView {
+    view! {
+        <button
+            class="flex w-full items-center gap-2 px-3 py-1.5 text-left text-sm text-ink hover:bg-surface-alt"
+            on:click=move |_| {
+                let reload = reload.clone();
+                let toasts = toasts.clone();
+                let track_id = track.id;
+                let title = track.title.clone();
+                wasm_bindgen_futures::spawn_local(async move {
+                    match api::add_playlist_track(playlist_id, track_id).await {
+                        Ok(()) => {
+                            toasts.success(format!("«{title}» добавлен в плейлист"));
+                            reload();
+                        }
+                        Err(err) => toasts.error(err.message()),
+                    }
+                });
+            }
+        >
+            <span class="truncate">{track.title.clone()}</span>
+            <span class="ml-auto shrink-0 text-xs text-ink-muted">{track.artist_name.clone()}</span>
+        </button>
+    }
+}
+
+// ---------------------------------------------------------------------------
+// Tracks with remove/reorder
+// ---------------------------------------------------------------------------
+
+#[component]
+fn PlaylistTracks(
+    player: Arc<PlayerState>,
+    tracks: Vec<TrackView>,
+    playlist_id: i64,
+    reload: Arc<dyn Fn() + Send + Sync>,
+    toasts: Arc<ToastStore>,
+) -> impl IntoView {
+    let current = player.current();
+
+    // Reorder operates on the current order snapshot.
+    let order = tracks.clone();
+    let move_track: Arc<dyn Fn(usize, i32) + Send + Sync> = {
+        let reload = reload.clone();
+        let toasts = toasts.clone();
+        Arc::new(move |index: usize, delta: i32| {
+            let ids: Vec<i64> = order.iter().map(|t| t.id).collect();
+            let target = index as i32 + delta;
+            if target < 0 || target as usize >= ids.len() {
+                return;
+            }
+            let mut ids = ids;
+            ids.swap(index, target as usize);
+            let reload = reload.clone();
+            let toasts = toasts.clone();
+            wasm_bindgen_futures::spawn_local(async move {
+                if let Err(err) = api::reorder_playlist(playlist_id, &ids).await {
+                    toasts.error(err.message());
+                }
+                reload();
+            });
+        })
+    };
+
+    let rows: Vec<_> = tracks
+        .iter()
+        .cloned()
+        .enumerate()
+        .map(|(index, track)| {
+            let is_current = move || {
+                current
+                    .get()
+                    .as_ref()
+                    .map(|t| t.id == track.id)
+                    .unwrap_or(false)
+            };
+            let remove = {
+                let reload = reload.clone();
+                let toasts = toasts.clone();
+                move |_| {
+                    let reload = reload.clone();
+                    let toasts = toasts.clone();
+                    wasm_bindgen_futures::spawn_local(async move {
+                        match api::remove_playlist_track(playlist_id, track.id).await {
+                            Ok(()) => {
+                                toasts.success("Трек удалён из плейлиста");
+                                reload();
+                            }
+                            Err(err) => toasts.error(err.message()),
+                        }
+                    });
+                }
+            };
+            let up = {
+                let move_track = move_track.clone();
+                move |_| move_track(index, -1)
+            };
+            let down = {
+                let move_track = move_track.clone();
+                move |_| move_track(index, 1)
+            };
+            let play = {
+                let player = player.clone();
+                let tracks = tracks.clone();
+                move |_| player.play_context(tracks.clone(), index, true)
+            };
+
+            view! {
+                <tr
+                    class=move || {
+                        if is_current() {
+                            "row-active cursor-pointer bg-surface-alt/60"
+                        } else {
+                            "cursor-pointer hover:bg-row-hover"
+                        }
+                    }
+                    on:click=play
+                >
+                    <td class="px-3 py-2 text-ink-muted">
+                        {(index + 1).to_string()}
+                    </td>
+                    <td class="max-w-0 px-3 py-2">
+                        <span class="block truncate font-medium text-ink">{track.title.clone()}</span>
+                    </td>
+                    <td class="hidden px-3 py-2 md:table-cell">
+                        <a
+                            href=format!("/artists/{}", track.artist_id)
+                            class="block truncate text-ink-muted hover:text-primary hover:underline"
+                            on:click=move |e| e.stop_propagation()
+                        >
+                            {track.artist_name.clone()}
+                        </a>
+                    </td>
+                    <td class="px-3 py-2 text-right tabular-nums text-ink-muted">
+                        {crate::api::format_duration(track.duration_ms)}
+                    </td>
+                    <td class="px-2 py-2">
+                        <div class="flex items-center justify-end gap-0.5">
+                            <button
+                                class="rounded p-1 text-ink-faint hover:bg-surface-alt hover:text-ink disabled:opacity-30"
+                                title="Выше"
+                                disabled=index == 0
+                                on:click=move |e| { e.stop_propagation(); up(e); }
+                            >
+                                <svg class="h-3.5 w-3.5" viewBox="0 0 24 24" fill="none"
+                                     stroke="currentColor" stroke-width="2.5" stroke-linecap="round">
+                                    <path d="M6 15l6-6 6 6"/>
+                                </svg>
+                            </button>
+                            <button
+                                class="rounded p-1 text-ink-faint hover:bg-surface-alt hover:text-ink disabled:opacity-30"
+                                title="Ниже"
+                                disabled=index + 1 == tracks.len()
+                                on:click=move |e| { e.stop_propagation(); down(e); }
+                            >
+                                <svg class="h-3.5 w-3.5" viewBox="0 0 24 24" fill="none"
+                                     stroke="currentColor" stroke-width="2.5" stroke-linecap="round">
+                                    <path d="M6 9l6 6 6-6"/>
+                                </svg>
+                            </button>
+                            <button
+                                class="rounded p-1 text-ink-faint hover:bg-danger-bg hover:text-danger"
+                                title="Убрать из плейлиста"
+                                on:click=move |e| { e.stop_propagation(); remove(e); }
+                            >
+                                <IconTrash class="h-3.5 w-3.5"/>
+                            </button>
+                        </div>
+                    </td>
+                </tr>
+            }
+            .into_any()
+        })
+        .collect();
+
+    view! {
+        <div class="overflow-hidden rounded-xl border border-line">
+            <div class="max-h-[60vh] overflow-y-auto">
+                <table class="w-full border-collapse text-sm">
+                    <thead class="sticky top-0 z-10 bg-surface-alt text-left text-xs uppercase tracking-wide text-ink-muted">
+                        <tr>
+                            <th class="w-10 px-3 py-2 font-medium">#</th>
+                            <th class="px-3 py-2 font-medium">Название</th>
+                            <th class="hidden px-3 py-2 font-medium md:table-cell">Артист</th>
+                            <th class="px-3 py-2 text-right font-medium">Длительность</th>
+                            <th class="px-2 py-2"></th>
+                        </tr>
+                    </thead>
+                    <tbody>{rows}</tbody>
+                </table>
+            </div>
+        </div>
+    }
+}

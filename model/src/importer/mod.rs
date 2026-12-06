@@ -1,0 +1,403 @@
+pub mod event_bus;
+pub mod scan;
+pub mod tags;
+
+use std::collections::HashMap;
+use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, Mutex};
+
+use tracing::{info, warn};
+
+use crate::config::AppPaths;
+use crate::db::DbPool;
+use crate::error::AppError;
+use crate::models::{ImportEvent, ImportJob, now_rfc3339};
+use crate::repo;
+use crate::sanitize::{sanitize_component, unique_path};
+use event_bus::ImportEvents;
+use scan::scan_audio_files;
+use tags::{AudioMeta, read_audio_meta, sanitize_year};
+
+const AUDIO_EXTS: &[&str] = &["mp3", "flac", "ogg", "opus", "wav", "m4a", "aac", "wma"];
+
+const UNKNOWN_ARTIST: &str = "Неизвестный артист";
+const SINGLES_ALBUM: &str = "Синглы";
+
+/// Process-wide handle for starting/cancelling imports and subscribing to progress.
+///
+/// One hub is shared by the server and the importer tasks; cloning is cheap.
+#[derive(Clone)]
+pub struct ImportManager {
+    pool: DbPool,
+    paths: AppPaths,
+    events: ImportEvents,
+    cancels: Arc<Mutex<HashMap<i64, Arc<AtomicBool>>>>,
+}
+
+impl ImportManager {
+    pub fn new(pool: DbPool, paths: AppPaths) -> Self {
+        Self {
+            pool,
+            paths,
+            events: ImportEvents::new(),
+            cancels: Arc::new(Mutex::new(HashMap::new())),
+        }
+    }
+
+    pub fn events(&self) -> &ImportEvents {
+        &self.events
+    }
+
+    /// Starts an import in the background. Returns the freshly created job row.
+    ///
+    /// A second concurrent import is rejected: the library stays consistent and the
+    /// progress UI has a single source of truth.
+    pub async fn start(&self, source_path: &str) -> Result<ImportJob, AppError> {
+        let source = Path::new(source_path);
+        if !source.is_dir() {
+            return Err(AppError::invalid(format!("папка не найдена: {}", source.display())));
+        }
+        if self.any_active().await? {
+            return Err(AppError::invalid("импорт уже выполняется"));
+        }
+
+        let job = repo::imports::create_job(&self.pool, source_path).await?;
+
+        let cancel = Arc::new(AtomicBool::new(false));
+        self.cancels.lock().unwrap_or_else(|e| e.into_inner()).insert(job.id, cancel.clone());
+
+        let manager = self.clone();
+        let job_id = job.id;
+        let source = source.to_path_buf();
+        tokio::spawn(async move {
+            manager.run_job(job_id, source, cancel).await;
+        });
+
+        Ok(job)
+    }
+
+    async fn any_active(&self) -> Result<bool, AppError> {
+        Ok(repo::imports::active_job(&self.pool).await?.is_some())
+    }
+
+    /// Sets the cancel flag; the running importer picks it up between files.
+    pub async fn cancel(&self, job_id: i64) -> Result<(), AppError> {
+        // Even before `run_job` starts reading the flag, marking the row lets the UI
+        // stop showing progress immediately.
+        let job = repo::imports::get_job(&self.pool, job_id).await?;
+        if !job.is_active() {
+            return Ok(());
+        }
+        if let Some(flag) = self.cancels.lock().unwrap_or_else(|e| e.into_inner()).get(&job_id) {
+            flag.store(true, Ordering::Relaxed);
+        }
+        Ok(())
+    }
+
+    fn clear_cancel(&self, job_id: i64) {
+        self.cancels.lock().unwrap_or_else(|e| e.into_inner()).remove(&job_id);
+    }
+
+    async fn run_job(&self, job_id: i64, source: PathBuf, cancel: Arc<AtomicBool>) {
+        let outcome = self.run_job_inner(job_id, &source, &cancel).await;
+
+        match outcome {
+            Ok(()) => {
+                let _ = repo::imports::set_status(&self.pool, job_id, "done").await;
+            }
+            Err(message) => {
+                warn!(job_id, "import failed: {message}");
+                let _ = repo::imports::fail_job(&self.pool, job_id, &message).await;
+            }
+        }
+        self.clear_cancel(job_id);
+        self.broadcast(job_id).await;
+    }
+
+    async fn run_job_inner(
+        &self,
+        job_id: i64,
+        source: &Path,
+        cancel: &AtomicBool,
+    ) -> Result<(), String> {
+        repo::imports::mark_running(&self.pool, job_id).await.map_err(|e| e.to_string())?;
+        self.broadcast(job_id).await;
+
+        let files = scan_audio_files(source, cancel).map_err(|e| e.to_string())?;
+        let total = files.len() as i64;
+
+        let mut processed: i64 = 0;
+        let mut imported: i64 = 0;
+        let mut skipped: i64 = 0;
+        let mut failed: i64 = 0;
+
+        for (index, entry) in files.into_iter().enumerate() {
+            if cancel.load(Ordering::Relaxed) {
+                repo::imports::set_status(&self.pool, job_id, "canceled")
+                    .await
+                    .map_err(|e| e.to_string())?;
+                return Ok(());
+            }
+
+            let current = entry.path.display().to_string();
+            let outcome = self.import_file(&entry.path).await;
+
+            match outcome {
+                FileOutcome::Imported => imported += 1,
+                FileOutcome::Skipped => skipped += 1,
+                FileOutcome::Failed(message) => {
+                    failed += 1;
+                    warn!(%message, file = %current, "import file failed");
+                }
+            }
+
+            processed += 1;
+            repo::imports::update_progress(
+                &self.pool, job_id, total, processed, imported, skipped, failed, &current,
+            )
+            .await
+            .map_err(|e| e.to_string())?;
+
+            // One frame per file keeps SSE traffic sane even for 5k-file folders.
+            if index % 5 == 0 || index + 1 == total as usize {
+                self.broadcast(job_id).await;
+            }
+        }
+
+        Ok(())
+    }
+
+    /// One file end-to-end: hash, tags, copy, DB transaction. A failure on a single
+    /// file is counted, never fatal for the job.
+    async fn import_file(&self, source: &Path) -> FileOutcome {
+        let file_hash = match tokio::fs::read(source).await {
+            Ok(bytes) => {
+                let hash = blake3::hash(&bytes).to_hex().to_string();
+                match self.duplicate(&hash).await {
+                    Ok(true) => return FileOutcome::Skipped,
+                    Ok(false) => hash,
+                    Err(e) => return FileOutcome::Failed(e.to_string()),
+                }
+            }
+            Err(e) => return FileOutcome::Failed(e.to_string()),
+        };
+
+        match self.process_file(source, &file_hash).await {
+            Ok(inserted) if inserted => {
+                info!(file = %source.display(), "track imported");
+                FileOutcome::Imported
+            }
+            Ok(_) => FileOutcome::Skipped,
+            Err(e) => FileOutcome::Failed(e.to_string()),
+        }
+    }
+
+    async fn duplicate(&self, file_hash: &str) -> Result<bool, AppError> {
+        let existing: Option<(i64,)> = sqlx::query_as("SELECT id FROM tracks WHERE file_hash = ?")
+            .bind(file_hash)
+            .fetch_optional(&self.pool)
+            .await?;
+        Ok(existing.is_some())
+    }
+
+    async fn process_file(&self, source: &Path, file_hash: &str) -> Result<bool, AppError> {
+        let bytes = std::fs::read(source)?;
+        let meta = read_audio_meta(&bytes)?;
+
+        let ext = source
+            .extension()
+            .and_then(|e| e.to_str())
+            .map(str::to_lowercase)
+            .unwrap_or_else(|| "bin".to_string());
+
+        let artist_name = meta
+            .artist
+            .as_deref()
+            .map(|a| sanitize_component(a, UNKNOWN_ARTIST, 120))
+            .unwrap_or_else(|| UNKNOWN_ARTIST.to_string());
+        let album_title = meta
+            .album
+            .as_deref()
+            .map(|a| sanitize_component(a, SINGLES_ALBUM, 160))
+            .unwrap_or_else(|| SINGLES_ALBUM.to_string());
+        let track_title = meta
+            .title
+            .clone()
+            .or_else(|| source.file_stem().and_then(|s| s.to_str()).map(String::from))
+            .unwrap_or_else(|| "Без названия".to_string());
+
+        let stem = sanitize_component(&track_title, "Без названия", 120);
+        let track_no_prefix = meta.track_no.map(|n| format!("{:02} - ", n)).unwrap_or_default();
+        let dest = unique_path(&self.paths.media_dir, &format!("{track_no_prefix}{stem}"), &ext);
+
+        std::fs::create_dir_all(dest.parent().ok_or_else(|| {
+            AppError::Io(std::io::Error::new(
+                std::io::ErrorKind::InvalidInput,
+                format!("не удалось определить папку для {}", dest.display()),
+            ))
+        })?)?;
+        if let Err(e) = std::fs::copy(source, &dest) {
+            let _ = std::fs::remove_file(&dest);
+            return Err(AppError::Io(e));
+        }
+
+        // Cover: named after the file hash so a re-import finds it without tags.
+        let cover_rel = self.write_cover(&meta, file_hash);
+
+        let rel_path = dest
+            .strip_prefix(&self.paths.data_dir)
+            .map(|p| p.to_string_lossy().to_string())
+            .unwrap_or_else(|_| dest.to_string_lossy().to_string());
+
+        let size_bytes = dest.metadata().ok().map(|m| m.len());
+
+        let inserted = self
+            .upsert_track(
+                &meta,
+                file_hash,
+                &rel_path,
+                size_bytes,
+                &artist_name,
+                &album_title,
+                &track_title,
+                cover_rel,
+            )
+            .await?;
+
+        if !inserted {
+            // Lost a race against a parallel import: our copy is an orphan.
+            let _ = std::fs::remove_file(&dest);
+        }
+
+        Ok(inserted)
+    }
+
+    /// Extracts the first embedded picture into `covers/`, returns its path relative
+    /// to the data dir.
+    fn write_cover(&self, meta: &AudioMeta, file_hash: &str) -> Option<String> {
+        let picture = meta.picture.as_ref()?;
+        let ext =
+            picture.mime_ext.as_deref().filter(|e| !e.is_empty() && e.len() <= 5).unwrap_or("img");
+        let dir = self.paths.covers_dir.join("albums");
+        std::fs::create_dir_all(&dir).ok()?;
+        let name = format!("{file_hash}.{ext}");
+        let path = dir.join(&name);
+        if !path.exists() {
+            std::fs::write(&path, &picture.data).ok()?;
+        }
+        Some(format!("covers/albums/{name}"))
+    }
+
+    /// artist → album → track in one transaction; `false` when the track already exists.
+    #[allow(clippy::too_many_arguments)]
+    async fn upsert_track(
+        &self,
+        meta: &AudioMeta,
+        file_hash: &str,
+        rel_path: &str,
+        size_bytes: Option<u64>,
+        artist_name: &str,
+        album_title: &str,
+        track_title: &str,
+        cover_rel: Option<String>,
+    ) -> Result<bool, AppError> {
+        let mut tx = self.pool.begin().await?;
+
+        let artist_id: i64 = {
+            let row = sqlx::query(
+                "INSERT INTO artists (name, genre, created_at) VALUES (?, ?, ?) \
+                 ON CONFLICT(name) DO UPDATE SET name = excluded.name \
+                 RETURNING id",
+            )
+            .bind(artist_name)
+            .bind(meta.genre.as_deref())
+            .bind(now_rfc3339())
+            .fetch_one(&mut *tx)
+            .await?;
+            sqlx::Row::try_get(&row, "id")?
+        };
+
+        let year = sanitize_year(meta.year);
+        let album_id: i64 = {
+            let row = sqlx::query(
+                "INSERT INTO albums (artist_id, title, year, genre, cover_path, created_at) \
+                 VALUES (?, ?, ?, ?, ?, ?) \
+                 ON CONFLICT(artist_id, title) DO UPDATE SET \
+                   year = COALESCE(albums.year, excluded.year), \
+                   genre = COALESCE(albums.genre, excluded.genre), \
+                   cover_path = COALESCE(albums.cover_path, excluded.cover_path) \
+                 RETURNING id",
+            )
+            .bind(artist_id)
+            .bind(album_title)
+            .bind(year)
+            .bind(meta.genre.as_deref())
+            .bind(cover_rel.as_deref())
+            .bind(now_rfc3339())
+            .fetch_one(&mut *tx)
+            .await?;
+            sqlx::Row::try_get(&row, "id")?
+        };
+
+        let codec = meta.codec.clone();
+        let bitrate = meta.bitrate.map(|b| b as i32);
+        let sample_rate = meta.sample_rate.map(|s| s as i32);
+        let channels = meta.channels.map(|c| c as i32);
+        let track_no = meta.track_no.map(|t| t as i32);
+        let disc_no = meta.disc_no.map(|d| d as i32);
+
+        let result = sqlx::query(
+            "INSERT INTO tracks (album_id, artist_id, title, track_no, disc_no, duration_ms, \
+             path, file_hash, size_bytes, codec, bitrate, sample_rate, channels, added_at) \
+             VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?) \
+             ON CONFLICT(file_hash) DO NOTHING",
+        )
+        .bind(album_id)
+        .bind(artist_id)
+        .bind(track_title)
+        .bind(track_no)
+        .bind(disc_no)
+        .bind(meta.duration_ms.max(0))
+        .bind(rel_path)
+        .bind(file_hash)
+        .bind(size_bytes.map(|s| s as i64))
+        .bind(codec)
+        .bind(bitrate)
+        .bind(sample_rate)
+        .bind(channels)
+        .bind(now_rfc3339())
+        .execute(&mut *tx)
+        .await?;
+
+        if result.rows_affected() == 0 {
+            tx.rollback().await?;
+            return Ok(false);
+        }
+
+        tx.commit().await?;
+        Ok(true)
+    }
+
+    async fn broadcast(&self, job_id: i64) {
+        let Ok(job) = repo::imports::get_job(&self.pool, job_id).await else {
+            return;
+        };
+        self.events.publish(ImportEvent { job });
+    }
+}
+
+pub(crate) enum FileOutcome {
+    Imported,
+    Skipped,
+    Failed(String),
+}
+
+pub fn audio_extensions() -> &'static [&'static str] {
+    AUDIO_EXTS
+}
+
+pub fn media_path_for(paths: &AppPaths, rel_path: &str) -> Option<PathBuf> {
+    let candidate = paths.data_dir.join(rel_path);
+    if crate::sanitize::is_within(&paths.data_dir, &candidate) { Some(candidate) } else { None }
+}

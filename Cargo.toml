@@ -1,0 +1,114 @@
+[workspace]
+resolver = "2"
+members = ["app", "frontend", "model", "server", "src-tauri"]
+
+[workspace.package]
+version = "0.1.0"
+edition = "2024"
+
+[workspace.dependencies]
+anyhow = "1"
+axum = { version = "0.8", features = ["macros"] }
+async-stream = "0.3"
+blake3 = "1"
+bytes = "1"
+chrono = { version = "0.4", default-features = false, features = ["clock", "std"] }
+console_error_panic_hook = "0.1"
+dirs = "6"
+futures-util = "0.3"
+gloo-net = { version = "0.7", features = ["http"] }
+gloo-storage = "0.4"
+gloo-timers = { version = "0.3", features = ["futures"] }
+http = "1"
+http-body = "1"
+js-sys = "0.3"
+leptos = { version = "0.8", default-features = false }
+leptos_meta = "0.8"
+leptos_router = "0.8"
+lofty = "0.26"
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+sqlx = { version = "0.9", default-features = false, features = ["runtime-tokio", "sqlite", "sqlite-bundled", "macros", "migrate"] }
+thiserror = "2"
+tokio = { version = "1", features = ["rt-multi-thread", "macros", "signal", "fs", "sync", "time", "process", "io-util"] }
+tokio-util = "0.7"
+tower = "0.5"
+tower-http = { version = "0.7", features = ["fs", "trace", "limit", "timeout"] }
+tracing = "0.1"
+tracing-subscriber = { version = "0.3", features = ["env-filter"] }
+urlencoding = "2.1"
+walkdir = "2"
+wasm-bindgen = "0.2"
+wasm-bindgen-futures = "0.4"
+web-sys = { version = "0.3", features = [
+  "Window",
+  "Document",
+  "Navigator",
+  "Location",
+  "Storage",
+  "Element",
+  "HtmlElement",
+  "HtmlInputElement",
+  "HtmlAudioElement",
+  "HtmlAnchorElement",
+  "Event",
+  "EventTarget",
+  "MouseEvent",
+  "KeyboardEvent",
+  "FocusEvent",
+  "PointerEvent",
+  "EventSource",
+  "MessageEvent",
+  "MediaQueryList",
+  "MediaQueryListEvent",
+  "Node",
+  "NodeList",
+  "DomRect",
+  "Url",
+  "Blob",
+  "BlobPropertyBag",
+  "AbortController",
+  "AbortSignal",
+  "CssStyleDeclaration",
+  "History",
+]}
+
+[[workspace.metadata.leptos]]
+output-name = "audify"
+name = "audify"
+bin-package = "server"
+lib-package = "frontend"
+site-root = "site"
+assets-dir = "public"
+site-pkg-dir = "pkg"
+tailwind-input-file = "style/tailwind.css"
+site-addr = "127.0.0.1:3000"
+reload-port = 3001
+browserquery = "defaults"
+bin-features = []
+bin-default-features = true
+lib-features = []
+lib-default-features = false
+lib-profile-release = "wasm-release"
+
+[profile.wasm-release]
+inherits = "release"
+opt-level = "z"
+lto = true
+codegen-units = 1
+panic = "abort"
+
+[profile.release]
+opt-level = "z"
+lto = true
+codegen-units = 1
+panic = "abort"
+strip = true
+
+[profile.release.package."*"]
+opt-level = "z"
+
+[profile.dev]
+opt-level = 0
+debug = "line-tables-only"
+incremental = true

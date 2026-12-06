@@ -1,0 +1,257 @@
+//! App shell: the amber header with search, import and theme toggle.
+
+use std::sync::Arc;
+
+use leptos::prelude::*;
+use leptos_router::components::A;
+
+use crate::api::{SearchResults, TrackView};
+use crate::state::{ImportStore, ThemeMode, ThemeStore, ToastStore};
+
+use crate::components::icons::{IconClose, IconImport, IconMoon, IconSearch, IconTheme};
+use crate::components::import::{is_desktop, pick_and_start_import};
+
+/// Header height from the design system.
+const HEADER_CLASS: &str =
+    "sticky top-0 z-40 flex h-[76px] shrink-0 items-center gap-4 bg-nav px-4 shadow-nav md:px-6";
+
+#[component]
+pub fn Header(
+    imports: Arc<ImportStore>,
+    toasts: Arc<ToastStore>,
+    theme: Arc<ThemeStore>,
+) -> impl IntoView {
+    view! {
+        <header class=HEADER_CLASS>
+            <A href="/" attr:class="flex items-center gap-2 text-nav-ink" attr:aria-label="Audify">
+                <svg class="h-8 w-8" viewBox="0 0 24 24" fill="none" stroke="currentColor"
+                     stroke-width="1.8" aria-hidden="true">
+                    <circle cx="12" cy="12" r="9"/>
+                    <circle cx="12" cy="12" r="2.6" fill="currentColor" stroke="none"/>
+                </svg>
+                <span class="hidden text-lg font-semibold sm:inline">"Audify"</span>
+            </A>
+
+            <div class="min-w-0 flex-1">
+                <SearchBar />
+            </div>
+
+            // Import works only in the desktop shell: the folder dialog comes
+            // from the Tauri plugin, which has no counterpart in a browser.
+            {is_desktop().then(|| view! {
+                <button
+                    class="inline-flex items-center gap-2 rounded-lg bg-nav-active px-3 py-2 text-sm font-medium text-nav-ink transition-opacity hover:opacity-90"
+                    title="Импорт треков"
+                    on:click=move |_| pick_and_start_import(imports.clone(), toasts.clone())
+                >
+                    <IconImport class="h-4 w-4"/>
+                    <span class="hidden sm:inline">"Импорт треков"</span>
+                </button>
+            })}
+
+            <ThemeToggle theme=theme />
+        </header>
+    }
+}
+
+#[component]
+fn ThemeToggle(theme: Arc<ThemeStore>) -> impl IntoView {
+    let mode = theme.mode();
+    let title_theme = theme.clone();
+    let toggle_theme = theme.clone();
+    view! {
+        <button
+            class="inline-flex h-9 w-9 items-center justify-center rounded-lg text-nav-ink transition-opacity hover:opacity-80"
+            title=move || format!("Тема: {}", title_theme.mode().get().label())
+            aria-label="Переключить тему"
+            on:click=move |_| toggle_theme.toggle()
+        >
+            {move || match mode.get() {
+                ThemeMode::Light => view! { <IconMoon class="h-5 w-5"/> }.into_any(),
+                ThemeMode::Dark => view! { <IconTheme class="h-5 w-5"/> }.into_any(),
+                ThemeMode::System => view! {
+                    <svg class="h-5 w-5" viewBox="0 0 24 24" fill="none" stroke="currentColor"
+                         stroke-width="2" aria-hidden="true">
+                        <rect x="3" y="5" width="18" height="12" rx="2"/>
+                        <path d="M8 21h8M12 17v4"/>
+                    </svg>
+                }
+                .into_any(),
+            }}
+        </button>
+    }
+}
+
+// ---------------------------------------------------------------------------
+// Search
+// ---------------------------------------------------------------------------
+
+#[component]
+fn SearchBar() -> impl IntoView {
+    let navigate = leptos_router::hooks::use_navigate();
+    let (query, set_query) = signal(String::new());
+    let (results, set_results) = signal(Option::<SearchResults>::None);
+    let (open, set_open) = signal(false);
+
+    // Debounced search: 250 ms after the last keystroke.
+    Effect::new(move |_| {
+        let q = query.get();
+        set_results.set(None);
+        if q.trim().len() < 2 {
+            set_open.set(false);
+            return;
+        }
+        wasm_bindgen_futures::spawn_local(async move {
+            gloo_timers::future::TimeoutFuture::new(250).await;
+            // Drop stale answers: a newer keystroke may have arrived meanwhile.
+            if query.get_untracked() != q {
+                return;
+            }
+            match crate::api::search(&q, 5).await {
+                Ok(results) => {
+                    set_results.set(Some(results));
+                    set_open.set(true);
+                }
+                Err(_) => set_results.set(None),
+            }
+        });
+    });
+
+    let go_first = move || {
+        if let Some(results) = results.get_untracked() {
+            if let Some(track) = results.tracks.first() {
+                go_to_track(&navigate, track);
+                return;
+            }
+            if let Some(artist) = results.artists.first() {
+                navigate(&format!("/artists/{}", artist.id), Default::default());
+                return;
+            }
+            if let Some(album) = results.albums.first() {
+                navigate(&format!("/albums/{}", album.id), Default::default());
+                return;
+            }
+            if let Some(playlist) = results.playlists.first() {
+                navigate(&format!("/playlists/{}", playlist.id), Default::default());
+            }
+        }
+    };
+
+    let close = move || {
+        set_open.set(false);
+        set_query.set(String::new());
+        set_results.set(None);
+    };
+
+    view! {
+        <div class="relative mx-auto w-full max-w-xl">
+            <div class="relative">
+                <span class="pointer-events-none absolute left-3 top-1/2 -translate-y-1/2 text-nav-ink/70">
+                    <IconSearch class="h-4 w-4"/>
+                </span>
+                <input
+                    type="search"
+                    class="w-full rounded-lg border-0 bg-nav-active/40 py-2 pl-9 pr-8 text-sm text-nav-ink placeholder:text-nav-ink/60 focus:outline-2 focus:outline-white/40"
+                    placeholder="Поиск треков, артистов, альбомов…"
+                    prop:value=move || query.get()
+                    on:input=move |e| set_query.set(event_target_value(&e))
+                    on:keydown=move |e: web_sys::KeyboardEvent| {
+                        if e.key() == "Enter" {
+                            e.prevent_default();
+                            go_first();
+                        }
+                    }
+                    on:focus=move |_| {
+                        if results.get().is_some() { set_open.set(true); }
+                    }
+                />
+                <button
+                    class="absolute right-2 top-1/2 -translate-y-1/2 text-nav-ink/70 hover:text-nav-ink"
+                    aria-label="Очистить"
+                    on:click=move |_| close()
+                >
+                    <IconClose class="h-4 w-4"/>
+                </button>
+            </div>
+
+            {move || if open.get() { results.get().map(|results| view! { <SearchDropdown results=results /> }) } else { None }}
+        </div>
+    }
+}
+
+fn go_to_track(navigate: &impl Fn(&str, leptos_router::NavigateOptions), track: &TrackView) {
+    match track.album_id {
+        Some(album_id) => navigate(&format!("/albums/{album_id}"), Default::default()),
+        None => navigate(&format!("/artists/{}", track.artist_id), Default::default()),
+    }
+}
+
+#[component]
+fn SearchDropdown(results: SearchResults) -> impl IntoView {
+    let navigate = leptos_router::hooks::use_navigate();
+
+    let group = |title: &'static str| view! { <p class="px-3 pb-1 pt-2 text-xs font-semibold uppercase tracking-wide text-ink-faint">{title}</p> };
+
+    let track_row = |t: TrackView| {
+        let navigate = navigate.clone();
+        view! {
+            <button
+                class="flex w-full items-center gap-2 px-3 py-1.5 text-left text-sm text-ink hover:bg-surface-alt"
+                on:click=move |_| go_to_track(&navigate, &t)
+            >
+                <span class="truncate">{t.title.clone()}</span>
+                <span class="ml-auto shrink-0 text-xs text-ink-muted">{t.artist_name.clone()}</span>
+            </button>
+        }
+    };
+
+    let artist_row = |a: crate::api::ArtistSummary| {
+        let navigate = navigate.clone();
+        view! {
+            <button
+                class="flex w-full items-center gap-2 px-3 py-1.5 text-left text-sm text-ink hover:bg-surface-alt"
+                on:click=move |_| navigate(&format!("/artists/{}", a.id), Default::default())
+            >
+                <span class="truncate">{a.name.clone()}</span>
+                <span class="ml-auto shrink-0 text-xs text-ink-muted">"Артист"</span>
+            </button>
+        }
+    };
+
+    let album_row = |a: crate::api::AlbumSummary| {
+        let navigate = navigate.clone();
+        view! {
+            <button
+                class="flex w-full items-center gap-2 px-3 py-1.5 text-left text-sm text-ink hover:bg-surface-alt"
+                on:click=move |_| navigate(&format!("/albums/{}", a.id), Default::default())
+            >
+                <span class="truncate">{a.title.clone()}</span>
+                <span class="ml-auto shrink-0 text-xs text-ink-muted">"Альбом"</span>
+            </button>
+        }
+    };
+
+    let playlist_row = |p: crate::api::PlaylistSummary| {
+        let navigate = navigate.clone();
+        view! {
+            <button
+                class="flex w-full items-center gap-2 px-3 py-1.5 text-left text-sm text-ink hover:bg-surface-alt"
+                on:click=move |_| navigate(&format!("/playlists/{}", p.id), Default::default())
+            >
+                <span class="truncate">{p.title.clone()}</span>
+                <span class="ml-auto shrink-0 text-xs text-ink-muted">"Плейлист"</span>
+            </button>
+        }
+    };
+
+    view! {
+        <div class="fade-in absolute left-0 right-0 top-full z-50 mt-2 max-h-96 overflow-y-auto rounded-xl border border-line bg-surface py-1 shadow-panel">
+            {(!results.tracks.is_empty()).then(|| view! { <>{group("Треки")}{results.tracks.iter().cloned().map(track_row).collect_view()}</> })}
+            {(!results.artists.is_empty()).then(|| view! { <>{group("Артисты")}{results.artists.iter().cloned().map(artist_row).collect_view()}</> })}
+            {(!results.albums.is_empty()).then(|| view! { <>{group("Альбомы")}{results.albums.iter().cloned().map(album_row).collect_view()}</> })}
+            {(!results.playlists.is_empty()).then(|| view! { <>{group("Плейлисты")}{results.playlists.iter().cloned().map(playlist_row).collect_view()}</> })}
+            {(results.tracks.is_empty() && results.artists.is_empty() && results.albums.is_empty() && results.playlists.is_empty())
+                .then(|| view! { <p class="px-3 py-3 text-sm text-ink-muted">"Ничего не найдено"</p> })}
+        </div>
+    }
+}

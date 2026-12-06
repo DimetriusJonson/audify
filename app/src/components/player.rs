@@ -1,0 +1,318 @@
+//! The floating player panel: draggable, persisted, always on top.
+
+use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, AtomicI32, Ordering};
+
+use gloo_storage::Storage as _;
+use leptos::prelude::*;
+use wasm_bindgen::JsCast;
+
+use crate::api::TrackView;
+use crate::components::icons::{
+    IconClose, IconMusic, IconNext, IconPause, IconPlay, IconPrev, IconRepeat, IconRepeatOne,
+    IconShuffle, IconVolume, IconVolumeMute,
+};
+use crate::components::ui::IconButton;
+use crate::state::{PlayerState, RepeatMode};
+
+/// Drag handle: pointer capture keeps the move events coming even when the
+/// cursor leaves the panel.
+fn drag_panel(player: Arc<PlayerState>) -> Arc<dyn Fn(web_sys::PointerEvent) + Send + Sync> {
+    let start_x = AtomicI32::new(0);
+    let start_y = AtomicI32::new(0);
+    let base_x = AtomicI32::new(0);
+    let base_y = AtomicI32::new(0);
+    let dragging = AtomicBool::new(false);
+
+    Arc::new(move |e: web_sys::PointerEvent| match e.type_().as_str() {
+        "pointerdown" => {
+            dragging.store(true, Ordering::Relaxed);
+            start_x.store(e.client_x(), Ordering::Relaxed);
+            start_y.store(e.client_y(), Ordering::Relaxed);
+            base_x.store(player.panel_x.get_untracked(), Ordering::Relaxed);
+            base_y.store(player.panel_y.get_untracked(), Ordering::Relaxed);
+            let _ =
+                e.current_target().and_then(|t| t.dyn_into::<web_sys::Element>().ok()).map(|el| {
+                    let _ = el.set_pointer_capture(e.pointer_id());
+                });
+            e.prevent_default();
+        }
+        "pointermove" if dragging.load(Ordering::Relaxed) => {
+            let dx = e.client_x() - start_x.load(Ordering::Relaxed);
+            let dy = e.client_y() - start_y.load(Ordering::Relaxed);
+            let (vw, vh) = viewport();
+            let x = (base_x.load(Ordering::Relaxed) + dx).clamp(8, (vw - 120).max(8));
+            let y = (base_y.load(Ordering::Relaxed) + dy).clamp(8, (vh - 60).max(8));
+            player.panel_x.set(x);
+            player.panel_y.set(y);
+        }
+        "pointerup" | "pointercancel" if dragging.load(Ordering::Relaxed) => {
+            dragging.store(false, Ordering::Relaxed);
+            // Persist the final position.
+            let _ = gloo_storage::LocalStorage::set(
+                "audify.player.panel",
+                (player.panel_x.get(), player.panel_y.get()),
+            );
+        }
+        _ => {}
+    })
+}
+
+fn viewport() -> (i32, i32) {
+    let window = web_sys::window();
+    let w = window
+        .as_ref()
+        .and_then(|w| w.inner_width().ok())
+        .and_then(|v| v.as_f64())
+        .unwrap_or(1280.0);
+    let h = window
+        .as_ref()
+        .and_then(|w| w.inner_height().ok())
+        .and_then(|v| v.as_f64())
+        .unwrap_or(800.0);
+    (w as i32, h as i32)
+}
+
+#[component]
+pub fn PlayerPanel(player: Arc<PlayerState>) -> impl IntoView {
+    let visible = player.panel_visible;
+    let current = player.current();
+    let is_playing = player.is_playing;
+
+    let on_drag = drag_panel(player.clone());
+    let drag_down = on_drag.clone();
+    let drag_move = on_drag.clone();
+    let drag_up = on_drag.clone();
+    let drag_cancel = on_drag.clone();
+
+    let style_player = player.clone();
+    let close_player = player.clone();
+    let prev_player = player.clone();
+    let toggle_player = player.clone();
+    let next_player = player.clone();
+
+    let panel = view! {
+        <div
+            class=move || format!(
+                "fixed z-50 w-[min(92vw,380px)] rounded-2xl border border-line bg-surface p-4 shadow-panel {}",
+                if visible.get() { "fade-in" } else { "hidden" }
+            )
+            style=move || format!(
+                "left: {}px; top: {}px;",
+                style_player.panel_x.get(),
+                style_player.panel_y.get()
+            )
+        >
+            // Drag handle row: track info + close.
+            <div class="player-drag-handle mb-3 flex items-center gap-3 select-none"
+                 on:pointerdown=move |e| drag_down(e)
+                 on:pointermove=move |e| drag_move(e)
+                 on:pointerup=move |e| drag_up(e)
+                 on:pointercancel=move |e| drag_cancel(e)
+            >
+                <TrackBadge current=current />
+                <button
+                    class="ml-auto shrink-0 rounded-full p-1.5 text-ink-muted transition-colors hover:bg-surface-alt hover:text-ink"
+                    title="Закрыть панель"
+                    aria-label="Закрыть панель"
+                    on:pointerdown=move |e| e.stop_propagation()
+                    on:click=move |_| close_player.close_panel()
+                >
+                    <IconClose class="h-4 w-4"/>
+                </button>
+            </div>
+
+            <Seekbar player=player.clone() />
+
+            <div class="mt-2 flex items-center justify-between gap-1">
+                <div class="flex items-center gap-1">
+                    <ShuffleToggle player=player.clone() />
+                    <IconButton label="Предыдущий трек" on_click=Arc::new(move || prev_player.prev())>
+                        <IconPrev class="h-5 w-5"/>
+                    </IconButton>
+                    <button
+                        class="inline-flex h-11 w-11 items-center justify-center rounded-full bg-primary text-primary-ink transition-colors hover:bg-primary-hover"
+                        title="Пауза/продолжить (Пробел)"
+                        aria-label="Пауза или продолжить"
+                        on:click=move |_| toggle_player.toggle_play()
+                    >
+                        {move || if is_playing.get() {
+                            view! { <IconPause class="h-6 w-6"/> }.into_any()
+                        } else {
+                            view! { <IconPlay class="h-6 w-6"/> }.into_any()
+                        }}
+                    </button>
+                    <IconButton label="Следующий трек" on_click=Arc::new(move || next_player.next())>
+                        <IconNext class="h-5 w-5"/>
+                    </IconButton>
+                    <RepeatToggle player=player.clone() />
+                </div>
+                <VolumeControl player=player.clone() />
+            </div>
+        </div>
+    };
+
+    panel
+}
+
+#[component]
+fn TrackBadge(current: Memo<Option<TrackView>>) -> impl IntoView {
+    view! {
+        <div class="flex min-w-0 items-center gap-2">
+            <div class="flex h-10 w-10 shrink-0 items-center justify-center rounded-lg bg-surface-alt text-ink-muted">
+                <IconMusic class="h-5 w-5"/>
+            </div>
+            <div class="min-w-0">
+                <p class="truncate text-sm font-medium text-ink">
+                    {move || current.get().map(|t| t.title).unwrap_or_else(|| "—".to_string())}
+                </p>
+                <p class="truncate text-xs text-ink-muted">
+                    {move || current.get().map(|t| t.artist_name).unwrap_or_default()}
+                </p>
+            </div>
+        </div>
+    }
+}
+
+#[component]
+fn Seekbar(player: Arc<PlayerState>) -> impl IntoView {
+    let position = player.position_ms;
+    let duration = player.duration_ms;
+
+    let on_input = move |e: web_sys::Event| {
+        let Some(target) = e.target() else { return };
+        let Ok(input) = target.dyn_into::<web_sys::HtmlInputElement>() else {
+            return;
+        };
+        if let Ok(value) = input.value().parse::<f64>() {
+            player.seek(value as u64);
+        }
+    };
+
+    view! {
+        <div class="flex items-center gap-2">
+            <span class="w-10 shrink-0 text-right text-xs tabular-nums text-ink-muted">
+                {move || crate::api::format_duration(position.get() as i64)}
+            </span>
+            <input
+                type="range"
+                class="audify-range min-w-0 flex-1"
+                min="0"
+                max="1000"
+                step="1"
+                prop:value=move || {
+                    let d = duration.get();
+                    if d == 0 {
+                        0
+                    } else {
+                        ((position.get() as f64 / d as f64) * 1000.0).round() as i64
+                    }
+                }
+                on:input=on_input
+            />
+            <span class="w-10 shrink-0 text-xs tabular-nums text-ink-muted">
+                {move || crate::api::format_duration(duration.get() as i64)}
+            </span>
+        </div>
+    }
+}
+
+#[component]
+fn ShuffleToggle(player: Arc<PlayerState>) -> impl IntoView {
+    let shuffle = player.shuffle;
+    let class = move || {
+        if shuffle.get() {
+            "inline-flex h-9 w-9 items-center justify-center rounded-full bg-primary text-primary-ink transition-colors hover:bg-primary-hover"
+        } else {
+            "inline-flex h-9 w-9 items-center justify-center rounded-full text-ink-muted transition-colors hover:bg-surface-alt hover:text-ink"
+        }
+    };
+    view! {
+        <button
+            class=class
+            title="Перемешать"
+            aria-label="Перемешать"
+            on:click=move |_| player.toggle_shuffle()
+        >
+            <IconShuffle class="h-4 w-4"/>
+        </button>
+    }
+}
+
+#[component]
+fn RepeatToggle(player: Arc<PlayerState>) -> impl IntoView {
+    let repeat = player.repeat;
+    let class = move || {
+        if repeat.get() != RepeatMode::Off {
+            "inline-flex h-9 w-9 items-center justify-center rounded-full bg-primary text-primary-ink transition-colors hover:bg-primary-hover"
+        } else {
+            "inline-flex h-9 w-9 items-center justify-center rounded-full text-ink-muted transition-colors hover:bg-surface-alt hover:text-ink"
+        }
+    };
+    let title = move || match repeat.get() {
+        RepeatMode::Off => "Повтор выключен",
+        RepeatMode::All => "Повтор всех",
+        RepeatMode::One => "Повтор одного",
+    };
+    view! {
+        <button
+            class=class
+            title=title
+            aria-label="Повтор"
+            on:click=move |_| player.cycle_repeat()
+        >
+            {move || match repeat.get() {
+                RepeatMode::One => view! { <IconRepeatOne class="h-4 w-4"/> }.into_any(),
+                _ => view! { <IconRepeat class="h-4 w-4"/> }.into_any(),
+            }}
+        </button>
+    }
+}
+
+#[component]
+fn VolumeControl(player: Arc<PlayerState>) -> impl IntoView {
+    let volume = player.volume;
+    let muted = player.muted;
+
+    let on_input = {
+        let player = player.clone();
+        move |e: web_sys::Event| {
+            let Some(target) = e.target() else { return };
+            let Ok(input) = target.dyn_into::<web_sys::HtmlInputElement>() else {
+                return;
+            };
+            if let Ok(value) = input.value().parse::<f64>() {
+                player.set_volume(value / 100.0);
+            }
+        }
+    };
+    let mute_player = player.clone();
+
+    view! {
+        <div class="flex items-center gap-1.5">
+            <button
+                class="rounded-full p-1.5 text-ink-muted transition-colors hover:bg-surface-alt hover:text-ink"
+                title="Звук"
+                aria-label="Выключить или включить звук"
+                on:click=move |_| mute_player.toggle_mute()
+            >
+                {move || if muted.get() || volume.get() == 0.0 {
+                    view! { <IconVolumeMute class="h-4 w-4"/> }.into_any()
+                } else {
+                    view! { <IconVolume class="h-4 w-4"/> }.into_any()
+                }}
+            </button>
+            <input
+                type="range"
+                class="audify-range w-20"
+                min="0"
+                max="100"
+                step="1"
+                prop:value=move || {
+                    if muted.get() { 0 } else { (volume.get() * 100.0).round() as i64 }
+                }
+                on:input=on_input
+            />
+        </div>
+    }
+}

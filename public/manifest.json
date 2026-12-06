@@ -1,0 +1,16 @@
+{
+  "name": "Audify",
+  "short_name": "Audify",
+  "description": "Локальная музыкальная библиотека и плеер",
+  "start_url": "/",
+  "display": "standalone",
+  "background_color": "#181818",
+  "theme_color": "#d97706",
+  "icons": [
+    {
+      "src": "/favicon.svg",
+      "sizes": "any",
+      "type": "image/svg+xml"
+    }
+  ]
+}
