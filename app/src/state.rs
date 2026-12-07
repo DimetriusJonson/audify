@@ -665,10 +665,12 @@ impl PlayerState {
             .ok();
         meta_cb.forget();
 
-        apply_volume(self);
-        let wrapped = SendWrapper::new(audio.clone());
+        // Store the element first: `apply_volume` reads it back from the state,
+        // so calling it before this point would silently do nothing and the
+        // fresh element would play at the default volume of 1.0.
         let _ = self.audio.set(SendWrapper::new(audio.clone()));
-        wrapped
+        apply_volume(self);
+        SendWrapper::new(audio.clone())
     }
 
     fn play_promise(&self, promise: Result<js_sys::Promise, wasm_bindgen::JsValue>) {
