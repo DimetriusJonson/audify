@@ -11,7 +11,7 @@ use crate::components::cover::Cover;
 use crate::components::icons::{IconPencil, IconTrash};
 use crate::components::menu::ActionsMenu;
 use crate::components::ui::Spinner;
-use crate::pages::{PageError, id_param};
+use crate::pages::{PageError, id_param, ShuffleButton};
 use crate::state::{PlayerState, ToastStore};
 
 #[component]
@@ -70,6 +70,18 @@ pub fn PlaylistPage(player: Arc<PlayerState>, toasts: Arc<ToastStore>) -> impl I
                             let tracks = detail.tracks.clone();
                             Arc::new(move || {
                                 player.play_context(tracks.clone(), 0, true, Some(playlist.id))
+                            })
+                        };
+
+                        // Shuffle trigger: restart the playlist in random order
+                        // (toggling shuffle off restores the plain order).
+                        let on_shuffle: Arc<dyn Fn() + Send + Sync> = {
+                            let player = player.clone();
+                            let tracks = detail.tracks.clone();
+                            let playlist_id = playlist.id;
+                            Arc::new(move || {
+                                player.play_context(tracks.clone(), 0, true, Some(playlist_id));
+                                player.toggle_shuffle();
                             })
                         };
 
@@ -167,6 +179,9 @@ pub fn PlaylistPage(player: Arc<PlayerState>, toasts: Arc<ToastStore>) -> impl I
                                                 </svg>
                                                 "Воспроизвести"
                                             </button>
+                                        })}
+                                        {(!detail.tracks.is_empty()).then(|| view! {
+                                            <ShuffleButton player=player.clone() on_shuffle=on_shuffle />
                                         })}
                                         <button
                                             class="inline-flex items-center gap-1.5 rounded-lg border border-line px-3 py-2 text-sm text-ink-muted transition-colors hover:bg-surface-alt hover:text-ink"

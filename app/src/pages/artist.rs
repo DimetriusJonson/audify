@@ -68,6 +68,17 @@ pub fn ArtistPage(player: Arc<PlayerState>, toasts: Arc<ToastStore>) -> impl Int
                             Arc::new(move || player.play_context(tracks.clone(), 0, true, None))
                         };
 
+                        // Shuffle trigger: restart the artist's tracks in random
+                        // order (toggling shuffle off restores the plain order).
+                        let on_shuffle: Arc<dyn Fn() + Send + Sync> = {
+                            let player = player.clone();
+                            let tracks = detail.tracks.clone();
+                            Arc::new(move || {
+                                player.play_context(tracks.clone(), 0, true, None);
+                                player.toggle_shuffle();
+                            })
+                        };
+
                         let meta = vec![
                             "Артист".to_string(),
                             format!(
@@ -148,6 +159,8 @@ pub fn ArtistPage(player: Arc<PlayerState>, toasts: Arc<ToastStore>) -> impl Int
                                 on_pick_cover=on_pick_cover
                                 cover_v=cover_v
                                 cover_key=detail.artist.image_path.clone().unwrap_or_default()
+                                player=player.clone()
+                                on_shuffle=on_shuffle
                             />
 
                             {(!albums.is_empty()).then(|| {

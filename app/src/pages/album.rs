@@ -65,6 +65,17 @@ pub fn AlbumPage(player: Arc<PlayerState>, toasts: Arc<ToastStore>) -> impl Into
                             Arc::new(move || player.play_context(tracks.clone(), 0, true, None))
                         };
 
+                        // Shuffle trigger: restart the album's tracks in random
+                        // order (toggling shuffle off restores the plain order).
+                        let on_shuffle: Arc<dyn Fn() + Send + Sync> = {
+                            let player = player.clone();
+                            let tracks = detail.tracks.clone();
+                            Arc::new(move || {
+                                player.play_context(tracks.clone(), 0, true, None);
+                                player.toggle_shuffle();
+                            })
+                        };
+
                         let album = detail.album;
                         let year = album.year.map(|y| y.to_string()).unwrap_or_default();
                         let meta = vec![
@@ -129,6 +140,8 @@ pub fn AlbumPage(player: Arc<PlayerState>, toasts: Arc<ToastStore>) -> impl Into
                                 on_play=on_play
                                 on_delete=on_delete
                                 aside=aside
+                                player=player.clone()
+                                on_shuffle=on_shuffle
                             />
                             <p class="-mt-3 mb-6 text-sm text-ink-muted">
                                 <A
