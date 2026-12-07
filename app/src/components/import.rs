@@ -13,11 +13,8 @@ use crate::state::{ImportStore, ToastStore};
 /// True when the app runs inside the Tauri desktop shell.
 pub fn is_desktop() -> bool {
     web_sys::window().is_some_and(|w| {
-        js_sys::Reflect::has(
-            &w.into(),
-            &js_sys::JsString::from("__TAURI_INTERNALS__").into(),
-        )
-        .unwrap_or(false)
+        js_sys::Reflect::has(&w.into(), &js_sys::JsString::from("__TAURI_INTERNALS__").into())
+            .unwrap_or(false)
     })
 }
 
@@ -56,11 +53,7 @@ async fn tauri_pick_folder() -> Option<String> {
     let promise = audify_pick_folder();
     let value = wasm_bindgen_futures::JsFuture::from(promise).await.ok()?;
     let text = value.as_string()?.to_string();
-    if text.is_empty() {
-        None
-    } else {
-        Some(text)
-    }
+    if text.is_empty() { None } else { Some(text) }
 }
 
 /// Opens the native image file dialog and returns the picked path (`None` when
@@ -72,11 +65,7 @@ pub async fn pick_image() -> Option<String> {
     let promise = audify_pick_image();
     let value = wasm_bindgen_futures::JsFuture::from(promise).await.ok()?;
     let text = value.as_string()?.to_string();
-    if text.is_empty() {
-        None
-    } else {
-        Some(text)
-    }
+    if text.is_empty() { None } else { Some(text) }
 }
 
 /// The progress card: percent, counters and a cancel button. Pinned to the job

@@ -1,7 +1,7 @@
 use axum::{
     body::Body,
     extract::{Path, Request, State},
-    http::{HeaderValue, HeaderMap, StatusCode, header},
+    http::{HeaderMap, HeaderValue, StatusCode, header},
     response::{IntoResponse, Response},
 };
 use tokio::io::{AsyncReadExt, AsyncSeekExt};
@@ -143,11 +143,9 @@ pub async fn serve_cover(
 
     match rel {
         Some(rel) => serve_image(&state, &rel, "обложка", &headers).await,
-        None => problem(
-            StatusCode::NOT_FOUND,
-            "not_found",
-            format!("обложка {kind}/{id} не найдена"),
-        ),
+        None => {
+            problem(StatusCode::NOT_FOUND, "not_found", format!("обложка {kind}/{id} не найдена"))
+        }
     }
 }
 
@@ -187,15 +185,17 @@ async fn serve_image(state: &AppState, rel: &str, what: &str, req: &HeaderMap) -
         Err(_) => None,
     };
 
-    let unchanged = etag.as_ref().is_some_and(|etag| {
-        req.get(header::IF_NONE_MATCH).is_some_and(|sent| sent == etag)
-    });
+    let unchanged = etag
+        .as_ref()
+        .is_some_and(|etag| req.get(header::IF_NONE_MATCH).is_some_and(|sent| sent == etag));
     if unchanged {
         return Response::builder()
             .status(StatusCode::NOT_MODIFIED)
             .header(header::CACHE_CONTROL, "private, no-cache")
             .body(Body::empty())
-            .unwrap_or_else(|_| problem(StatusCode::INTERNAL_SERVER_ERROR, "io_error", "сбой ответа"));
+            .unwrap_or_else(|_| {
+                problem(StatusCode::INTERNAL_SERVER_ERROR, "io_error", "сбой ответа")
+            });
     }
 
     let Ok(bytes) = tokio::fs::read(&path).await else {
@@ -228,9 +228,7 @@ async fn artist_cover_rel(state: &AppState, artist_id: i64) -> Option<String> {
 /// album cover among them, else the first artist image, else nothing (the UI
 /// shows its placeholder).
 async fn playlist_cover_rel(state: &AppState, playlist_id: i64) -> Option<String> {
-    let tracks = model::repo::playlists::tracks_of(&state.pool, playlist_id)
-        .await
-        .ok()?;
+    let tracks = model::repo::playlists::tracks_of(&state.pool, playlist_id).await.ok()?;
     for track in &tracks {
         if let Some(album_id) = track.album_id
             && let Some(rel) = album_cover_rel(state, album_id).await

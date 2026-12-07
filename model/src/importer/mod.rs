@@ -39,15 +39,21 @@ pub struct ImportManager {
     paths: AppPaths,
     events: ImportEvents,
     cancels: Arc<Mutex<HashMap<i64, Arc<AtomicBool>>>>,
+    analysis: Arc<crate::analysis::AnalysisManager>,
 }
 
 impl ImportManager {
-    pub fn new(pool: DbPool, paths: AppPaths) -> Self {
+    pub fn new(
+        pool: DbPool,
+        paths: AppPaths,
+        analysis: Arc<crate::analysis::AnalysisManager>,
+    ) -> Self {
         Self {
             pool,
             paths,
             events: ImportEvents::new(),
             cancels: Arc::new(Mutex::new(HashMap::new())),
+            analysis,
         }
     }
 
@@ -111,6 +117,11 @@ impl ImportManager {
         match outcome {
             Ok(()) => {
                 let _ = repo::imports::set_status(&self.pool, job_id, "done").await;
+                // Newly imported tracks are queued for background analysis;
+                // `start` is a no-op when a job is already in flight.
+                if let Err(e) = self.analysis.start("import", &[], false).await {
+                    warn!("analysis start after import failed: {e}");
+                }
             }
             Err(message) => {
                 warn!(job_id, "import failed: {message}");
@@ -194,11 +205,11 @@ impl ImportManager {
         };
 
         match self.process_file(source, &file_hash, images).await {
-            Ok(inserted) if inserted => {
+            Ok(Some(_)) => {
                 info!(file = %source.display(), "track imported");
                 FileOutcome::Imported
             }
-            Ok(_) => FileOutcome::Skipped,
+            Ok(None) => FileOutcome::Skipped,
             Err(e) => FileOutcome::Failed(e.to_string()),
         }
     }
@@ -216,7 +227,7 @@ impl ImportManager {
         source: &Path,
         file_hash: &str,
         images: &HashMap<PathBuf, Vec<PathBuf>>,
-    ) -> Result<bool, AppError> {
+    ) -> Result<Option<i64>, AppError> {
         let bytes = std::fs::read(source)?;
         let meta = read_audio_meta(&bytes)?;
 
@@ -289,7 +300,7 @@ impl ImportManager {
             )
             .await?;
 
-        if !inserted {
+        if inserted.is_none() {
             // Lost a race against a parallel import: our copy is an orphan.
             let _ = std::fs::remove_file(&dest);
         }
@@ -365,8 +376,8 @@ impl ImportManager {
         Some(format!("covers/albums/{file_name}"))
     }
 
-    /// artist → album → track → gallery images in one transaction; `false` when the
-    /// track already exists.
+    /// artist → album → track → gallery images in one transaction; `None` when the
+    /// track already exists, otherwise the new track id (queued for analysis).
     #[allow(clippy::too_many_arguments)]
     async fn upsert_track(
         &self,
@@ -379,7 +390,7 @@ impl ImportManager {
         track_title: &str,
         cover_rel: Option<String>,
         gallery: &[String],
-    ) -> Result<bool, AppError> {
+    ) -> Result<Option<i64>, AppError> {
         let mut tx = self.pool.begin().await?;
 
         let artist_id: i64 = {
@@ -425,11 +436,12 @@ impl ImportManager {
         let track_no = meta.track_no.map(|t| t as i32);
         let disc_no = meta.disc_no.map(|d| d as i32);
 
-        let result = sqlx::query(
+        let row = sqlx::query(
             "INSERT INTO tracks (album_id, artist_id, title, track_no, disc_no, duration_ms, \
              path, file_hash, size_bytes, codec, bitrate, sample_rate, channels, added_at) \
              VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?) \
-             ON CONFLICT(file_hash) DO NOTHING",
+             ON CONFLICT(file_hash) DO NOTHING \
+             RETURNING id",
         )
         .bind(album_id)
         .bind(artist_id)
@@ -445,13 +457,22 @@ impl ImportManager {
         .bind(sample_rate)
         .bind(channels)
         .bind(now_rfc3339())
-        .execute(&mut *tx)
+        .fetch_optional(&mut *tx)
         .await?;
 
-        if result.rows_affected() == 0 {
+        let Some(track_id) = row.map(|r| sqlx::Row::try_get::<i64, _>(&r, "id")).transpose()?
+        else {
             tx.rollback().await?;
-            return Ok(false);
-        }
+            return Ok(None);
+        };
+
+        // Queue the track for background analysis in the same transaction.
+        sqlx::query(
+            "INSERT INTO track_analysis (track_id, status, version) VALUES (?, 'pending', 0)",
+        )
+        .bind(track_id)
+        .execute(&mut *tx)
+        .await?;
 
         // Album gallery: every sidecar image of the folder, in scan order.
         for (position, rel) in gallery.iter().enumerate() {
@@ -466,7 +487,7 @@ impl ImportManager {
         }
 
         tx.commit().await?;
-        Ok(true)
+        Ok(Some(track_id))
     }
 
     async fn broadcast(&self, job_id: i64) {

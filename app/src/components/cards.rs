@@ -8,7 +8,7 @@ use leptos_router::components::A;
 use crate::api::{self, AlbumWithArtist, ArtistWithCounts, PlaylistSummary};
 use crate::components::cover::Cover;
 use crate::components::icons::{IconPause, IconPlay};
-use crate::state::PlayerState;
+use crate::state::{PlayerState, QueueSource};
 
 /// What a card's Play button loads when pressed: the collection's first track.
 #[derive(Clone, Copy)]
@@ -26,7 +26,7 @@ enum CardQueue {
 fn CardPlayButton(player: Arc<PlayerState>, queue: CardQueue) -> impl IntoView {
     let current = player.current();
     let is_playing = player.is_playing();
-    let context_playlist = player.context_playlist();
+    let context_source = player.context_source();
 
     // Is this card's collection the one currently loaded? Shared as an Arc so
     // every reactive closure below can hold its own owned, 'static handle.
@@ -37,7 +37,9 @@ fn CardPlayButton(player: Arc<PlayerState>, queue: CardQueue) -> impl IntoView {
         CardQueue::Album(album_id) => {
             current.get().as_ref().is_some_and(|t| t.album_id == Some(album_id))
         }
-        CardQueue::Playlist(playlist_id) => context_playlist.get() == Some(playlist_id),
+        CardQueue::Playlist(playlist_id) => {
+            context_source.get() == QueueSource::Playlist(playlist_id)
+        }
     });
 
     let on_click = {
@@ -54,15 +56,18 @@ fn CardPlayButton(player: Arc<PlayerState>, queue: CardQueue) -> impl IntoView {
             wasm_bindgen_futures::spawn_local(async move {
                 let loaded = match queue {
                     CardQueue::Artist(id) => {
-                        api::get_artist(id).await.ok().map(|d| (d.tracks, None))
+                        api::get_artist(id).await.ok().map(|d| (d.tracks, QueueSource::Plain))
                     }
-                    CardQueue::Album(id) => api::get_album(id).await.ok().map(|d| (d.tracks, None)),
-                    CardQueue::Playlist(id) => {
-                        api::get_playlist(id).await.ok().map(|d| (d.tracks, Some(id)))
+                    CardQueue::Album(id) => {
+                        api::get_album(id).await.ok().map(|d| (d.tracks, QueueSource::Plain))
                     }
+                    CardQueue::Playlist(id) => api::get_playlist(id)
+                        .await
+                        .ok()
+                        .map(|d| (d.tracks, QueueSource::Playlist(id))),
                 };
-                if let Some((tracks, playlist_id)) = loaded {
-                    player.play_context(tracks, 0, true, playlist_id);
+                if let Some((tracks, source)) = loaded {
+                    player.play_context(tracks, 0, true, source);
                 }
             });
         }

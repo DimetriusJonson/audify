@@ -8,6 +8,7 @@ pub mod import;
 pub mod layout;
 pub mod menu;
 pub mod player;
+pub mod smart;
 pub mod table;
 pub mod toast;
 pub mod ui;

@@ -171,17 +171,18 @@ pub fn TrackMenu(toasts: Arc<ToastStore>, track: TrackView) -> impl IntoView {
             // The button, not `e.target()`: the click lands on the inner SVG
             // icon, which is an SVGElement, not an HtmlElement.
             let target = e.current_target();
-            let (top, right) = match target.as_ref().and_then(|t| t.dyn_ref::<web_sys::HtmlElement>()) {
-                Some(el) => {
-                    let rect = el.get_bounding_client_rect();
-                    // Keep the menu inside the viewport even on the last rows.
-                    (
-                        (rect.bottom() + 4.0).min(win_h - 320.0).max(8.0),
-                        (win_w - rect.right()).max(8.0),
-                    )
-                }
-                None => (8.0, 8.0),
-            };
+            let (top, right) =
+                match target.as_ref().and_then(|t| t.dyn_ref::<web_sys::HtmlElement>()) {
+                    Some(el) => {
+                        let rect = el.get_bounding_client_rect();
+                        // Keep the menu inside the viewport even on the last rows.
+                        (
+                            (rect.bottom() + 4.0).min(win_h - 320.0).max(8.0),
+                            (win_w - rect.right()).max(8.0),
+                        )
+                    }
+                    None => (8.0, 8.0),
+                };
             set_pos.set((top, right));
             set_open.set(true);
             load();

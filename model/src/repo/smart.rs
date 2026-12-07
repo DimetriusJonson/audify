@@ -1,0 +1,296 @@
+//! Candidate queries for smart playlists (plan §7.3). Coarse SQL filters
+//! first, scoring happens in Rust.
+//!
+//! The candidate query has one fixed shape: every optional filter is written
+//! as `(? IS NULL OR col OP ?)` and always bound (NULL when absent), so the
+//! parameter order never depends on which filters the preset uses.
+
+use sqlx::Row;
+
+use crate::db::DbPool;
+use crate::error::AppError;
+use crate::models::TRACK_VIEW_COLUMNS;
+use crate::smart::presets::Preset;
+
+/// A raw candidate row: track view + analysis features + listening history.
+#[derive(Debug, Clone)]
+pub struct Candidate {
+    // TrackView columns.
+    pub id: i64,
+    pub title: String,
+    pub artist_id: i64,
+    pub artist_name: String,
+    pub album_id: Option<i64>,
+    pub album_title: Option<String>,
+    pub duration_ms: i64,
+    pub track_no: Option<i32>,
+    pub disc_no: Option<i32>,
+    pub play_count: i64,
+    pub added_at: String,
+    // Analysis features.
+    pub bpm: Option<f64>,
+    pub energy: Option<f64>,
+    pub valence: Option<f64>,
+    pub danceability: Option<f64>,
+    pub acousticness: Option<f64>,
+    pub instrumentalness: Option<f64>,
+    pub loudness_lufs: Option<f64>,
+    pub musical_mode: Option<i64>,
+    pub genre_family: Option<String>,
+    pub mood_tags: String,
+    // Listening history.
+    pub total_plays: i64,
+    pub bucket_plays: i64,
+    pub last_played_at: Option<String>,
+}
+
+/// Short/long track bounds shared by all candidate queries: exclude jingles
+/// and multi-hour mixes.
+const MIN_DURATION_MS: i64 = 30_000;
+const MAX_DURATION_MS: i64 = 60 * 60_000;
+
+/// How much of the preset's filter set is applied (degradation ladder,
+/// plan §7.8): strict → drop BPM → drop energy/valence → metadata fallback.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum FilterLevel {
+    Strict,
+    NoBpm,
+    NoMood,
+}
+
+/// Analyzed candidates matching the preset's coarse filters.
+pub async fn candidates(
+    pool: &DbPool,
+    preset: &Preset,
+    bucket: &str,
+    version: i64,
+    level: FilterLevel,
+) -> Result<Vec<Candidate>, AppError> {
+    let f = &preset.filters;
+
+    let mut conditions: Vec<&'static str> = Vec::new();
+
+    if level == FilterLevel::Strict || level == FilterLevel::NoMood {
+        conditions.push("(? IS NULL OR ta.danceability >= ?)");
+        conditions.push("(? IS NULL OR ta.danceability <= ?)");
+    }
+    if level != FilterLevel::NoMood {
+        // BPM
+        conditions.push("(? IS NULL OR ta.bpm >= ?)");
+        conditions.push("(? IS NULL OR ta.bpm <= ?)");
+        // Energy
+        conditions.push("(? IS NULL OR ta.energy >= ?)");
+        conditions.push("(? IS NULL OR ta.energy <= ?)");
+        // Valence
+        conditions.push("(? IS NULL OR ta.valence >= ?)");
+        conditions.push("(? IS NULL OR ta.valence <= ?)");
+    }
+    conditions.push("(? IS NULL OR ta.acousticness >= ?)");
+    conditions.push("(? IS NULL OR ta.acousticness <= ?)");
+    conditions.push("(? IS NULL OR ta.instrumentalness >= ?)");
+    conditions.push("(? IS NULL OR ta.instrumentalness <= ?)");
+
+    // Genre lists are &'static, so they can be inlined as bind parameters in a
+    // fixed trailing block.
+    let exclude_placeholders = if level != FilterLevel::NoMood && !f.exclude_genres.is_empty() {
+        let ph = vec!["?"; f.exclude_genres.len()].join(",");
+        Some(format!("(ta.genre_family IS NULL OR ta.genre_family NOT IN ({ph}))"))
+    } else {
+        None
+    };
+    let include_clause = if level != FilterLevel::NoMood && !f.include_genres.is_empty() {
+        let ph = vec!["?"; f.include_genres.len()].join(",");
+        Some(format!("ta.genre_family IN ({ph})"))
+    } else {
+        None
+    };
+
+    let where_clause = {
+        let mut parts: Vec<String> = conditions.iter().map(|s| s.to_string()).collect();
+        parts.push("(? IS NULL OR ta.loudness_lufs <= ?)".into());
+        parts.push("(? IS NULL OR t.play_count >= ?)".into());
+        parts.push("(? IS NULL OR julianday(t.added_at) >= julianday('now') - ?)".into());
+        parts.push("(? IS NULL OR julianday('now') - julianday(COALESCE(hs.last_played_at, t.added_at)) >= ?)".into());
+        if let Some(c) = exclude_placeholders.clone() {
+            parts.push(c);
+        }
+        if let Some(c) = include_clause.clone() {
+            parts.push(c);
+        }
+        format!(" AND {}", parts.join(" AND "))
+    };
+
+    // Built exclusively from constants above; all values are bind parameters.
+    let sql = format!(
+        "SELECT {TRACK_VIEW_COLUMNS}, \
+         ta.bpm, ta.energy, ta.valence, ta.danceability, ta.acousticness, \
+         ta.instrumentalness, ta.loudness_lufs, ta.musical_mode, ta.genre_family, ta.mood_tags, \
+         COALESCE(hs.total_plays, 0) AS total_plays, \
+         COALESCE(hs.bucket_plays, 0) AS bucket_plays, \
+         hs.last_played_at \
+         FROM tracks t \
+         JOIN artists ar ON ar.id = t.artist_id \
+         LEFT JOIN albums al ON al.id = t.album_id \
+         JOIN track_analysis ta ON ta.track_id = t.id \
+         LEFT JOIN ( \
+             SELECT track_id, \
+                    COUNT(*) AS total_plays, \
+                    SUM(CASE WHEN time_bucket = ? THEN 1 ELSE 0 END) AS bucket_plays, \
+                    MAX(played_at) AS last_played_at \
+             FROM play_history GROUP BY track_id \
+         ) hs ON hs.track_id = t.id \
+         WHERE ta.status = 'done' AND ta.version = ? \
+           AND t.duration_ms BETWEEN ? AND ? \
+           {where_clause}"
+    );
+
+    // Bind order must match the `?` order in the SQL text above.
+    let mut query = sqlx::query(crate::sqlsafe::safe(sql))
+        .bind(bucket) // hs subquery
+        .bind(version)
+        .bind(MIN_DURATION_MS)
+        .bind(MAX_DURATION_MS);
+
+    // Filter order in the WHERE clause:
+    // danceability, [bpm, energy, valence], acousticness, instrumentalness,
+    // loudness, play_count, added_at, last_played, exclude genres, include genres.
+    query = query.bind(f.danceability.min).bind(f.danceability.min);
+    query = query.bind(f.danceability.max).bind(f.danceability.max);
+    if level != FilterLevel::NoMood {
+        query = query.bind(f.bpm.min).bind(f.bpm.min).bind(f.bpm.max).bind(f.bpm.max);
+        query = query.bind(f.energy.min).bind(f.energy.min).bind(f.energy.max).bind(f.energy.max);
+        query =
+            query.bind(f.valence.min).bind(f.valence.min).bind(f.valence.max).bind(f.valence.max);
+    }
+    query = query.bind(f.acousticness.min).bind(f.acousticness.min);
+    query = query.bind(f.acousticness.max).bind(f.acousticness.max);
+    query = query.bind(f.instrumentalness.min).bind(f.instrumentalness.min);
+    query = query.bind(f.instrumentalness.max).bind(f.instrumentalness.max);
+    query = query.bind(f.loudness_max).bind(f.loudness_max);
+    query = query.bind(f.min_play_count).bind(f.min_play_count);
+    query = query.bind(f.added_within_days).bind(f.added_within_days);
+    query = query.bind(f.last_played_older_days).bind(f.last_played_older_days);
+    if exclude_placeholders.is_some() {
+        for g in f.exclude_genres {
+            query = query.bind(*g);
+        }
+    }
+    if include_clause.is_some() {
+        for g in f.include_genres {
+            query = query.bind(*g);
+        }
+    }
+
+    let rows = query.fetch_all(pool).await?;
+    Ok(rows.iter().map(row_to_candidate).collect())
+}
+
+/// Metadata-only fallback (plan §7.8): no analysis requirement, coarse
+/// duration filter, same history stats. Tracks are marked provisional by the
+/// caller.
+pub async fn fallback_candidates(pool: &DbPool, bucket: &str) -> Result<Vec<Candidate>, AppError> {
+    let sql = format!(
+        "SELECT {TRACK_VIEW_COLUMNS}, \
+         NULL AS bpm, NULL AS energy, NULL AS valence, NULL AS danceability, \
+         NULL AS acousticness, NULL AS instrumentalness, NULL AS loudness_lufs, \
+         NULL AS musical_mode, NULL AS genre_family, '[]' AS mood_tags, \
+         COALESCE(hs.total_plays, 0) AS total_plays, \
+         COALESCE(hs.bucket_plays, 0) AS bucket_plays, \
+         hs.last_played_at \
+         FROM tracks t \
+         JOIN artists ar ON ar.id = t.artist_id \
+         LEFT JOIN albums al ON al.id = t.album_id \
+         LEFT JOIN ( \
+             SELECT track_id, \
+                    COUNT(*) AS total_plays, \
+                    SUM(CASE WHEN time_bucket = ? THEN 1 ELSE 0 END) AS bucket_plays, \
+                    MAX(played_at) AS last_played_at \
+             FROM play_history GROUP BY track_id \
+         ) hs ON hs.track_id = t.id \
+         WHERE t.duration_ms BETWEEN ? AND ?"
+    );
+
+    let rows = sqlx::query(crate::sqlsafe::safe(sql))
+        .bind(bucket)
+        .bind(MIN_DURATION_MS)
+        .bind(MAX_DURATION_MS)
+        .fetch_all(pool)
+        .await?;
+    Ok(rows.iter().map(row_to_candidate).collect())
+}
+
+/// Number of tracks analyzed with the current version (drives the
+/// "is analysis ready?" decision).
+pub async fn analyzed_count(pool: &DbPool, version: i64) -> Result<i64, AppError> {
+    let count: i64 = sqlx::query_scalar(
+        "SELECT COUNT(*) FROM track_analysis WHERE status = 'done' AND version = ?",
+    )
+    .bind(version)
+    .fetch_one(pool)
+    .await?;
+    Ok(count)
+}
+
+/// Saves a generated smart playlist as a regular playlist + its tracks.
+/// Returns the new playlist id.
+pub async fn save_playlist(
+    pool: &DbPool,
+    title: &str,
+    description: &str,
+    track_ids: &[i64],
+) -> Result<i64, AppError> {
+    let now = crate::models::now_rfc3339();
+    let mut tx = pool.begin().await?;
+
+    let result =
+        sqlx::query("INSERT INTO playlists (title, description, updated_at) VALUES (?, ?, ?)")
+            .bind(title)
+            .bind(description)
+            .bind(&now)
+            .execute(&mut *tx)
+            .await?;
+    let playlist_id = result.last_insert_rowid();
+
+    for (position, track_id) in track_ids.iter().enumerate() {
+        sqlx::query(
+            "INSERT OR IGNORE INTO playlist_tracks (playlist_id, track_id, position) VALUES (?, ?, ?)",
+        )
+        .bind(playlist_id)
+        .bind(track_id)
+        .bind(position as i64 + 1)
+        .execute(&mut *tx)
+        .await?;
+    }
+
+    tx.commit().await?;
+    Ok(playlist_id)
+}
+
+fn row_to_candidate(row: &sqlx::sqlite::SqliteRow) -> Candidate {
+    Candidate {
+        id: row.get("id"),
+        title: row.get("title"),
+        artist_id: row.get("artist_id"),
+        artist_name: row.get("artist_name"),
+        album_id: row.get("album_id"),
+        album_title: row.get("album_title"),
+        duration_ms: row.get("duration_ms"),
+        track_no: row.get("track_no"),
+        disc_no: row.get("disc_no"),
+        play_count: row.get("play_count"),
+        added_at: row.get("added_at"),
+        bpm: row.get("bpm"),
+        energy: row.get("energy"),
+        valence: row.get("valence"),
+        danceability: row.get("danceability"),
+        acousticness: row.get("acousticness"),
+        instrumentalness: row.get("instrumentalness"),
+        loudness_lufs: row.get("loudness_lufs"),
+        musical_mode: row.get("musical_mode"),
+        genre_family: row.get("genre_family"),
+        mood_tags: row.get("mood_tags"),
+        total_plays: row.get("total_plays"),
+        bucket_plays: row.get("bucket_plays"),
+        last_played_at: row.get("last_played_at"),
+    }
+}

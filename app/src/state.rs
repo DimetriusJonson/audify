@@ -16,7 +16,9 @@ use wasm_bindgen::JsCast;
 use wasm_bindgen::closure::Closure;
 use web_sys::{EventSource, HtmlAudioElement};
 
-use crate::api::{self, ImportEvent, ImportJob, TrackView};
+use crate::api::{
+    self, AnalysisEvent, AnalysisJob, AnalysisStatus, ImportEvent, ImportJob, TrackView,
+};
 
 // ---------------------------------------------------------------------------
 // Theme
@@ -184,6 +186,41 @@ impl Default for ToastStore {
 // Player
 // ---------------------------------------------------------------------------
 
+/// Where the current queue came from. Rides along with every `played` report so
+/// listens can be attributed to playlists and smart presets.
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
+pub enum QueueSource {
+    #[default]
+    Plain,
+    Playlist(i64),
+    Smart(String),
+}
+
+impl QueueSource {
+    /// The `source` query value for `mark_played`.
+    pub fn source(&self) -> &'static str {
+        match self {
+            QueueSource::Plain => "library",
+            QueueSource::Playlist(_) => "playlist",
+            QueueSource::Smart(_) => "smart",
+        }
+    }
+
+    pub fn playlist_id(&self) -> Option<i64> {
+        match self {
+            QueueSource::Playlist(id) => Some(*id),
+            _ => None,
+        }
+    }
+
+    pub fn smart_key(&self) -> Option<&str> {
+        match self {
+            QueueSource::Smart(key) => Some(key),
+            _ => None,
+        }
+    }
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum RepeatMode {
     Off,
@@ -211,9 +248,9 @@ pub struct PlayerState {
     pub queue: RwSignal<Vec<TrackView>>,
     /// The queue in its natural order, kept so shuffle can be turned off again.
     original_queue: RwSignal<Vec<TrackView>>,
-    /// The playlist the current queue came from, if any — rides along with every
-    /// `played` report so playlists show up in the recent shelf.
-    context_playlist: RwSignal<Option<i64>>,
+    /// Where the current queue came from (playlist / smart / plain) — rides
+    /// along with every `played` report.
+    context_source: RwSignal<QueueSource>,
     pub index: RwSignal<Option<usize>>,
     pub is_playing: RwSignal<bool>,
     pub volume: RwSignal<f64>,
@@ -249,7 +286,7 @@ impl PlayerState {
         PlayerState {
             queue: RwSignal::new(Vec::new()),
             original_queue: RwSignal::new(Vec::new()),
-            context_playlist: RwSignal::new(None),
+            context_source: RwSignal::new(QueueSource::Plain),
             index: RwSignal::new(None),
             is_playing: RwSignal::new(false),
             volume: RwSignal::new(volume.clamp(0.0, 1.0)),
@@ -378,9 +415,9 @@ impl PlayerState {
         self.repeat
     }
 
-    /// The playlist the current queue came from, if any.
-    pub fn context_playlist(&self) -> RwSignal<Option<i64>> {
-        self.context_playlist
+    /// Where the current queue came from (playlist / smart / plain).
+    pub fn context_source(&self) -> RwSignal<QueueSource> {
+        self.context_source
     }
 
     pub fn position_ms(&self) -> RwSignal<u64> {
@@ -415,14 +452,14 @@ impl PlayerState {
 
     // -- controls --------------------------------------------------------------
 
-    /// Sets the queue and starts (or stops) at `start`. `playlist_id` names the
-    /// playlist the queue came from, so listens can be attributed to it.
+    /// Sets the queue and starts (or stops) at `start`. `source` names where the
+    /// queue came from, so listens can be attributed to it.
     pub fn play_context(
         &self,
         tracks: Vec<TrackView>,
         start: usize,
         autoplay: bool,
-        playlist_id: Option<i64>,
+        source: QueueSource,
     ) {
         if tracks.is_empty() {
             return;
@@ -430,7 +467,7 @@ impl PlayerState {
         let start = start.min(tracks.len() - 1);
         self.original_queue.set(tracks.clone());
         self.queue.set(tracks);
-        self.context_playlist.set(playlist_id);
+        self.context_source.set(source);
         self.index.set(Some(start));
         self.position_ms.set(0);
         if autoplay {
@@ -596,13 +633,19 @@ impl PlayerState {
         };
 
         // Report the play exactly once per track per session, attributed to the
-        // playlist the queue came from, when there is one.
+        // queue's source (playlist / smart / plain).
         let fresh = self.reported.lock().map(|mut set| set.insert(track.id)).unwrap_or(false);
         if fresh {
             let id = track.id;
-            let playlist_id = self.context_playlist.get_untracked();
+            let source = self.context_source.get_untracked();
             wasm_bindgen_futures::spawn_local(async move {
-                api::mark_played(id, playlist_id).await;
+                api::mark_played(
+                    id,
+                    source.playlist_id(),
+                    source.smart_key(),
+                    Some(source.source()),
+                )
+                .await;
             });
         }
 
@@ -795,9 +838,7 @@ impl ImportStore {
 
             // When the pinned job finishes, keep the card with its final state
             // visible for a few seconds, then hide it.
-            if finished
-                && pinned.get_untracked().is_some_and(|pinned| pinned.id == event.job.id)
-            {
+            if finished && pinned.get_untracked().is_some_and(|pinned| pinned.id == event.job.id) {
                 let job_id = event.job.id;
                 wasm_bindgen_futures::spawn_local(async move {
                     gloo_timers::future::TimeoutFuture::new(5_000).await;
@@ -809,9 +850,7 @@ impl ImportStore {
         }) as Box<dyn FnMut(web_sys::MessageEvent)>);
         // The server sends named SSE frames (`event: import`); `onmessage` only
         // fires for unnamed events, so subscribe explicitly.
-        source
-            .add_event_listener_with_callback("import", onmessage.as_ref().unchecked_ref())
-            .ok();
+        source.add_event_listener_with_callback("import", onmessage.as_ref().unchecked_ref()).ok();
         onmessage.forget();
 
         let _ = self.event_source.set(SendWrapper::new(source));
@@ -836,6 +875,163 @@ impl ImportStore {
 }
 
 impl Default for ImportStore {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+// ---------------------------------------------------------------------------
+// Analysis progress
+// ---------------------------------------------------------------------------
+
+/// Owns the SSE subscription to the `analysis` channel and the library-wide
+/// analysis counters. Progress frames carry the whole job row, so the UI never
+/// has to reconcile deltas.
+pub struct AnalysisStore {
+    jobs: RwSignal<Vec<AnalysisJob>>,
+    /// The job started from this session; pinned until it finishes.
+    pinned: RwSignal<Option<AnalysisJob>>,
+    /// Library-wide counters, refreshed from the API and from job frames.
+    status: RwSignal<Option<AnalysisStatus>>,
+    event_source: OnceLock<SendWrapper<EventSource>>,
+}
+
+impl AnalysisStore {
+    pub fn new() -> Self {
+        AnalysisStore {
+            jobs: RwSignal::new(Vec::new()),
+            pinned: RwSignal::new(None),
+            status: RwSignal::new(None),
+            event_source: OnceLock::new(),
+        }
+    }
+
+    pub fn jobs(&self) -> RwSignal<Vec<AnalysisJob>> {
+        self.jobs
+    }
+
+    /// The job the progress card shows: the one started from this session,
+    /// refreshed from the latest SSE frame.
+    pub fn panel(&self) -> Memo<Option<AnalysisJob>> {
+        let jobs = self.jobs;
+        let pinned = self.pinned;
+        Memo::new(move |_| {
+            let pinned = pinned.get()?;
+            Some(jobs.get().into_iter().find(|job| job.id == pinned.id).unwrap_or(pinned))
+        })
+    }
+
+    pub fn status(&self) -> RwSignal<Option<AnalysisStatus>> {
+        self.status
+    }
+
+    /// Fetches the library-wide counters (fire and forget on failure).
+    pub fn refresh_status(&self) {
+        let status = self.status;
+        wasm_bindgen_futures::spawn_local(async move {
+            if let Ok(counts) = api::analysis_status().await {
+                status.set(Some(counts));
+            }
+        });
+    }
+
+    /// Subscribes to the SSE stream; every frame replaces the job row by id and
+    /// refreshes the counters once the job settles.
+    pub fn connect(self: &Arc<Self>, toasts: Arc<ToastStore>) {
+        if self.event_source.get().is_some() {
+            return;
+        }
+        let Some(source) = EventSource::new("/api/events").ok() else {
+            return;
+        };
+
+        let jobs = self.jobs;
+        let pinned = self.pinned;
+        let status = self.status;
+        let me = Arc::clone(self);
+        let onmessage = Closure::wrap(Box::new(move |e: web_sys::MessageEvent| {
+            let Some(data) = e.data().as_string() else {
+                return;
+            };
+            let Ok(event) = serde_json::from_str::<AnalysisEvent>(&data) else {
+                return;
+            };
+
+            let job = event.job;
+            let finished = !job.is_active();
+            jobs.update(|list| {
+                match list.iter().position(|j| j.id == job.id) {
+                    Some(i) => list[i] = job.clone(),
+                    None => list.push(job.clone()),
+                }
+                if list.len() > 10 {
+                    let excess = list.len() - 10;
+                    list.drain(..excess);
+                }
+            });
+
+            if finished {
+                // Announce the outcome once, then resync the counters.
+                match job.status.as_str() {
+                    "done" => toasts.push(
+                        ToastKind::Info,
+                        format!(
+                            "Анализ завершён: {} треков, {} пропущено, {} ошибок",
+                            job.analyzed, job.skipped, job.failed
+                        ),
+                    ),
+                    "failed" => toasts.push(
+                        ToastKind::Error,
+                        format!("Анализ не удался: {}", job.error.clone().unwrap_or_default()),
+                    ),
+                    // The manager spells the status `canceled` (one `l`).
+                    "canceled" => toasts.push(ToastKind::Info, "Анализ отменён".to_string()),
+                    _ => {}
+                }
+                me.refresh_status();
+                if pinned.get_untracked().is_some_and(|p| p.id == job.id) {
+                    let job_id = job.id;
+                    wasm_bindgen_futures::spawn_local(async move {
+                        gloo_timers::future::TimeoutFuture::new(5_000).await;
+                        if pinned.get_untracked().is_some_and(|p| p.id == job_id) {
+                            pinned.set(None);
+                        }
+                    });
+                }
+            } else if job.status == "running" && status.get_untracked().is_none() {
+                // First frame of a fresh run: the counters are stale, resync.
+                me.refresh_status();
+            }
+        }) as Box<dyn FnMut(web_sys::MessageEvent)>);
+        // The server sends named SSE frames (`event: analysis`); `onmessage` only
+        // fires for unnamed events, so subscribe explicitly.
+        source
+            .add_event_listener_with_callback("analysis", onmessage.as_ref().unchecked_ref())
+            .ok();
+        onmessage.forget();
+
+        let _ = self.event_source.set(SendWrapper::new(source));
+        self.refresh_status();
+    }
+
+    /// Queues a (re)analysis and pins the progress card to the fresh job.
+    pub async fn run(&self, track_ids: &[i64], force: bool) -> Result<AnalysisJob, String> {
+        let job = api::run_analysis(track_ids, force).await.map_err(|e| e.message())?;
+        let id = job.id;
+        self.jobs.update(|list| {
+            list.retain(|j| j.id != id);
+            list.push(job.clone());
+        });
+        self.pinned.set(Some(job.clone()));
+        Ok(job)
+    }
+
+    pub async fn cancel(&self, job_id: i64) -> Result<(), String> {
+        api::cancel_analysis(job_id).await.map_err(|e| e.message())
+    }
+}
+
+impl Default for AnalysisStore {
     fn default() -> Self {
         Self::new()
     }

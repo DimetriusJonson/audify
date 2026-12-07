@@ -11,8 +11,8 @@ use crate::components::cover::Cover;
 use crate::components::icons::{IconPencil, IconTrash};
 use crate::components::menu::ActionsMenu;
 use crate::components::ui::Spinner;
-use crate::pages::{PageError, PlayPauseButton, id_param, ShuffleButton};
-use crate::state::{PlayerState, ToastStore};
+use crate::pages::{PageError, PlayPauseButton, ShuffleButton, id_param};
+use crate::state::{PlayerState, QueueSource, ToastStore};
 
 #[component]
 pub fn PlaylistPage(player: Arc<PlayerState>, toasts: Arc<ToastStore>) -> impl IntoView {
@@ -69,7 +69,7 @@ pub fn PlaylistPage(player: Arc<PlayerState>, toasts: Arc<ToastStore>) -> impl I
                             let player = player.clone();
                             let tracks = detail.tracks.clone();
                             Arc::new(move || {
-                                player.play_context(tracks.clone(), 0, true, Some(playlist.id))
+                                player.play_context(tracks.clone(), 0, true, QueueSource::Playlist(playlist.id))
                             })
                         };
 
@@ -80,7 +80,7 @@ pub fn PlaylistPage(player: Arc<PlayerState>, toasts: Arc<ToastStore>) -> impl I
                             let tracks = detail.tracks.clone();
                             let playlist_id = playlist.id;
                             Arc::new(move || {
-                                player.play_context(tracks.clone(), 0, true, Some(playlist_id));
+                                player.play_context(tracks.clone(), 0, true, QueueSource::Playlist(playlist_id));
                                 player.toggle_shuffle();
                             })
                         };
@@ -407,7 +407,7 @@ fn PlaylistTracks(
             let play = {
                 let player = player.clone();
                 let tracks = tracks.clone();
-                move |_| player.play_context(tracks.clone(), index, true, Some(playlist_id))
+                move |_| player.play_context(tracks.clone(), index, true, QueueSource::Playlist(playlist_id))
             };
 
             view! {

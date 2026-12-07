@@ -16,6 +16,9 @@ pub enum AppError {
     #[error("медиафайл: {0}")]
     Media(#[from] lofty::error::FileParseError),
 
+    #[error("анализ аудио: {0}")]
+    Analysis(String),
+
     #[error("не найдено: {0}")]
     NotFound(String),
 
@@ -28,7 +31,7 @@ impl AppError {
         match self {
             AppError::NotFound(_) => 404,
             AppError::InvalidInput(_) => 400,
-            AppError::Media(_) => 422,
+            AppError::Media(_) | AppError::Analysis(_) => 422,
             AppError::Db(_) | AppError::Io(_) | AppError::Migrate(_) => 500,
         }
     }
@@ -37,7 +40,7 @@ impl AppError {
         match self {
             AppError::NotFound(_) => "not_found",
             AppError::InvalidInput(_) => "invalid_input",
-            AppError::Media(_) => "media_error",
+            AppError::Media(_) | AppError::Analysis(_) => "media_error",
             AppError::Db(_) => "database_error",
             AppError::Migrate(_) => "database_error",
             AppError::Io(_) => "io_error",

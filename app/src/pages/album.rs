@@ -10,7 +10,7 @@ use crate::components::gallery::AlbumGallery;
 use crate::components::table::TrackTable;
 use crate::components::ui::Spinner;
 use crate::pages::{DetailHeader, PageError, id_param};
-use crate::state::{PlayerState, ToastStore};
+use crate::state::{PlayerState, QueueSource, ToastStore};
 
 #[component]
 pub fn AlbumPage(player: Arc<PlayerState>, toasts: Arc<ToastStore>) -> impl IntoView {
@@ -62,7 +62,7 @@ pub fn AlbumPage(player: Arc<PlayerState>, toasts: Arc<ToastStore>) -> impl Into
                         let on_play: Arc<dyn Fn() + Send + Sync> = {
                             let player = player.clone();
                             let tracks = detail.tracks.clone();
-                            Arc::new(move || player.play_context(tracks.clone(), 0, true, None))
+                            Arc::new(move || player.play_context(tracks.clone(), 0, true, QueueSource::Plain))
                         };
 
                         // Shuffle trigger: restart the album's tracks in random
@@ -71,7 +71,7 @@ pub fn AlbumPage(player: Arc<PlayerState>, toasts: Arc<ToastStore>) -> impl Into
                             let player = player.clone();
                             let tracks = detail.tracks.clone();
                             Arc::new(move || {
-                                player.play_context(tracks.clone(), 0, true, None);
+                                player.play_context(tracks.clone(), 0, true, QueueSource::Plain);
                                 player.toggle_shuffle();
                             })
                         };

@@ -1,4 +1,5 @@
 use std::net::SocketAddr;
+use std::sync::Arc;
 
 use anyhow::Context;
 use leptos::prelude::*;
@@ -27,9 +28,11 @@ pub async fn start_axum_server(addr: Option<SocketAddr>) -> anyhow::Result<()> {
 
     let paths = AppPaths::resolve();
     let pool = db::create_pool(&paths).await.context("open library db")?;
-    let importer = ImportManager::new(pool.clone(), paths.clone());
+    let analysis = Arc::new(model::analysis::AnalysisManager::new(pool.clone(), paths.clone()));
+    analysis.resume().await.context("resume background analysis")?;
+    let importer = ImportManager::new(pool.clone(), paths.clone(), analysis.clone());
 
-    let app = build_app_router(pool, paths, importer, conf.leptos_options).await;
+    let app = build_app_router(pool, paths, importer, analysis, conf.leptos_options).await;
 
     info!("Audify listening on http://{addr}");
     let listener = tokio::net::TcpListener::bind(addr).await?;

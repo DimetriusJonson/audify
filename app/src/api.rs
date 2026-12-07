@@ -167,6 +167,134 @@ pub struct TrackPage {
 }
 
 // ---------------------------------------------------------------------------
+// Audio analysis
+// ---------------------------------------------------------------------------
+
+/// One background analysis job row; the whole row travels over SSE.
+#[derive(Debug, Clone, Deserialize, PartialEq)]
+pub struct AnalysisJob {
+    pub id: i64,
+    /// `import|backfill|manual|version` — why the job exists.
+    pub trigger: String,
+    /// `queued|running|done|failed|canceled`.
+    pub status: String,
+    pub total: i64,
+    pub processed: i64,
+    pub analyzed: i64,
+    pub skipped: i64,
+    pub failed: i64,
+    pub current_track: Option<String>,
+    pub error: Option<String>,
+}
+
+impl AnalysisJob {
+    pub fn is_active(&self) -> bool {
+        self.status == "queued" || self.status == "running"
+    }
+}
+
+/// One SSE frame on the `analysis` channel.
+#[derive(Debug, Clone, Deserialize)]
+pub struct AnalysisEvent {
+    pub job: AnalysisJob,
+}
+
+/// Library-wide analysis counters (`GET /api/analysis/status`).
+#[derive(Debug, Clone, Deserialize)]
+pub struct AnalysisStatus {
+    /// `idle|running` — driven by the active job, if any.
+    pub status: String,
+    pub total: i64,
+    pub done: i64,
+    pub pending: i64,
+    pub failed: i64,
+    pub skipped: i64,
+    pub version: i64,
+}
+
+// ---------------------------------------------------------------------------
+// Smart playlists
+// ---------------------------------------------------------------------------
+
+/// One card on the `/smart` index page.
+#[derive(Debug, Clone, Deserialize)]
+pub struct SmartPreset {
+    pub key: String,
+    pub title: String,
+    pub description: String,
+    pub icon: String,
+    pub activities: Vec<String>,
+    pub time_buckets: Vec<String>,
+    /// Candidates survive the preset's coarse filters.
+    pub available: bool,
+    pub track_count: i64,
+    /// Built from metadata only (analysis not ready yet).
+    pub provisional: bool,
+}
+
+/// The "right now" pick returned by `GET /api/smart-playlists`.
+#[derive(Debug, Clone, Deserialize)]
+pub struct SmartSuggestion {
+    pub key: String,
+    pub title: String,
+    pub reason: String,
+}
+
+/// `GET /api/smart-playlists` response.
+#[derive(Debug, Clone, Deserialize)]
+pub struct SmartIndex {
+    pub suggestion: SmartSuggestion,
+    pub presets: Vec<SmartPreset>,
+    pub analysis: AnalysisStatus,
+}
+
+/// The generation context echoed back with a playlist.
+#[derive(Debug, Clone, Deserialize)]
+pub struct SmartContextView {
+    pub time_bucket: String,
+    pub activity: Option<String>,
+    pub local_hour: u8,
+    pub weekday: u8,
+    pub generated_at: String,
+    pub provisional: bool,
+}
+
+/// The compact feature block of a smart-track row.
+#[derive(Debug, Clone, Deserialize)]
+pub struct SmartFeatures {
+    pub bpm: Option<f64>,
+    pub energy: Option<f64>,
+    pub valence: Option<f64>,
+    pub danceability: Option<f64>,
+    pub acousticness: Option<f64>,
+    pub instrumentalness: Option<f64>,
+    pub genre_family: Option<String>,
+    pub mood_tags: Vec<String>,
+}
+
+/// A candidate row enriched with why it is here. Flattens onto the regular
+/// track columns so the player can consume it unchanged.
+#[derive(Debug, Clone, Deserialize)]
+pub struct SmartTrack {
+    #[serde(flatten)]
+    pub track: TrackView,
+    pub match_score: f64,
+    pub reasons: Vec<String>,
+    pub features: SmartFeatures,
+}
+
+/// `GET /api/smart-playlists/:key` response.
+#[derive(Debug, Clone, Deserialize)]
+pub struct SmartPlaylist {
+    pub key: String,
+    pub title: String,
+    pub description: String,
+    pub context: SmartContextView,
+    pub tracks: Vec<SmartTrack>,
+    pub total_candidates: i64,
+}
+
+// ---------------------------------------------------------------------------
 // Request bodies
 // ---------------------------------------------------------------------------
 
@@ -207,6 +335,18 @@ struct ArtistCoverBody {
 #[derive(Serialize)]
 struct ReorderBody {
     track_ids: Vec<i64>,
+}
+
+#[derive(Serialize)]
+struct AnalysisRunBody {
+    track_ids: Vec<i64>,
+    force: bool,
+}
+
+/// `POST /api/smart-playlists/:key/save` response: the new playlist's id.
+#[derive(Debug, Deserialize)]
+pub struct SaveSmartResponse {
+    pub id: i64,
 }
 
 /// A problem+json error from the API.
@@ -271,7 +411,11 @@ async fn send_json<T: for<'de> Deserialize<'de>>(
 }
 
 /// POST/PATCH with a JSON body whose response carries no content (204).
-async fn send_json_no_content(method: &str, path: &str, body: &impl Serialize) -> Result<(), ApiError> {
+async fn send_json_no_content(
+    method: &str,
+    path: &str,
+    body: &impl Serialize,
+) -> Result<(), ApiError> {
     let resp = send_json_raw(method, path, body).await?;
     drop(resp);
     Ok(())
@@ -418,16 +562,91 @@ pub async fn cancel_import(job_id: i64) -> Result<(), ApiError> {
     send_empty("POST", &format!("/imports/{job_id}/cancel")).await
 }
 
-pub async fn mark_played(track_id: i64, playlist_id: Option<i64>) {
-    let path = match playlist_id {
-        Some(id) => format!("/tracks/{track_id}/played?playlist_id={id}"),
-        None => format!("/tracks/{track_id}/played"),
-    };
+pub async fn mark_played(
+    track_id: i64,
+    playlist_id: Option<i64>,
+    smart_key: Option<&str>,
+    source: Option<&str>,
+) {
+    let mut path = format!("/tracks/{track_id}/played");
+    let mut query: Vec<String> = Vec::new();
+    if let Some(id) = playlist_id {
+        query.push(format!("playlist_id={id}"));
+    }
+    if let Some(key) = smart_key {
+        query.push(format!("smart_key={}", urlencoding::encode(key)));
+    }
+    if let Some(source) = source {
+        query.push(format!("source={}", urlencoding::encode(source)));
+    }
+    if !query.is_empty() {
+        path.push('?');
+        path.push_str(&query.join("&"));
+    }
     let _ = send_empty("POST", &path).await;
 }
 
 pub async fn get_settings() -> Result<std::collections::HashMap<String, String>, ApiError> {
     get_json("/settings").await
+}
+
+// ---------------------------------------------------------------------------
+// Analysis & smart playlists
+// ---------------------------------------------------------------------------
+
+pub async fn analysis_status() -> Result<AnalysisStatus, ApiError> {
+    get_json("/analysis/status").await
+}
+
+/// Queues a (re)analysis. Empty `track_ids` means the whole library; `force`
+/// resets analyzed tracks (never the `locked` ones).
+pub async fn run_analysis(track_ids: &[i64], force: bool) -> Result<AnalysisJob, ApiError> {
+    let body = AnalysisRunBody { track_ids: track_ids.to_vec(), force };
+    send_json("POST", "/analysis/run", &body).await
+}
+
+pub async fn cancel_analysis(job_id: i64) -> Result<(), ApiError> {
+    send_empty("POST", &format!("/analysis/{job_id}/cancel")).await
+}
+
+pub async fn smart_index(activity: Option<&str>) -> Result<SmartIndex, ApiError> {
+    let path = match activity {
+        Some(a) => format!("/smart-playlists?activity={}", urlencoding::encode(a)),
+        None => "/smart-playlists".to_string(),
+    };
+    get_json(&path).await
+}
+
+pub async fn smart_generate(
+    key: &str,
+    activity: Option<&str>,
+    seed: Option<u64>,
+    limit: Option<usize>,
+) -> Result<SmartPlaylist, ApiError> {
+    let mut query: Vec<String> = Vec::new();
+    if let Some(a) = activity {
+        query.push(format!("activity={}", urlencoding::encode(a)));
+    }
+    if let Some(seed) = seed {
+        query.push(format!("seed={seed}"));
+    }
+    if let Some(limit) = limit {
+        query.push(format!("limit={limit}"));
+    }
+    let path = if query.is_empty() {
+        format!("/smart-playlists/{key}")
+    } else {
+        format!("/smart-playlists/{key}?{}", query.join("&"))
+    };
+    get_json(&path).await
+}
+
+/// Materializes the generated order as a regular playlist; returns its id.
+pub async fn save_smart(key: &str, track_ids: &[i64]) -> Result<i64, ApiError> {
+    let body = ReorderBody { track_ids: track_ids.to_vec() };
+    let resp: SaveSmartResponse =
+        send_json("POST", &format!("/smart-playlists/{key}/save"), &body).await?;
+    Ok(resp.id)
 }
 
 pub async fn put_settings(

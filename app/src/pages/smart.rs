@@ -1,0 +1,566 @@
+//! Smart-playlist pages: the `/smart` index (suggestion + preset grid +
+//! analysis progress) and `/smart/:key` (a generated playlist with reasons).
+
+use std::sync::Arc;
+
+use gloo_storage::Storage as _;
+use leptos::prelude::*;
+use leptos_router::components::A;
+
+use crate::api::{self, SmartIndex, SmartPlaylist, SmartTrack, TrackView};
+use crate::components::icons::{IconPause, IconPlay};
+use crate::components::menu::TrackMenu;
+use crate::components::smart::{
+    AnalysisProgress, PresetCard, play_shuffled_smart, play_smart, preset_icon,
+    secondary_button_class,
+};
+use crate::components::ui::{EmptyState, Spinner};
+use crate::pages::{PageError, PlayPauseButton};
+use crate::state::{AnalysisStore, PlayerState, QueueSource, ToastStore};
+
+const ACTIVITY_KEY: &str = "audify.smart.activity";
+
+/// The activity chips on the index page: label + the preset key it jumps to.
+const ACTIVITY_CHIPS: &[(&str, &str, &str)] = &[
+    ("focus", "Фокус", "target"),
+    ("workout", "Тренировка", "dumbbell"),
+    ("commute", "Дорога", "car"),
+    ("relax", "Отдых", "moon"),
+    ("party", "Вечеринка", "sparkles"),
+    ("sleep", "Ночь", "stars"),
+];
+
+fn stored_activity() -> Option<String> {
+    gloo_storage::LocalStorage::get::<String>(ACTIVITY_KEY).ok()
+}
+
+fn store_activity(activity: &str) {
+    let _ = gloo_storage::LocalStorage::set(ACTIVITY_KEY, activity.to_string());
+}
+
+// ---------------------------------------------------------------------------
+// /smart
+// ---------------------------------------------------------------------------
+
+#[component]
+pub fn SmartIndexPage(
+    player: Arc<PlayerState>,
+    toasts: Arc<ToastStore>,
+    analysis: Arc<AnalysisStore>,
+) -> impl IntoView {
+    let (data, set_data) = signal(Option::<SmartIndex>::None);
+    let (error, set_error) = signal(Option::<String>::None);
+
+    Effect::new(move |_| {
+        let set_data = set_data;
+        let set_error = set_error;
+        wasm_bindgen_futures::spawn_local(async move {
+            match api::smart_index(None).await {
+                Ok(index) => {
+                    set_data.set(Some(index));
+                    set_error.set(None);
+                }
+                Err(err) => set_error.set(Some(err.message())),
+            }
+        });
+    });
+
+    let now_player = player.clone();
+    let now_toasts = toasts.clone();
+
+    view! {
+        <div class="fade-in flex flex-col gap-8">
+            <div>
+                <h1 class="text-3xl font-bold text-ink">"Умные плейлисты"</h1>
+                <p class="mt-1 text-sm text-ink-muted">
+                    "Подборки собираются из признаков аудио: темп, тональность, энергия и настроение"
+                </p>
+            </div>
+
+            {move || {
+                if let Some(err) = error.get() {
+                    return view! { <PageError text=err /> }.into_any();
+                }
+                match data.get() {
+                    None => view! { <Spinner /> }.into_any(),
+                    Some(index) => {
+                        let suggestion = index.suggestion.clone();
+                        let counters = index.analysis;
+                        let presets = index.presets.clone();
+
+                        // Chips занятий: сохраняют выбор и ведут на пресет.
+                        let chips: Vec<_> = ACTIVITY_CHIPS
+                            .iter()
+                            .map(|(activity, label, icon)| {
+                                let (activity, label, icon) = (*activity, *label, *icon);
+                                let href = format!("/smart/{}", preset_for_activity(activity));
+                                view! {
+                                    <A
+                                        href=href
+                                        attr:class="inline-flex items-center gap-1.5 rounded-full border border-line px-4 py-2 text-sm font-medium text-ink-muted transition-colors hover:border-primary hover:text-primary"
+                                        on:click=move |_| store_activity(activity)
+                                    >
+                                        <span class="text-primary">{preset_icon(icon, "h-4 w-4")}</span>
+                                        {label}
+                                    </A>
+                                }
+                            })
+                            .collect();
+
+                        let cards: Vec<_> = presets
+                            .iter()
+                            .cloned()
+                            .map(|preset| {
+                                view! {
+                                    <PresetCard
+                                        player=player.clone()
+                                        toasts=toasts.clone()
+                                        key=preset.key
+                                        title=preset.title
+                                        description=preset.description
+                                        icon=preset.icon
+                                        track_count=preset.track_count
+                                        available=preset.available
+                                        provisional=preset.provisional
+                                    />
+                                }
+                                .into_any()
+                            })
+                            .collect();
+
+                        view! {
+                            <>
+                                // Карточка «Сейчас».
+                                <div class="flex flex-col gap-3 rounded-2xl border border-line bg-surface p-5 sm:flex-row sm:items-center">
+                                    <span class="text-primary">{preset_icon("sparkles", "h-8 w-8")}</span>
+                                    <div class="min-w-0 flex-1">
+                                        <p class="text-xs font-semibold uppercase tracking-wide text-ink-muted">"Сейчас"</p>
+                                        <h2 class="text-xl font-semibold text-ink">{suggestion.title.clone()}</h2>
+                                        <p class="text-sm text-ink-muted">{suggestion.reason.clone()}</p>
+                                    </div>
+                                    <div class="flex items-center gap-2">
+                                        <A
+                                            href=format!("/smart/{}", suggestion.key)
+                                            attr:class="rounded-full border border-line px-5 py-2.5 text-sm font-medium text-ink-muted transition-colors hover:bg-surface-alt hover:text-ink"
+                                        >
+                                            "Открыть"
+                                        </A>
+                                        {
+                                            let now_player = now_player.clone();
+                                            let now_toasts = now_toasts.clone();
+                                            view! {
+                                                <button
+                                                    class="inline-flex items-center gap-2 rounded-full bg-primary px-5 py-2.5 font-medium text-primary-ink transition-colors hover:bg-primary-hover"
+                                                    on:click=move |_| play_smart(
+                                                        now_player.clone(),
+                                                        now_toasts.clone(),
+                                                        suggestion.key.clone(),
+                                                        None,
+                                                    )
+                                                >
+                                                    <svg class="h-5 w-5" viewBox="0 0 24 24" fill="currentColor">
+                                                        <path d="M8 5.5v13l11-6.5z"/>
+                                                    </svg>
+                                                    "Играть"
+                                                </button>
+                                            }
+                                        }
+                                    </div>
+                                </div>
+
+                                // Chips занятий.
+                                <div class="flex flex-wrap gap-2">{chips}</div>
+
+                                // Сетка пресетов.
+                                <div class="grid grid-cols-1 gap-4 sm:grid-cols-2 lg:grid-cols-3">
+                                    {cards}
+                                </div>
+
+                                // Прогресс анализа.
+                                <AnalysisProgress analysis=analysis.clone() toasts=toasts.clone() />
+
+                                // Баннер «идёт анализ» — подборки предварительные.
+                                {(counters.pending > 0 && counters.done < 20).then(|| view! {
+                                    <p class="rounded-xl border border-line bg-surface-alt px-4 py-3 text-sm text-ink-muted">
+                                        "Идёт анализ: " {counters.done} " из " {counters.total}
+                                        " — подборки собираются по метаданным и станут точнее по мере анализа."
+                                    </p>
+                                })}
+                            </>
+                        }
+                        .into_any()
+                    }
+                }
+            }}
+        </div>
+    }
+}
+
+/// The preset key an activity chip leads to (chips may share a preset).
+fn preset_for_activity(activity: &str) -> &'static str {
+    match activity {
+        "focus" => "focus",
+        "workout" => "workout",
+        "commute" => "commute",
+        "relax" => "evening",
+        "party" => "party",
+        "sleep" => "night",
+        _ => "discover",
+    }
+}
+
+// ---------------------------------------------------------------------------
+// /smart/:key
+// ---------------------------------------------------------------------------
+
+#[component]
+pub fn SmartPlaylistPage(
+    player: Arc<PlayerState>,
+    toasts: Arc<ToastStore>,
+    key: Memo<String>,
+) -> impl IntoView {
+    let (data, set_data) = signal(Option::<SmartPlaylist>::None);
+    let (error, set_error) = signal(Option::<String>::None);
+    let (loading, set_loading) = signal(true);
+    // Bumped to force a refetch with a fresh random seed («Обновить»).
+    let (seed, set_seed) = signal(Option::<u64>::None);
+
+    let activity = stored_activity();
+
+    Effect::new(move |_| {
+        // Read inside the effect so «Обновить» (and a key change) re-runs it.
+        let seed = seed.get();
+        let key = key.get();
+        let activity = activity.clone();
+        set_loading.set(true);
+        wasm_bindgen_futures::spawn_local(async move {
+            match api::smart_generate(&key, activity.as_deref(), seed, None).await {
+                Ok(playlist) => {
+                    set_data.set(Some(playlist));
+                    set_error.set(None);
+                }
+                Err(err) => set_error.set(Some(err.message())),
+            }
+            set_loading.set(false);
+        });
+    });
+
+    let refresh = move || set_seed.set(Some((js_sys::Math::random() * u64::MAX as f64) as u64));
+
+    // «Сохранить как плейлист»: материализует текущий порядок и уводит на него.
+    let save = {
+        let toasts = toasts.clone();
+        let navigate = leptos_router::hooks::use_navigate();
+        move || {
+            let Some(playlist) = data.get_untracked() else {
+                return;
+            };
+            let track_ids: Vec<i64> = playlist.tracks.iter().map(|t| t.track.id).collect();
+            let toasts = toasts.clone();
+            let navigate = navigate.clone();
+            let key = key.get_untracked();
+            wasm_bindgen_futures::spawn_local(async move {
+                match api::save_smart(&key, &track_ids).await {
+                    Ok(id) => {
+                        toasts.success("Плейлист сохранён");
+                        navigate(&format!("/playlists/{id}"), Default::default());
+                    }
+                    Err(err) => toasts.error(err.message()),
+                }
+            });
+        }
+    };
+
+    view! {
+        <div class="fade-in flex flex-col gap-6">
+            {move || {
+                if let Some(err) = error.get() {
+                    return view! { <PageError text=err /> }.into_any();
+                }
+                if loading.get() && data.get().is_none() {
+                    return view! { <Spinner /> }.into_any();
+                }
+                let Some(playlist) = data.get() else {
+                    return ().into_any();
+                };
+
+                let tracks: Vec<TrackView> = playlist.tracks.iter().map(|t| t.track.clone()).collect();
+                let queue_for_play = tracks.clone();
+                let queue_for_shuffle = tracks.clone();
+                let queue_for_save: Vec<i64> = playlist.tracks.iter().map(|t| t.track.id).collect();
+                let key = playlist.key.clone();
+                let title = playlist.title.clone();
+                let description = playlist.description.clone();
+                let context = playlist.context.clone();
+
+                let on_play: Arc<dyn Fn() + Send + Sync> = {
+                    let player = player.clone();
+                    let key = key.clone();
+                    Arc::new(move || {
+                        player.play_context(
+                            queue_for_play.clone(),
+                            0,
+                            true,
+                            QueueSource::Smart(key.clone()),
+                        )
+                    })
+                };
+
+                let on_shuffle: Arc<dyn Fn() + Send + Sync> = {
+                    let player = player.clone();
+                    let key = key.clone();
+                    Arc::new(move || play_shuffled_smart(player.clone(), queue_for_shuffle.clone(), key.clone()))
+                };
+
+                let bucket = match context.time_bucket.as_str() {
+                    "morning" => "Утро",
+                    "day" => "День",
+                    "evening" => "Вечер",
+                    _ => "Ночь",
+                };
+                let activity_badge = context.activity.as_ref().map(|a| match a.as_str() {
+                    "focus" => "Фокус",
+                    "workout" => "Тренировка",
+                    "commute" => "Дорога",
+                    "relax" => "Отдых",
+                    "party" => "Вечеринка",
+                    "sleep" => "Ночь",
+                    other => other,
+                });
+
+                let rows: Vec<_> = playlist
+                    .tracks
+                    .clone()
+                    .into_iter()
+                    .enumerate()
+                    .map(|(i, smart)| {
+                        view! { <SmartTrackRow player=player.clone() toasts=toasts.clone() smart=smart all=tracks.clone() index=i /> }
+                            .into_any()
+                    })
+                    .collect();
+
+                view! {
+                    <>
+                        <div class="flex flex-col gap-4">
+                            <div class="flex flex-wrap items-center gap-2">
+                                <A href="/smart" attr:class="text-sm font-medium text-primary hover:text-primary-hover">
+                                    "← Умные плейлисты"
+                                </A>
+                            </div>
+                            <div>
+                                <h1 class="text-3xl font-bold text-ink sm:text-4xl">{title.clone()}</h1>
+                                <p class="mt-1 text-sm text-ink-muted">{description.clone()}</p>
+                                <div class="mt-3 flex flex-wrap items-center gap-2">
+                                    <span class="rounded-full bg-surface-alt px-3 py-1 text-xs font-medium text-ink-muted">
+                                        {format!("Сейчас: {bucket}")}
+                                    </span>
+                                    {activity_badge.map(|badge| view! {
+                                        <span class="rounded-full bg-surface-alt px-3 py-1 text-xs font-medium text-ink-muted">
+                                            {badge.to_string()}
+                                        </span>
+                                    })}
+                                    {context.provisional.then(|| view! {
+                                        <span class="rounded-full border border-line px-3 py-1 text-xs font-medium text-ink-muted">
+                                            "Предварительно: анализ ещё идёт"
+                                        </span>
+                                    })}
+                                </div>
+                            </div>
+
+                            <div class="flex flex-wrap items-center gap-2">
+                                <PlayPauseButton
+                                    player=player.clone()
+                                    tracks=tracks.clone()
+                                    on_play=on_play.clone()
+                                />
+                                <button
+                                    class=secondary_button_class(false)
+                                    title="Перемешать и воспроизвести"
+                                    on:click=move |_| on_shuffle()
+                                >
+                                    "Случайно"
+                                </button>
+                                <button class=secondary_button_class(false) on:click=move |_| refresh()>
+                                    "Обновить"
+                                </button>
+                                <button
+                                    class=secondary_button_class(false)
+                                    disabled=queue_for_save.is_empty()
+                                    on:click={
+                                        let save = save.clone();
+                                        move |_| save()
+                                    }
+                                >
+                                    "Сохранить как плейлист"
+                                </button>
+                                <A
+                                    href="/smart"
+                                    attr:class="ml-auto text-sm font-medium text-primary hover:text-primary-hover"
+                                >
+                                    "Сменить занятие"
+                                </A>
+                            </div>
+                        </div>
+
+                        {if playlist.tracks.is_empty() {
+                            view! {
+                                <EmptyState
+                                    title="Пока мало данных"
+                                    hint="Треки анализируются — подборка наполнится по мере анализа библиотеки."
+                                >
+                                    <A
+                                        href="/smart"
+                                        attr:class="rounded-lg bg-primary px-4 py-2 font-medium text-primary-ink hover:bg-primary-hover"
+                                    >
+                                        "← К умным плейлистам"
+                                    </A>
+                                </EmptyState>
+                            }
+                            .into_any()
+                        } else {
+                            view! {
+                                <div class="overflow-hidden rounded-xl border border-line">
+                                    <div class="max-h-[60vh] overflow-y-auto">
+                                        <table class="w-full border-collapse text-sm">
+                                            <thead class="sticky top-0 z-10 bg-surface-alt text-left text-xs uppercase tracking-wide text-ink-muted">
+                                                <tr>
+                                                    <th class="w-10 px-3 py-2 font-medium">#</th>
+                                                    <th class="px-3 py-2 font-medium">Название</th>
+                                                    <th class="hidden px-3 py-2 font-medium md:table-cell">Артист</th>
+                                                    <th class="hidden px-3 py-2 font-medium lg:table-cell">BPM</th>
+                                                    <th class="hidden px-3 py-2 font-medium lg:table-cell">Энергия</th>
+                                                    <th class="px-3 py-2 text-right font-medium">Длительность</th>
+                                                </tr>
+                                            </thead>
+                                            <tbody>{rows}</tbody>
+                                        </table>
+                                    </div>
+                                </div>
+                            }
+                            .into_any()
+                        }}
+                    </>
+                }
+                .into_any()
+            }}
+        </div>
+    }
+}
+
+/// One row of the smart playlist table: play-from-here plus a «?» popover
+/// explaining why the track was picked.
+#[component]
+fn SmartTrackRow(
+    player: Arc<PlayerState>,
+    toasts: Arc<ToastStore>,
+    smart: SmartTrack,
+    all: Vec<TrackView>,
+    index: usize,
+) -> impl IntoView {
+    let track = smart.track.clone();
+    let current = player.current();
+    let is_playing = player.is_playing;
+    let is_current = move || current.get().as_ref().map(|t| t.id == track.id).unwrap_or(false);
+
+    let on_click = move || {
+        if is_current() {
+            player.toggle_play();
+        } else {
+            // Row click re-derives the smart source from the queue's context,
+            // which the page already set; a plain restart keeps it.
+            let source = player.context_source().get_untracked();
+            player.play_context(all.clone(), index, true, source);
+        }
+    };
+
+    let bpm = smart.features.bpm.map(|b| format!("{} BPM", b.round() as i64));
+    let energy_percent = smart.features.energy.map(|e| (e.clamp(0.0, 1.0) * 100.0) as i64);
+    let score = (smart.match_score.clamp(0.0, 1.0) * 100.0).round() as i64;
+
+    view! {
+        <tr
+            class=move || {
+                if is_current() {
+                    "group row-active cursor-pointer bg-surface-alt/60"
+                } else {
+                    "group cursor-pointer hover:bg-row-hover"
+                }
+            }
+            on:click=move |_| on_click()
+        >
+            <td class="px-3 py-2 text-ink-muted">
+                <span class=move || if is_current() { "hidden" } else { "inline" }>
+                    {(index + 1).to_string()}
+                </span>
+                <span class=move || if is_current() { "text-primary" } else { "hidden" }>
+                    {move || {
+                        if is_playing.get() {
+                            view! { <IconPause class="h-3.5 w-3.5" /> }.into_any()
+                        } else {
+                            view! { <IconPlay class="h-3.5 w-3.5" /> }.into_any()
+                        }
+                    }}
+                </span>
+            </td>
+            <td class="max-w-0 px-3 py-2">
+                <div class="flex items-center gap-2">
+                    <span class="block truncate font-medium text-ink">{track.title.clone()}</span>
+                    // «?» — почему трек в подборке.
+                    <span class="relative shrink-0" on:click=move |e| e.stop_propagation()>
+                        <details class="group/why relative">
+                            <summary
+                                class="flex h-5 w-5 cursor-pointer list-none items-center justify-center rounded-full border border-line text-[10px] text-ink-muted hover:text-primary"
+                                title="Почему этот трек"
+                            >
+                                "?"
+                            </summary>
+                            <div class="absolute left-0 top-full z-20 mt-1 w-64 rounded-xl border border-line bg-surface p-3 text-xs shadow-panel">
+                                <p class="mb-1 font-semibold text-ink">{format!("Совпадение: {score}%")}</p>
+                                <ul class="flex flex-col gap-0.5 text-ink-muted">
+                                    {smart.reasons.iter().map(|r| view! { <li>{r.clone()}</li> }).collect_view()}
+                                </ul>
+                                <div class="mt-2 flex flex-wrap gap-1">
+                                    {smart.features.mood_tags.iter().map(|tag| view! {
+                                        <span class="rounded-full bg-surface-alt px-2 py-0.5 text-ink-muted">{tag.clone()}</span>
+                                    }).collect_view()}
+                                    {smart.features.genre_family.as_ref().map(|g| view! {
+                                        <span class="rounded-full bg-surface-alt px-2 py-0.5 text-ink-muted">{g.clone()}</span>
+                                    })}
+                                </div>
+                            </div>
+                        </details>
+                    </span>
+                </div>
+            </td>
+            <td class="hidden px-3 py-2 md:table-cell">
+                <a
+                    href=format!("/artists/{}", track.artist_id)
+                    class="block truncate text-ink-muted hover:text-primary hover:underline"
+                    on:click=move |e| e.stop_propagation()
+                >
+                    {track.artist_name.clone()}
+                </a>
+            </td>
+            <td class="hidden px-3 py-2 tabular-nums text-ink-muted lg:table-cell">
+                {bpm.unwrap_or_else(|| "—".to_string())}
+            </td>
+            <td class="hidden px-3 py-2 lg:table-cell">
+                {energy_percent.map(|percent| view! {
+                    <div class="h-1.5 w-16 overflow-hidden rounded-full bg-surface-alt">
+                        <div class="h-full rounded-full bg-primary" style=format!("width: {percent}%")></div>
+                    </div>
+                })}
+            </td>
+            <td class="px-3 py-2 text-right">
+                <div class="flex items-center justify-end gap-1.5">
+                    <span class="opacity-0 transition-opacity group-hover:opacity-100">
+                        <TrackMenu toasts=toasts.clone() track=track.clone() />
+                    </span>
+                    <span class="tabular-nums text-ink-muted">
+                        {api::format_duration(track.duration_ms)}
+                    </span>
+                </div>
+            </td>
+        </tr>
+    }
+}

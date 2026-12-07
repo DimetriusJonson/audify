@@ -3,6 +3,7 @@ pub mod artist;
 pub mod home;
 pub mod library;
 pub mod playlist;
+pub mod smart;
 
 use std::sync::Arc;
 
@@ -149,17 +150,15 @@ pub fn PlayPauseButton(
     tracks: Vec<TrackView>,
     on_play: Arc<dyn Fn() + Send + Sync>,
 ) -> impl IntoView {
-    const CLASS: &str =
-        "inline-flex items-center gap-2 rounded-full bg-primary px-5 py-2.5 font-medium text-primary-ink transition-colors hover:bg-primary-hover";
+    const CLASS: &str = "inline-flex items-center gap-2 rounded-full bg-primary px-5 py-2.5 font-medium text-primary-ink transition-colors hover:bg-primary-hover";
 
     // "Playing" means this very context: the current track must belong to it,
     // so a queue started elsewhere never shows the pause state here.
     let is_playing = player.is_playing;
     let current = player.current();
     let ids: std::collections::HashSet<i64> = tracks.iter().map(|t| t.id).collect();
-    let active = Memo::new(move |_| {
-        is_playing.get() && current.get().is_some_and(|t| ids.contains(&t.id))
-    });
+    let active =
+        Memo::new(move |_| is_playing.get() && current.get().is_some_and(|t| ids.contains(&t.id)));
 
     let on_click = {
         let player = player.clone();

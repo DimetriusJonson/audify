@@ -109,10 +109,8 @@ async fn delete_playlist_leaves_library_intact() {
     .execute(&pool)
     .await
     .unwrap();
-    let track_id: (i64,) = sqlx::query_as("SELECT id FROM tracks LIMIT 1")
-        .fetch_one(&pool)
-        .await
-        .unwrap();
+    let track_id: (i64,) =
+        sqlx::query_as("SELECT id FROM tracks LIMIT 1").fetch_one(&pool).await.unwrap();
 
     repo::playlists::add_track(&pool, playlist.id, track_id.0).await.unwrap();
 
@@ -121,25 +119,17 @@ async fn delete_playlist_leaves_library_intact() {
     assert_eq!(files, vec!["covers/playlists/p.jpg".to_string()]);
 
     // The playlist and its memberships are gone…
-    let playlists: (i64,) = sqlx::query_as("SELECT COUNT(*) FROM playlists")
-        .fetch_one(&pool)
-        .await
-        .unwrap();
-    let memberships: (i64,) = sqlx::query_as("SELECT COUNT(*) FROM playlist_tracks")
-        .fetch_one(&pool)
-        .await
-        .unwrap();
+    let playlists: (i64,) =
+        sqlx::query_as("SELECT COUNT(*) FROM playlists").fetch_one(&pool).await.unwrap();
+    let memberships: (i64,) =
+        sqlx::query_as("SELECT COUNT(*) FROM playlist_tracks").fetch_one(&pool).await.unwrap();
     assert_eq!((playlists.0, memberships.0), (0, 0));
 
     // …while the library — artists, albums, tracks and their file paths — survives.
-    let artists: (i64,) = sqlx::query_as("SELECT COUNT(*) FROM artists")
-        .fetch_one(&pool)
-        .await
-        .unwrap();
-    let albums: (i64,) = sqlx::query_as("SELECT COUNT(*) FROM albums")
-        .fetch_one(&pool)
-        .await
-        .unwrap();
+    let artists: (i64,) =
+        sqlx::query_as("SELECT COUNT(*) FROM artists").fetch_one(&pool).await.unwrap();
+    let albums: (i64,) =
+        sqlx::query_as("SELECT COUNT(*) FROM albums").fetch_one(&pool).await.unwrap();
     let tracks: Vec<(String,)> =
         sqlx::query_as("SELECT path FROM tracks").fetch_all(&pool).await.unwrap();
     assert_eq!(artists.0, 1);
@@ -235,7 +225,7 @@ async fn recent_returns_played_albums_artists_and_playlists() {
 
     // A listen outside any playlist reaches the album and artist shelves, but not
     // the playlist one.
-    repo::history::mark_played(&pool, t1, None).await.unwrap();
+    repo::history::mark_played(&pool, t1, None, &Default::default()).await.unwrap();
 
     let recent = repo::library::recent(&pool, 20).await.unwrap();
     assert_eq!(recent.albums.len(), 1);
@@ -245,7 +235,7 @@ async fn recent_returns_played_albums_artists_and_playlists() {
     assert!(recent.playlists.is_empty());
 
     // Playing from the playlist attributes the listen to it.
-    repo::history::mark_played(&pool, t2, Some(playlist.id)).await.unwrap();
+    repo::history::mark_played(&pool, t2, Some(playlist.id), &Default::default()).await.unwrap();
 
     let recent = repo::library::recent(&pool, 20).await.unwrap();
     assert_eq!(recent.playlists.len(), 1);
@@ -253,7 +243,7 @@ async fn recent_returns_played_albums_artists_and_playlists() {
     assert_eq!(recent.albums.len(), 1);
 
     // play_count and history still work as before.
-    repo::history::mark_played(&pool, t2, None).await.unwrap();
+    repo::history::mark_played(&pool, t2, None, &Default::default()).await.unwrap();
     let track = repo::library::get_track(&pool, t2).await.unwrap();
     assert_eq!(track.play_count, 2);
     assert!(track.last_played_at.is_some());

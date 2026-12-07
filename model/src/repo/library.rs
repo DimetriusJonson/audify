@@ -239,7 +239,10 @@ pub async fn get_album(pool: &DbPool, id: i64) -> Result<crate::models::AlbumDet
 }
 
 /// All images of an album's gallery, in import order.
-pub async fn album_images(pool: &DbPool, album_id: i64) -> Result<Vec<crate::models::AlbumImage>, AppError> {
+pub async fn album_images(
+    pool: &DbPool,
+    album_id: i64,
+) -> Result<Vec<crate::models::AlbumImage>, AppError> {
     Ok(sqlx::query_as(
         "SELECT id, album_id, path, position FROM album_images \
          WHERE album_id = ? ORDER BY position, id",
@@ -250,10 +253,7 @@ pub async fn album_images(pool: &DbPool, album_id: i64) -> Result<Vec<crate::mod
 }
 
 /// One gallery image by its row id.
-pub async fn album_image(
-    pool: &DbPool,
-    id: i64,
-) -> Result<crate::models::AlbumImage, AppError> {
+pub async fn album_image(pool: &DbPool, id: i64) -> Result<crate::models::AlbumImage, AppError> {
     sqlx::query_as("SELECT id, album_id, path, position FROM album_images WHERE id = ?")
         .bind(id)
         .fetch_optional(pool)

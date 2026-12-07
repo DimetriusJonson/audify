@@ -7,7 +7,7 @@ use leptos::prelude::*;
 use crate::api::TrackView;
 use crate::components::icons::{IconPause, IconPlay};
 use crate::components::menu::TrackMenu;
-use crate::state::{PlayerState, RepeatMode, ToastStore};
+use crate::state::{PlayerState, QueueSource, RepeatMode, ToastStore};
 
 /// The track list: clicking anywhere plays the track from that row.
 #[component]
@@ -84,7 +84,7 @@ fn TrackRow(
         if is_current() {
             player.toggle_play();
         } else {
-            player.play_context(all.clone(), index, true, None);
+            player.play_context(all.clone(), index, true, QueueSource::Plain);
         }
     };
 
@@ -163,7 +163,7 @@ pub fn PlayShuffleBar(player: Arc<PlayerState>, tracks: Vec<TrackView>) -> impl 
     let play_all = {
         let player = player.clone();
         let tracks = tracks.clone();
-        move || player.play_context(tracks.clone(), 0, true, None)
+        move || player.play_context(tracks.clone(), 0, true, QueueSource::Plain)
     };
 
     let play_shuffled = {
@@ -177,7 +177,7 @@ pub fn PlayShuffleBar(player: Arc<PlayerState>, tracks: Vec<TrackView>) -> impl 
                 let j = (seed >> 33) as usize % (i + 1);
                 shuffled.swap(i, j);
             }
-            player.play_context(shuffled, 0, true, None);
+            player.play_context(shuffled, 0, true, QueueSource::Plain);
         }
     };
 

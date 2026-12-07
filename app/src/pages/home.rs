@@ -4,13 +4,84 @@ use std::sync::Arc;
 
 use leptos::prelude::*;
 
-use crate::api::{self, ArtistWithCounts, PlaylistSummary, RecentPlayed};
+use crate::api::{self, ArtistWithCounts, PlaylistSummary, RecentPlayed, SmartIndex};
 use crate::components::cards::{AlbumCard, ArtistCard, CardShelf, PlaylistCard, Section};
+use crate::components::smart::{PresetCard, play_smart, preset_icon};
 use crate::components::ui::{EmptyState, SectionTitle, Spinner};
-use crate::state::PlayerState;
+use crate::state::{PlayerState, ToastStore};
+
+/// The home-page shelf: the "right now" suggestion plus a few preset cards.
+/// Hidden entirely when the smart index cannot be fetched (empty library).
+#[component]
+fn SmartShelf(player: Arc<PlayerState>, toasts: Arc<ToastStore>) -> impl IntoView {
+    let (index, set_index) = signal(Option::<SmartIndex>::None);
+
+    Effect::new(move |_| {
+        let set_index = set_index;
+        wasm_bindgen_futures::spawn_local(async move {
+            if let Ok(index) = api::smart_index(None).await {
+                set_index.set(Some(index));
+            }
+        });
+    });
+
+    view! {
+        {move || index.get().map(|index| {
+            // "Сейчас" + up to three popular presets.
+            let mut picks: Vec<_> = index.presets.iter()
+                .filter(|p| matches!(p.key.as_str(), "focus" | "workout" | "evening"))
+                .cloned()
+                .collect();
+            picks.sort_by_key(|p| match p.key.as_str() {
+                "focus" => 0,
+                "workout" => 1,
+                _ => 2,
+            });
+            let suggestion = index.suggestion.clone();
+            let shelf_player = player.clone();
+            let shelf_toasts = toasts.clone();
+            let cards: Vec<_> = picks.into_iter().map(|preset| view! {
+                <PresetCard
+                    player=shelf_player.clone()
+                    toasts=shelf_toasts.clone()
+                    key=preset.key
+                    title=preset.title
+                    description=preset.description
+                    icon=preset.icon
+                    track_count=preset.track_count
+                    available=preset.available
+                    provisional=preset.provisional
+                />
+            }.into_any()).collect();
+
+            view! {
+                <Section title="Умные плейлисты" href="/smart">
+                    // Карточка «Сейчас» — первой, с кнопкой мгновенного запуска.
+                    <div class="flex w-44 shrink-0 snap-start flex-col gap-1 rounded-xl border border-line bg-surface p-4">
+                        <span class="text-primary">{preset_icon("sparkles", "h-7 w-7")}</span>
+                        <span class="truncate font-semibold text-ink">{suggestion.title.clone()}</span>
+                        <span class="line-clamp-2 text-xs text-ink-muted">{suggestion.reason.clone()}</span>
+                        <button
+                            class="mt-auto self-start rounded-full bg-primary px-3 py-1.5 text-xs font-medium text-primary-ink transition-colors hover:bg-primary-hover"
+                            on:click=move |_| play_smart(
+                                shelf_player.clone(),
+                                shelf_toasts.clone(),
+                                suggestion.key.clone(),
+                                None,
+                            )
+                        >
+                            "Играть"
+                        </button>
+                    </div>
+                    {cards}
+                </Section>
+            }
+        })}
+    }
+}
 
 #[component]
-pub fn HomePage(player: Arc<PlayerState>) -> impl IntoView {
+pub fn HomePage(player: Arc<PlayerState>, toasts: Arc<ToastStore>) -> impl IntoView {
     let (recent, set_recent) = signal(Option::<RecentPlayed>::None);
     let (artists, set_artists) = signal(Option::<Vec<ArtistWithCounts>>::None);
     let (playlists, set_playlists) = signal(Option::<Vec<PlaylistSummary>>::None);
@@ -107,6 +178,8 @@ pub fn HomePage(player: Arc<PlayerState>) -> impl IntoView {
                     .into_any()
                 }
             }}
+
+            <SmartShelf player=player.clone() toasts=toasts.clone() />
 
             {move || artists.get().and_then(|list| {
                 (!list.is_empty()).then(|| {

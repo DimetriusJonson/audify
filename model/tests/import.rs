@@ -43,7 +43,9 @@ fn temp_paths(tag: &str) -> AppPaths {
 
 async fn run_import(paths: &AppPaths, source: &Path) -> model::models::ImportJob {
     let pool = db::create_pool(paths).await.unwrap();
-    let manager = ImportManager::new(pool.clone(), paths.clone());
+    let analysis =
+        std::sync::Arc::new(model::analysis::AnalysisManager::new(pool.clone(), paths.clone()));
+    let manager = ImportManager::new(pool.clone(), paths.clone(), analysis);
     let job = manager.start(&source.display().to_string()).await.unwrap();
 
     // Poll until the job finishes (the importer runs on a spawned task).
@@ -373,7 +375,9 @@ async fn unrelated_folder_name_ignores_images() {
 async fn start_rejects_missing_folder() {
     let paths = temp_paths("missing");
     let pool = db::create_pool(&paths).await.unwrap();
-    let manager = ImportManager::new(pool, paths.clone());
+    let analysis =
+        std::sync::Arc::new(model::analysis::AnalysisManager::new(pool.clone(), paths.clone()));
+    let manager = ImportManager::new(pool, paths.clone(), analysis);
     let missing = paths.data_dir.join("nope");
     let err = manager.start(&missing.display().to_string()).await.unwrap_err();
     assert!(matches!(err, model::error::AppError::InvalidInput(_)));

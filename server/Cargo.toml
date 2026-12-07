@@ -9,6 +9,7 @@ async-stream.workspace = true
 axum.workspace = true
 blake3.workspace = true
 bytes.workspace = true
+chrono.workspace = true
 futures-util.workspace = true
 http.workspace = true
 http-body.workspace = true

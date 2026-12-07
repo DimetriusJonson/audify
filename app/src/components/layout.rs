@@ -36,6 +36,19 @@ pub fn Header(
                 <SearchBar />
             </div>
 
+            <A
+                href="/smart"
+                attr:class="inline-flex items-center gap-2 rounded-lg px-3 py-2 text-sm font-medium text-nav-ink transition-opacity hover:opacity-80"
+                attr:title="Умные плейлисты"
+            >
+                <svg class="h-4 w-4" viewBox="0 0 24 24" fill="none" stroke="currentColor"
+                     stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                    <path d="M12 3l1.9 5.1L19 10l-5.1 1.9L12 17l-1.9-5.1L5 10l5.1-1.9z"/>
+                    <path d="M19 15l.9 2.1L22 18l-2.1.9L19 21l-.9-2.1L16 18l2.1-.9z"/>
+                </svg>
+                <span class="hidden sm:inline">"Умные"</span>
+            </A>
+
             // Import works only in the desktop shell: the folder dialog comes
             // from the Tauri plugin, which has no counterpart in a browser.
             {is_desktop().then(|| view! {

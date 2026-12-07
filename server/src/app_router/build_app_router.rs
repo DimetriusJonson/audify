@@ -1,3 +1,5 @@
+use std::sync::Arc;
+
 use axum::{
     Router,
     body::Body,
@@ -27,9 +29,10 @@ pub async fn build_app_router(
     pool: model::db::DbPool,
     paths: model::config::AppPaths,
     importer: model::importer::ImportManager,
+    analysis: Arc<model::analysis::AnalysisManager>,
     leptos_options: LeptosOptions,
 ) -> Router {
-    let state = AppState { pool, paths, importer, leptos_options };
+    let state = AppState { pool, paths, importer, analysis, leptos_options };
 
     let api = build_api_router()
         .route("/media/tracks/{id}", axum::routing::get(media_router::stream_track))
@@ -48,10 +51,7 @@ pub async fn build_app_router(
 
 /// Serves files from the site root (`/pkg/*`, `/favicon.svg`, `/manifest.json`)
 /// and falls back to the CSR shell for everything else.
-async fn file_or_index(
-    uri: Uri,
-    State(state): State<AppState>,
-) -> Response {
+async fn file_or_index(uri: Uri, State(state): State<AppState>) -> Response {
     let root = state.leptos_options.site_root.clone();
     let req = axum::http::Request::builder().uri(uri).body(Body::empty());
     if let Ok(req) = req {

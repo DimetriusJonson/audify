@@ -223,3 +223,192 @@ pub struct TrackPage {
     pub tracks: Vec<TrackView>,
     pub total: i64,
 }
+
+// ---------------------------------------------------------------------------
+// Audio analysis
+// ---------------------------------------------------------------------------
+
+/// One background analysis job row. The whole row travels over SSE, so the UI
+/// never has to reconcile deltas.
+#[derive(Debug, Clone, Serialize, Deserialize, FromRow)]
+pub struct AnalysisJob {
+    pub id: i64,
+    /// `import|backfill|manual|version` — why the job exists.
+    pub trigger: String,
+    /// `queued|running|done|failed|canceled`.
+    pub status: String,
+    pub total: i64,
+    pub processed: i64,
+    pub analyzed: i64,
+    pub skipped: i64,
+    pub failed: i64,
+    pub current_track: Option<String>,
+    pub error: Option<String>,
+    pub started_at: Option<String>,
+    pub finished_at: Option<String>,
+}
+
+impl AnalysisJob {
+    pub fn is_active(&self) -> bool {
+        self.status == "queued" || self.status == "running"
+    }
+}
+
+/// One SSE frame on the `analysis` channel.
+#[derive(Debug, Clone, Serialize)]
+pub struct AnalysisEvent {
+    pub job: AnalysisJob,
+}
+
+/// Library-wide analysis counters (`GET /api/analysis/status`).
+#[derive(Debug, Clone, Serialize)]
+pub struct AnalysisStatus {
+    /// `idle|running` — driven by the active job, if any.
+    pub status: String,
+    pub total: i64,
+    pub done: i64,
+    pub pending: i64,
+    pub failed: i64,
+    pub skipped: i64,
+    pub version: i64,
+}
+
+/// The `track_analysis` row of one track, for `GET /api/tracks/:id/features`.
+#[derive(Debug, Clone, Serialize, FromRow)]
+pub struct TrackFeatures {
+    pub track_id: i64,
+    pub status: String,
+    pub locked: bool,
+    pub version: i64,
+    pub bpm: Option<f64>,
+    pub bpm_confidence: Option<f64>,
+    pub musical_key: Option<i64>,
+    pub musical_mode: Option<i64>,
+    pub key_confidence: Option<f64>,
+    pub energy: Option<f64>,
+    pub valence: Option<f64>,
+    pub danceability: Option<f64>,
+    pub acousticness: Option<f64>,
+    pub instrumentalness: Option<f64>,
+    pub loudness_lufs: Option<f64>,
+    pub dynamic_range_db: Option<f64>,
+    pub spectral_centroid_hz: Option<f64>,
+    pub spectral_flatness: Option<f64>,
+    pub onset_rate: Option<f64>,
+    pub duration_analyzed_ms: Option<i64>,
+    pub genre_family: Option<String>,
+    /// JSON array stored as TEXT.
+    pub mood_tags: String,
+    /// JSON array stored as TEXT.
+    pub activity_tags: String,
+    pub analyzed_at: Option<String>,
+}
+
+/// `PATCH /api/tracks/:id/features`. Every field is optional; absent (or null)
+/// means "leave unchanged". `locked=true` protects the values from re-analysis.
+#[derive(Debug, Clone, Deserialize)]
+pub struct TrackFeaturesPatch {
+    pub bpm: Option<f64>,
+    pub energy: Option<f64>,
+    pub valence: Option<f64>,
+    pub danceability: Option<f64>,
+    pub acousticness: Option<f64>,
+    pub instrumentalness: Option<f64>,
+    pub genre_family: Option<String>,
+    pub mood_tags: Option<Vec<String>>,
+    pub activity_tags: Option<Vec<String>>,
+    pub locked: Option<bool>,
+}
+
+/// `POST /api/analysis/run` body.
+#[derive(Debug, Clone, Deserialize)]
+pub struct AnalysisRunRequest {
+    /// Empty/absent means "the whole library".
+    #[serde(default)]
+    pub track_ids: Vec<i64>,
+    /// Reset version/attempts so analyzed tracks are re-analyzed (never `locked` ones).
+    #[serde(default)]
+    pub force: bool,
+}
+
+// ---------------------------------------------------------------------------
+// Smart playlists
+// ---------------------------------------------------------------------------
+
+/// One card on the `/smart` index page.
+#[derive(Debug, Clone, Serialize)]
+pub struct SmartPreset {
+    pub key: String,
+    pub title: String,
+    pub description: String,
+    pub icon: String,
+    pub activities: Vec<String>,
+    pub time_buckets: Vec<String>,
+    /// Candidates survive the preset's coarse filters.
+    pub available: bool,
+    pub track_count: i64,
+    /// Built from metadata only (analysis not ready yet).
+    pub provisional: bool,
+}
+
+/// The "right now" pick returned by `GET /api/smart-playlists`.
+#[derive(Debug, Clone, Serialize)]
+pub struct SmartSuggestion {
+    pub key: String,
+    pub title: String,
+    pub reason: String,
+}
+
+/// `GET /api/smart-playlists` response.
+#[derive(Debug, Clone, Serialize)]
+pub struct SmartIndex {
+    pub suggestion: SmartSuggestion,
+    pub presets: Vec<SmartPreset>,
+    pub analysis: AnalysisStatus,
+}
+
+/// The generation context echoed back with a playlist.
+#[derive(Debug, Clone, Serialize)]
+pub struct SmartContextView {
+    pub time_bucket: String,
+    pub activity: Option<String>,
+    pub local_hour: u8,
+    pub weekday: u8,
+    pub generated_at: String,
+    pub provisional: bool,
+}
+
+/// The compact feature block of a smart-track row.
+#[derive(Debug, Clone, Serialize)]
+pub struct SmartFeatures {
+    pub bpm: Option<f64>,
+    pub energy: Option<f64>,
+    pub valence: Option<f64>,
+    pub danceability: Option<f64>,
+    pub acousticness: Option<f64>,
+    pub instrumentalness: Option<f64>,
+    pub genre_family: Option<String>,
+    pub mood_tags: Vec<String>,
+}
+
+/// A candidate row enriched with why it is here. Flattens onto the regular
+/// track columns so the frontend can feed it to the player unchanged.
+#[derive(Debug, Clone, Serialize)]
+pub struct SmartTrack {
+    #[serde(flatten)]
+    pub track: TrackView,
+    pub match_score: f64,
+    pub reasons: Vec<String>,
+    pub features: SmartFeatures,
+}
+
+/// `GET /api/smart-playlists/:key` response.
+#[derive(Debug, Clone, Serialize)]
+pub struct SmartPlaylist {
+    pub key: String,
+    pub title: String,
+    pub description: String,
+    pub context: SmartContextView,
+    pub tracks: Vec<SmartTrack>,
+    pub total_candidates: i64,
+}

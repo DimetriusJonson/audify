@@ -17,7 +17,8 @@ use crate::pages::artist::ArtistPage;
 use crate::pages::home::HomePage;
 use crate::pages::library::LibraryPage;
 use crate::pages::playlist::PlaylistPage;
-use crate::state::{ImportStore, PlayerState, ThemeStore, ToastStore};
+use crate::pages::smart::{SmartIndexPage, SmartPlaylistPage};
+use crate::state::{AnalysisStore, ImportStore, PlayerState, ThemeStore, ToastStore};
 
 #[component]
 pub fn App() -> impl IntoView {
@@ -27,11 +28,13 @@ pub fn App() -> impl IntoView {
     let toasts = Arc::new(ToastStore::new());
     let player = Arc::new(PlayerState::new());
     let imports = Arc::new(ImportStore::new());
+    let analysis = Arc::new(AnalysisStore::new());
     let dialog = Arc::new(CreatePlaylistStore::new());
 
-    // One-time wiring: ticker, shortcuts, settings mirror, SSE subscription.
+    // One-time wiring: ticker, shortcuts, settings mirror, SSE subscriptions.
     player.clone().install();
     imports.connect(toasts.clone());
+    analysis.connect(toasts.clone());
     // Route views are plain `fn` items (they must be `Send + Clone`), so the
     // shared stores travel through a thread-local instead of reactive context.
     STORES.with(|cell| {
@@ -39,6 +42,7 @@ pub fn App() -> impl IntoView {
             player: player.clone(),
             toasts: toasts.clone(),
             dialog: dialog.clone(),
+            analysis: analysis.clone(),
         })
     });
 
@@ -62,6 +66,10 @@ pub fn App() -> impl IntoView {
                             </ParentRoute>
                             <ParentRoute path=path!("/playlists") view=Outlet>
                                 <Route path=path!(":id") view=PlaylistPageView />
+                            </ParentRoute>
+                            <ParentRoute path=path!("/smart") view=Outlet>
+                                <Route path=path!("/") view=SmartIndexPageView />
+                                <Route path=path!(":key") view=SmartPlaylistPageView />
                             </ParentRoute>
                             <Route path=path!("/tracks") view=LibraryPageView />
                         </Routes>
@@ -95,12 +103,13 @@ pub struct Stores {
     pub player: Arc<PlayerState>,
     pub toasts: Arc<ToastStore>,
     pub dialog: Arc<CreatePlaylistStore>,
+    pub analysis: Arc<AnalysisStore>,
 }
 
 #[component]
 fn HomePageView() -> impl IntoView {
     let s = stores();
-    view! { <HomePage player=s.player /> }
+    view! { <HomePage player=s.player toasts=s.toasts /> }
 }
 
 #[component]
@@ -125,6 +134,21 @@ fn PlaylistPageView() -> impl IntoView {
 fn LibraryPageView() -> impl IntoView {
     let s = stores();
     view! { <LibraryPage player=s.player toasts=s.toasts /> }
+}
+
+#[component]
+fn SmartIndexPageView() -> impl IntoView {
+    let s = stores();
+    view! { <SmartIndexPage player=s.player toasts=s.toasts analysis=s.analysis /> }
+}
+
+#[component]
+fn SmartPlaylistPageView() -> impl IntoView {
+    let s = stores();
+    let params = leptos_router::hooks::use_params_map();
+    // Reactive: re-renders when `:key` changes.
+    let key = Memo::new(move |_| params.get().get("key").unwrap_or_default());
+    view! { <SmartPlaylistPage player=s.player toasts=s.toasts key=key /> }
 }
 
 #[component]

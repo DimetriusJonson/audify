@@ -1,0 +1,284 @@
+//! The background analysis worker pool (plan §6.1).
+//!
+//! Jobs are rows in `analysis_jobs`; the actual queue lives in
+//! `track_analysis` so it survives restarts. Workers claim tracks atomically,
+//! run the CPU-heavy DSP in `spawn_blocking` and publish throttled progress
+//! over the analysis event bus.
+
+use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
+
+use tokio::sync::Notify;
+
+use crate::config::AppPaths;
+use crate::db::DbPool;
+use crate::error::AppError;
+use crate::models::AnalysisJob;
+use crate::repo::analysis::{self, JobOutcome, QueuedTrack};
+
+use super::event_bus::AnalysisEvents;
+use super::{ANALYSIS_VERSION, decode, features};
+
+/// Process-wide handle for starting/cancelling analysis and subscribing to
+/// progress. Cloning is cheap; one instance is shared by the server.
+pub struct AnalysisManager {
+    pool: DbPool,
+    paths: AppPaths,
+    events: AnalysisEvents,
+    notify: Arc<Notify>,
+    workers: usize,
+    started: AtomicBool,
+}
+
+/// Number of concurrent analysis workers.
+fn worker_count() -> usize {
+    std::thread::available_parallelism().map(|n| n.get()).unwrap_or(2).clamp(2, 4)
+}
+
+impl AnalysisManager {
+    /// Creates the manager. Call [`AnalysisManager::resume`] once at startup —
+    /// it recovers stale rows, spawns the workers and kicks the queue.
+    pub fn new(pool: DbPool, paths: AppPaths) -> Self {
+        Self {
+            pool,
+            paths,
+            events: AnalysisEvents::new(),
+            notify: Arc::new(Notify::new()),
+            workers: worker_count(),
+            started: AtomicBool::new(false),
+        }
+    }
+
+    pub fn events(&self) -> &AnalysisEvents {
+        &self.events
+    }
+
+    /// Wakes idle workers (new tracks queued, …).
+    pub fn kick(&self) {
+        self.notify.notify_waiters();
+    }
+
+    /// Startup recovery (plan §6.2): stale `running` rows go back to
+    /// `pending`, outdated versions are re-queued, a `backfill` job is
+    /// created when there is a backlog, and the worker pool is spawned.
+    pub async fn resume(&self) -> Result<(), AppError> {
+        analysis::reset_running(&self.pool).await?;
+        analysis::reset_versions(&self.pool, ANALYSIS_VERSION).await?;
+
+        let backlog = analysis::backlog_count(&self.pool).await?;
+        if backlog > 0 && analysis::active_job(&self.pool).await?.is_none() {
+            analysis::create_job(&self.pool, "backfill", backlog).await?;
+        }
+
+        self.spawn_workers();
+        self.kick();
+        Ok(())
+    }
+
+    /// Starts (or returns the already active) analysis job for the whole
+    /// library or the given tracks (plan §8.3).
+    pub async fn start(
+        &self,
+        trigger: &str,
+        track_ids: &[i64],
+        force: bool,
+    ) -> Result<AnalysisJob, AppError> {
+        // An in-flight job already consumes the pending backlog — appending
+        // tracks and returning the current job is enough.
+        if let Some(job) = analysis::active_job(&self.pool).await? {
+            if !track_ids.is_empty() || force {
+                analysis::queue_tracks(&self.pool, track_ids, force, ANALYSIS_VERSION).await?;
+            }
+            return Ok(job);
+        }
+
+        analysis::queue_tracks(&self.pool, track_ids, force, ANALYSIS_VERSION).await?;
+        let backlog = analysis::backlog_count(&self.pool).await?;
+        let job = analysis::create_job(&self.pool, trigger, backlog).await?;
+        self.spawn_workers();
+        self.kick();
+        Ok(job)
+    }
+
+    /// Cancels the active job. Workers notice between tracks; the track being
+    /// decoded finishes and is saved normally.
+    pub async fn cancel(&self, job_id: i64) -> Result<(), AppError> {
+        let job = analysis::get_job(&self.pool, job_id).await?;
+        if !job.is_active() {
+            return Ok(());
+        }
+        analysis::set_status(&self.pool, job_id, "canceled").await?;
+        // Tracks left `running` go back to the queue.
+        analysis::reset_running_tracks(&self.pool).await?;
+        self.kick();
+        Ok(())
+    }
+
+    fn spawn_workers(&self) {
+        if self.started.swap(true, Ordering::Relaxed) {
+            return;
+        }
+        for _ in 0..self.workers {
+            let manager = AnalysisManager {
+                pool: self.pool.clone(),
+                paths: self.paths.clone(),
+                events: self.events.clone(),
+                notify: self.notify.clone(),
+                workers: self.workers,
+                started: AtomicBool::new(true),
+            };
+            tokio::spawn(async move {
+                manager.run_worker().await;
+            });
+        }
+    }
+
+    async fn run_worker(&self) {
+        let mut since_publish = std::time::Instant::now();
+        loop {
+            // Idle until there is an active job.
+            let job = match analysis::active_job(&self.pool).await {
+                Ok(Some(job)) if job.is_active() => job,
+                _ => {
+                    self.wait().await;
+                    continue;
+                }
+            };
+
+            match analysis::claim_next(&self.pool, ANALYSIS_VERSION).await {
+                Ok(None) => {
+                    // Backlog drained (or nothing eligible right now — failed
+                    // retries wake up via the 60 s poll).
+                    if analysis::finish_if_drained(&self.pool, job.id).await.unwrap_or(false) {
+                        self.publish_job(job.id).await;
+                    }
+                    self.wait().await;
+                }
+                Ok(Some(track)) => {
+                    let outcome = self.process(&track).await;
+                    if analysis::update_job(&self.pool, job.id, Some(&track.title), outcome)
+                        .await
+                        .is_err()
+                    {
+                        break;
+                    }
+                    // Throttled progress broadcast: every 500 ms or every 10th track.
+                    if since_publish.elapsed() >= std::time::Duration::from_millis(500)
+                        || job.processed % 10 == 9
+                    {
+                        self.publish_job(job.id).await;
+                        since_publish = std::time::Instant::now();
+                    }
+                }
+                Err(e) => {
+                    tracing::warn!("analysis claim failed: {e}");
+                    tokio::time::sleep(std::time::Duration::from_secs(5)).await;
+                }
+            }
+        }
+    }
+
+    async fn wait(&self) {
+        tokio::select! {
+            _ = self.notify.notified() => {}
+            _ = tokio::time::sleep(std::time::Duration::from_secs(60)) => {}
+        }
+    }
+
+    /// Decodes and analyses one track, persisting the outcome.
+    async fn process(&self, track: &QueuedTrack) -> JobOutcome {
+        let genre_hint = track.genre_hint.clone();
+        let title = track.title.clone();
+        let maybe_path = crate::importer::media_path_for(&self.paths, &track.path);
+
+        let result = match maybe_path {
+            None => Ok(Err(AnalyzeError::Failed(format!("файл вне библиотеки: {}", track.path)))),
+            Some(path) => {
+                tokio::task::spawn_blocking(move || -> Result<_, AnalyzeError> {
+                    if decode::codec_is_unsupported(&path) {
+                        return Err(AnalyzeError::Skipped("codec not supported".into()));
+                    }
+                    match decode::decode_fragment(&path) {
+                        Ok(None) => Err(AnalyzeError::Failed("пустой файл".into())),
+                        Ok(Some(audio)) => {
+                            let features = features::extract(&audio, genre_hint.as_deref());
+                            Ok((features, audio.duration_ms))
+                        }
+                        Err(e) => Err(AnalyzeError::Failed(e.to_string())),
+                    }
+                })
+                .await
+            }
+        };
+
+        match result {
+            Ok(Ok((features, duration_ms))) => {
+                let mood =
+                    serde_json::to_string(&features.mood_tags).unwrap_or_else(|_| "[]".into());
+                let activity =
+                    serde_json::to_string(&features.activity_tags).unwrap_or_else(|_| "[]".into());
+                let saved = analysis::save_result(
+                    &self.pool,
+                    track.track_id,
+                    ANALYSIS_VERSION,
+                    duration_ms,
+                    features.bpm,
+                    features.bpm_confidence,
+                    features.musical_key,
+                    features.musical_mode,
+                    features.key_confidence,
+                    features.energy,
+                    features.valence,
+                    features.danceability,
+                    features.acousticness,
+                    features.instrumentalness,
+                    features.loudness_lufs,
+                    features.dynamic_range_db,
+                    features.spectral_centroid_hz,
+                    features.spectral_flatness,
+                    features.onset_rate,
+                    &features.genre_family,
+                    &mood,
+                    &activity,
+                )
+                .await;
+                match saved {
+                    Ok(()) => JobOutcome::Analyzed,
+                    Err(e) => {
+                        tracing::warn!(track_id = track.track_id, "save_result failed: {e}");
+                        JobOutcome::Failed
+                    }
+                }
+            }
+            Ok(Err(AnalyzeError::Skipped(reason))) => {
+                let _ =
+                    analysis::save_skipped(&self.pool, track.track_id, ANALYSIS_VERSION, &reason)
+                        .await;
+                tracing::debug!(track = %title, "skipped: {reason}");
+                JobOutcome::Skipped
+            }
+            Ok(Err(AnalyzeError::Failed(message))) => {
+                let _ = analysis::save_failed(&self.pool, track.track_id, &message).await;
+                tracing::warn!(track = %title, "analysis failed: {message}");
+                JobOutcome::Failed
+            }
+            Err(join_err) => {
+                let message = format!("внутренняя ошибка: {join_err}");
+                let _ = analysis::save_failed(&self.pool, track.track_id, &message).await;
+                tracing::warn!(track = %title, "analysis task failed: {join_err}");
+                JobOutcome::Failed
+            }
+        }
+    }
+
+    async fn publish_job(&self, job_id: i64) {
+        if let Ok(job) = analysis::get_job(&self.pool, job_id).await {
+            self.events.publish(crate::models::AnalysisEvent { job });
+        }
+    }
+}
+
+enum AnalyzeError {
+    Skipped(String),
+    Failed(String),
+}
