@@ -18,6 +18,12 @@ pub fn ArtistPage(player: Arc<PlayerState>, toasts: Arc<ToastStore>) -> impl Int
     let (data, set_data) = signal(Option::<ArtistDetail>::None);
     let (error, set_error) = signal(Option::<String>::None);
 
+    // Cover URL nonce. Starts at the current time (ms) and is refreshed to a
+    // fresh timestamp after every upload, so the `?v=` value can never collide
+    // with one cached from an earlier session (a repeated `?v=1` would hit the
+    // browser cache and show the old cover).
+    let cover_v = RwSignal::new(js_sys::Date::now() as i64);
+
     // After a successful delete the artist is gone: leave the page.
     let navigate = leptos_router::hooks::use_navigate();
     let (deleted, set_deleted) = signal(false);
@@ -94,6 +100,37 @@ pub fn ArtistPage(player: Arc<PlayerState>, toasts: Arc<ToastStore>) -> impl Int
                             })
                         };
 
+                        // "Выбрать обложку": native image dialog, then the server
+                        // copies the file into the library and updates the artist.
+                        let on_pick_cover: Arc<dyn Fn() + Send + Sync> = {
+                            let toasts = toasts.clone();
+                            let artist_id = detail.artist.id;
+                            Arc::new(move || {
+                                let toasts = toasts.clone();
+                                wasm_bindgen_futures::spawn_local(async move {
+                                    let Some(path) =
+                                        crate::components::import::pick_image().await
+                                    else {
+                                        return;
+                                    };
+                                    match api::set_artist_cover(artist_id, &path).await {
+                                        Ok(()) => {
+                                            toasts.success("Обложка артиста обновлена");
+                                            // Unique `?v=` per upload: the browser must
+                                            // refetch instead of reusing a cached cover.
+                                            cover_v.set(js_sys::Date::now() as i64);
+                                            // Refresh the page data so the new cover path
+                                            // is part of the artist detail as well.
+                                            if let Ok(fresh) = api::get_artist(artist_id).await {
+                                                set_data.set(Some(fresh));
+                                            }
+                                        }
+                                        Err(err) => toasts.error(err.message()),
+                                    }
+                                });
+                            })
+                        };
+
                         view! {
                             <DetailHeader
                                 kind="artist"
@@ -108,6 +145,9 @@ pub fn ArtistPage(player: Arc<PlayerState>, toasts: Arc<ToastStore>) -> impl Int
                                 )
                                 on_play=on_play
                                 on_delete=on_delete
+                                on_pick_cover=on_pick_cover
+                                cover_v=cover_v
+                                cover_key=detail.artist.image_path.clone().unwrap_or_default()
                             />
 
                             {(!albums.is_empty()).then(|| {

@@ -57,6 +57,11 @@ pub struct ImportBody {
     pub path: String,
 }
 
+#[derive(Deserialize)]
+struct ArtistCoverBody {
+    pub path: String,
+}
+
 pub fn build_api_router() -> Router<AppState> {
     Router::new()
         .route("/health", get(health))
@@ -67,6 +72,7 @@ pub fn build_api_router() -> Router<AppState> {
         .route("/tracks/{id}/played", post(mark_played))
         .route("/artists", get(list_artists))
         .route("/artists/{id}", get(get_artist).delete(delete_artist))
+        .route("/artists/{id}/cover", post(set_artist_cover))
         .route("/albums/{id}", get(get_album).delete(delete_album))
         .route("/playlists", get(list_playlists).post(create_playlist))
         .route("/playlists/{id}", get(get_playlist).patch(update_playlist).delete(delete_playlist))
@@ -196,6 +202,47 @@ async fn delete_artist(
 ) -> Result<StatusCode, ApiError> {
     let files = repo::library::delete_artist(&state.pool, id).await?;
     remove_files(&state, files).await;
+    Ok(StatusCode::NO_CONTENT)
+}
+
+/// `POST /api/artists/{id}/cover` — sets the artist's cover from an image file on
+/// disk. The desktop picker hands over a local path (exactly like the import
+/// flow), the bytes are copied into `covers/artists/`, the DB updated and the
+/// previous image file removed.
+async fn set_artist_cover(
+    State(state): State<AppState>,
+    Path(id): Path<i64>,
+    Json(body): Json<ArtistCoverBody>,
+) -> Result<StatusCode, ApiError> {
+    let source = std::path::Path::new(body.path.trim());
+    let ext = source.extension().and_then(|e| e.to_str()).map(str::to_lowercase).filter(|ext| {
+        model::importer::IMAGE_EXTS.iter().any(|known| known.eq_ignore_ascii_case(ext))
+    });
+    let Some(ext) = ext else {
+        return Err(ApiError::from(AppError::invalid(
+            "файл не является поддерживаемым изображением",
+        )));
+    };
+    let bytes = tokio::fs::read(source).await.map_err(|_| {
+        ApiError::from(AppError::not_found(format!("файл {} недоступен", body.path.trim())))
+    })?;
+
+    // Content-addressed name: the same bytes always map to the same file.
+    let name = blake3::hash(&bytes).to_hex().to_string();
+    let dir = state.paths.covers_dir.join("artists");
+    tokio::fs::create_dir_all(&dir).await.map_err(|e| ApiError::from(AppError::Io(e)))?;
+    let file = dir.join(format!("{name}.{ext}"));
+    tokio::fs::write(&file, &bytes).await.map_err(|e| ApiError::from(AppError::Io(e)))?;
+    let rel = format!("covers/artists/{name}.{ext}");
+
+    let old = repo::library::set_artist_image(&state.pool, id, &rel).await?;
+    // The old image belonged to nobody else; keep the file when the very same
+    // bytes were picked again.
+    if let Some(old) = old.filter(|old| *old != rel)
+        && let Some(path) = model::importer::media_path_for(&state.paths, &old)
+    {
+        let _ = tokio::fs::remove_file(&path).await;
+    }
     Ok(StatusCode::NO_CONTENT)
 }
 

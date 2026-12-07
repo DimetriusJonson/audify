@@ -200,6 +200,11 @@ struct ImportBody {
 }
 
 #[derive(Serialize)]
+struct ArtistCoverBody {
+    path: String,
+}
+
+#[derive(Serialize)]
 struct ReorderBody {
     track_ids: Vec<i64>,
 }
@@ -332,6 +337,12 @@ pub async fn get_artist(id: i64) -> Result<ArtistDetail, ApiError> {
 
 pub async fn delete_artist(id: i64) -> Result<(), ApiError> {
     send_empty("DELETE", &format!("/artists/{id}")).await
+}
+
+/// Sets the artist's cover from an image file on disk (the desktop picker's path).
+pub async fn set_artist_cover(artist_id: i64, path: &str) -> Result<(), ApiError> {
+    let body = ArtistCoverBody { path: path.to_string() };
+    send_json_no_content("POST", &format!("/artists/{artist_id}/cover"), &body).await
 }
 
 pub async fn get_album(id: i64) -> Result<AlbumDetail, ApiError> {

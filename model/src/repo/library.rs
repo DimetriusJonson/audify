@@ -315,6 +315,27 @@ pub async fn delete_artist(pool: &DbPool, id: i64) -> Result<Vec<String>, AppErr
     Ok(files)
 }
 
+/// Sets the artist's cover image. Returns the previous data-dir-relative path (if
+/// any) so the caller can remove the old file from disk.
+pub async fn set_artist_image(
+    pool: &DbPool,
+    id: i64,
+    path: &str,
+) -> Result<Option<String>, AppError> {
+    let old: (Option<String>,) = sqlx::query_as("SELECT image_path FROM artists WHERE id = ?")
+        .bind(id)
+        .fetch_optional(pool)
+        .await?
+        .ok_or_else(|| AppError::not_found(format!("артист {id}")))?;
+
+    sqlx::query("UPDATE artists SET image_path = ? WHERE id = ?")
+        .bind(path)
+        .bind(id)
+        .execute(pool)
+        .await?;
+    Ok(old.0)
+}
+
 /// Deletes an album together with its tracks (playlist memberships and listen
 /// history cascade away with them).
 ///

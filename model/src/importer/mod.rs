@@ -24,7 +24,8 @@ use crate::sanitize::{sanitize_component, unique_path};
 const AUDIO_EXTS: &[&str] = &["mp3", "flac", "ogg", "opus", "wav", "m4a", "aac", "wma"];
 
 /// Extensions of sidecar images next to the audio files; they may be album artwork.
-const IMAGE_EXTS: &[&str] = &["jpg", "jpeg", "png", "webp", "bmp", "gif", "tiff", "tif"];
+/// Public: the API layer validates user-picked cover files against the same list.
+pub const IMAGE_EXTS: &[&str] = &["jpg", "jpeg", "png", "webp", "bmp", "gif", "tiff", "tif"];
 
 const UNKNOWN_ARTIST: &str = "Неизвестный артист";
 const SINGLES_ALBUM: &str = "Синглы";

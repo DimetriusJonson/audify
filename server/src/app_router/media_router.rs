@@ -1,7 +1,7 @@
 use axum::{
     body::Body,
     extract::{Path, Request, State},
-    http::{HeaderValue, StatusCode, header},
+    http::{HeaderValue, HeaderMap, StatusCode, header},
     response::{IntoResponse, Response},
 };
 use tokio::io::{AsyncReadExt, AsyncSeekExt};
@@ -132,6 +132,7 @@ fn content_type_for(path: &std::path::Path) -> &'static str {
 pub async fn serve_cover(
     State(state): State<AppState>,
     Path((kind, id)): Path<(String, i64)>,
+    headers: HeaderMap,
 ) -> Response {
     let rel = match kind.as_str() {
         "album" => album_cover_rel(&state, id).await,
@@ -141,7 +142,7 @@ pub async fn serve_cover(
     };
 
     match rel {
-        Some(rel) => serve_image(&state, &rel, "обложка").await,
+        Some(rel) => serve_image(&state, &rel, "обложка", &headers).await,
         None => problem(
             StatusCode::NOT_FOUND,
             "not_found",
@@ -151,28 +152,64 @@ pub async fn serve_cover(
 }
 
 /// `GET /api/media/album-images/:id` — one image of the album gallery.
-pub async fn serve_album_image(State(state): State<AppState>, Path(id): Path<i64>) -> Response {
+pub async fn serve_album_image(
+    State(state): State<AppState>,
+    Path(id): Path<i64>,
+    headers: HeaderMap,
+) -> Response {
     let image = match model::repo::library::album_image(&state.pool, id).await {
         Ok(image) => image,
         Err(e) => return app_error_response(e),
     };
-    serve_image(&state, &image.path, "изображение альбома").await
+    serve_image(&state, &image.path, "изображение альбома", &headers).await
 }
 
 /// Serves a data-dir-relative image file with a sane content type and caching.
-async fn serve_image(state: &AppState, rel: &str, what: &str) -> Response {
+///
+/// Covers are replaceable ("Выбрать обложку"), so responses carry `no-cache`
+/// plus a strong ETag (file mtime + size): the browser revalidates on every use
+/// and gets a cheap 304 while nothing changed, a fresh body once it did.
+async fn serve_image(state: &AppState, rel: &str, what: &str, req: &HeaderMap) -> Response {
     let Some(path) = media_path_for(&state.paths, rel) else {
         return problem(StatusCode::NOT_FOUND, "not_found", format!("{what} недоступно"));
     };
+
+    let etag = match tokio::fs::metadata(&path).await {
+        Ok(meta) => {
+            let mtime = meta
+                .modified()
+                .ok()
+                .and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok())
+                .map(|d| d.as_nanos())
+                .unwrap_or(0);
+            HeaderValue::from_str(&format!("\"{mtime:x}-{:x}\"", meta.len())).ok()
+        }
+        Err(_) => None,
+    };
+
+    let unchanged = etag.as_ref().is_some_and(|etag| {
+        req.get(header::IF_NONE_MATCH).is_some_and(|sent| sent == etag)
+    });
+    if unchanged {
+        return Response::builder()
+            .status(StatusCode::NOT_MODIFIED)
+            .header(header::CACHE_CONTROL, "private, no-cache")
+            .body(Body::empty())
+            .unwrap_or_else(|_| problem(StatusCode::INTERNAL_SERVER_ERROR, "io_error", "сбой ответа"));
+    }
 
     let Ok(bytes) = tokio::fs::read(&path).await else {
         return problem(StatusCode::NOT_FOUND, "not_found", format!("файл {what} отсутствует"));
     };
 
-    Response::builder()
+    let mut builder = Response::builder()
         .status(StatusCode::OK)
         .header(header::CONTENT_TYPE, image_content_type(&path))
-        .header(header::CACHE_CONTROL, "private, max-age=604800")
+        .header(header::CACHE_CONTROL, "private, no-cache");
+    if let Some(etag) = etag {
+        builder = builder.header(header::ETAG, etag);
+    }
+    builder
         .body(Body::from(bytes))
         .unwrap_or_else(|_| problem(StatusCode::INTERNAL_SERVER_ERROR, "io_error", "сбой ответа"))
 }

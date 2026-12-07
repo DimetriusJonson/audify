@@ -4,7 +4,7 @@
   "version": "0.1.0",
   "identifier": "com.shz.app.Audify",
   "build": {
-    "beforeDevCommand": "cargo leptos build --frontend-only",
+    "beforeDevCommand": "cargo leptos watch",
     "beforeBuildCommand": "cargo leptos build --frontend-only --release",
     "devUrl": "http://localhost:3000",
     "removeUnusedCommands": false

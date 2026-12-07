@@ -12,13 +12,16 @@ use leptos::prelude::*;
 use wasm_bindgen::JsCast;
 
 use crate::api::{self, PlaylistSummary, TrackView};
-use crate::components::icons::IconTrash;
+use crate::components::icons::{IconImage, IconTrash};
 use crate::state::ToastStore;
 
 #[component]
 pub fn ActionsMenu(
     confirm_message: String,
     on_delete: Arc<dyn Fn() + Send + Sync>,
+    /// Optional page action shown above "Удалить" (e.g. the artist's cover picker).
+    #[prop(optional)]
+    on_pick_cover: Option<Arc<dyn Fn() + Send + Sync>>,
 ) -> impl IntoView {
     let (open, set_open) = signal(false);
     let (confirming, set_confirming) = signal(false);
@@ -49,6 +52,18 @@ pub fn ActionsMenu(
                         // A transparent backdrop: any click outside closes the menu.
                         <div class="fixed inset-0 z-40" on:click=move |_| set_open.set(false)></div>
                         <div class="fade-in absolute right-0 top-full z-50 mt-2 w-44 overflow-hidden rounded-xl border border-line bg-surface py-1 shadow-panel">
+                            {on_pick_cover.clone().map(|on_pick_cover| view! {
+                                <button
+                                    class="flex w-full items-center gap-2 px-3 py-2 text-left text-sm text-ink transition-colors hover:bg-surface-alt"
+                                    on:click=move |_| {
+                                        set_open.set(false);
+                                        on_pick_cover();
+                                    }
+                                >
+                                    <IconImage class="h-4 w-4"/>
+                                    "Выбрать обложку"
+                                </button>
+                            })}
                             <button
                                 class="flex w-full items-center gap-2 px-3 py-2 text-left text-sm text-danger transition-colors hover:bg-danger-bg"
                                 on:click=move |_| {

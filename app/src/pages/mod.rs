@@ -26,6 +26,8 @@ pub fn PageError(text: String) -> impl IntoView {
 
 /// Header block shared by artist/album/playlist pages: cover + title + meta.
 /// `aside` renders as an extra block to the right of the title (album gallery).
+/// `on_pick_cover` adds a "Выбрать обложку" action to the "⋯" menu; `cover_v`
+/// busts the cover image cache when it changes.
 #[component]
 pub fn DetailHeader(
     kind: &'static str,
@@ -37,11 +39,43 @@ pub fn DetailHeader(
     confirm_message: String,
     on_play: Arc<dyn Fn() + Send + Sync>,
     on_delete: Arc<dyn Fn() + Send + Sync>,
+    #[prop(optional)] on_pick_cover: Option<Arc<dyn Fn() + Send + Sync>>,
+    #[prop(optional)] cover_v: Option<RwSignal<i64>>,
+    #[prop(optional)] cover_key: Option<String>,
     #[prop(optional)] aside: Option<AnyView>,
 ) -> impl IntoView {
+    // The cover cache buster doubles as a fixed dummy when the page has none.
+    let cover_v = cover_v.unwrap_or_else(|| RwSignal::new(0));
+    // Leptos cannot pass an optional prop conditionally, so the two menu shapes
+    // are built as separate views.
+    let menu = if let Some(on_pick_cover) = on_pick_cover {
+        view! {
+            <ActionsMenu
+                confirm_message=confirm_message.clone()
+                on_delete=on_delete.clone()
+                on_pick_cover=on_pick_cover
+            />
+        }
+        .into_any()
+    } else {
+        view! {
+            <ActionsMenu
+                confirm_message=confirm_message.clone()
+                on_delete=on_delete.clone()
+            />
+        }
+        .into_any()
+    };
     view! {
         <div class="mb-6 flex flex-col gap-6 sm:flex-row sm:items-end">
-            <Cover kind=kind id=id name=name.clone() class="h-40 w-40 sm:h-52 sm:w-52" />
+            <Cover
+                kind=kind
+                id=id
+                name=name.clone()
+                class="h-40 w-40 sm:h-52 sm:w-52"
+                cover_v=cover_v
+                cover_key=cover_key.clone().unwrap_or_default()
+            />
             <div class="min-w-0">
                 <p class="text-xs font-semibold uppercase tracking-wide text-ink-muted">
                     {meta.first().cloned().unwrap_or_default()}
@@ -69,7 +103,7 @@ pub fn DetailHeader(
                         }
                         .into_any()
                     }}
-                    <ActionsMenu confirm_message=confirm_message.clone() on_delete=on_delete.clone() />
+                    {menu}
                 </div>
             </div>
             {aside}

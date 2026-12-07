@@ -44,6 +44,9 @@ pub fn pick_and_start_import(imports: Arc<ImportStore>, toasts: Arc<ToastStore>)
 extern "C" {
     #[wasm_bindgen(js_name = audifyPickFolder)]
     fn audify_pick_folder() -> js_sys::Promise;
+
+    #[wasm_bindgen(js_name = audifyPickImage)]
+    fn audify_pick_image() -> js_sys::Promise;
 }
 
 async fn tauri_pick_folder() -> Option<String> {
@@ -51,6 +54,22 @@ async fn tauri_pick_folder() -> Option<String> {
         return None;
     }
     let promise = audify_pick_folder();
+    let value = wasm_bindgen_futures::JsFuture::from(promise).await.ok()?;
+    let text = value.as_string()?.to_string();
+    if text.is_empty() {
+        None
+    } else {
+        Some(text)
+    }
+}
+
+/// Opens the native image file dialog and returns the picked path (`None` when
+/// cancelled or not running in the desktop shell).
+pub async fn pick_image() -> Option<String> {
+    if !is_desktop() {
+        return None;
+    }
+    let promise = audify_pick_image();
     let value = wasm_bindgen_futures::JsFuture::from(promise).await.ok()?;
     let text = value.as_string()?.to_string();
     if text.is_empty() {

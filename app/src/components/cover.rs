@@ -3,7 +3,6 @@
 use std::sync::Arc;
 
 use leptos::prelude::*;
-use wasm_bindgen::JsCast;
 
 use crate::api::cover_url;
 
@@ -29,6 +28,12 @@ fn initials_of(name: &str) -> String {
 /// A square cover. `kind` is `artist|album|playlist`; a missing cover (404) leaves
 /// the initials placeholder visible. `on_play` shows the centred Play button on
 /// hover and fires with it.
+///
+/// Cache busting: the `<img>` src carries a `?v=` suffix — the in-session upload
+/// nonce `cover_v` when set (the picked image is not in the page data yet),
+/// otherwise the server-provided `cover_key` (the stored cover path), which
+/// changes whenever the cover is replaced. A changed URL is always refetched,
+/// even when an older response is still fresh in the browser cache.
 #[component]
 pub fn Cover(
     kind: &'static str,
@@ -36,6 +41,8 @@ pub fn Cover(
     name: String,
     #[prop(optional)] class: Option<&'static str>,
     #[prop(optional)] on_play: Option<Arc<dyn Fn() + Send + Sync>>,
+    #[prop(optional)] cover_v: Option<RwSignal<i64>>,
+    #[prop(optional)] cover_key: Option<String>,
 ) -> impl IntoView {
     let hue = hue_of(&name);
     let initials = initials_of(&name);
@@ -56,21 +63,35 @@ pub fn Cover(
         </div>
     };
 
+    // A failed cover stays in the DOM but hidden: the placeholder underneath
+    // shows through, and a later src change (a freshly uploaded cover) can
+    // still bring the image back.
+    let (failed, set_failed) = signal(false);
     let image = view! {
         <img
-            src=cover_url(kind, id)
-            alt=name.clone()
-            loading="lazy"
-            class="absolute inset-0 h-full w-full object-cover"
-            on:error=move |e: web_sys::ErrorEvent| {
-                // A failed image must not cover the placeholder: detach it.
-                if let Some(target) = e.target()
-                    && let Ok(img) = target.dyn_into::<web_sys::HtmlElement>()
-                    && let Some(parent) = img.parent_node()
-                {
-                    let _ = parent.remove_child(&img);
+            src=move || {
+                let url = cover_url(kind, id);
+                let nonce = cover_v.map(|v| v.get()).unwrap_or(0);
+                if nonce > 0 {
+                    format!("{url}?v={nonce}")
+                } else if let Some(key) = cover_key.as_deref().filter(|key| !key.is_empty()) {
+                    format!("{url}?v={key}")
+                } else {
+                    url
                 }
             }
+            alt=name.clone()
+            loading="lazy"
+            class=move || {
+                let base = "absolute inset-0 h-full w-full object-cover";
+                if failed.get() {
+                    format!("{base} invisible")
+                } else {
+                    base.to_string()
+                }
+            }
+            on:load=move |_| set_failed.set(false)
+            on:error=move |_| set_failed.set(true)
         />
     };
 
