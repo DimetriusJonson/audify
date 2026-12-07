@@ -9,6 +9,7 @@ use crate::api::{self, PlaylistDetail, TrackView};
 use crate::components::clamp::DescriptionClamp;
 use crate::components::cover::Cover;
 use crate::components::icons::{IconPencil, IconTrash};
+use crate::components::menu::ActionsMenu;
 use crate::components::ui::Spinner;
 use crate::pages::{PageError, id_param};
 use crate::state::{PlayerState, ToastStore};
@@ -19,6 +20,15 @@ pub fn PlaylistPage(player: Arc<PlayerState>, toasts: Arc<ToastStore>) -> impl I
 
     let (data, set_data) = signal(Option::<PlaylistDetail>::None);
     let (error, set_error) = signal(Option::<String>::None);
+
+    // After a successful delete the playlist is gone: leave the page.
+    let navigate = leptos_router::hooks::use_navigate();
+    let (deleted, set_deleted) = signal(false);
+    Effect::new(move |_| {
+        if deleted.get() {
+            navigate("/", Default::default());
+        }
+    });
 
     // Re-fetch helper shared by the effect and the mutating actions.
     let reload: Arc<dyn Fn() + Send + Sync> = Arc::new(move || {
@@ -67,27 +77,13 @@ pub fn PlaylistPage(player: Arc<PlayerState>, toasts: Arc<ToastStore>) -> impl I
                             let playlist_id = playlist.id;
                             let remove = {
                                 let toasts = toasts.clone();
-                                let reload = reload.clone();
-                                let title = playlist.title.clone();
                                 move || {
                                     let toasts = toasts.clone();
-                                    let reload = reload.clone();
-                                    if !web_sys::window()
-                                        .and_then(|w| {
-                                            w.confirm_with_message(&format!(
-                                                "Удалить плейлист «{title}»?"
-                                            ))
-                                            .ok()
-                                        })
-                                        .unwrap_or(false)
-                                    {
-                                        return;
-                                    }
                                     wasm_bindgen_futures::spawn_local(async move {
                                         match api::delete_playlist(playlist_id).await {
                                             Ok(()) => {
                                                 toasts.success("Плейлист удалён");
-                                                reload();
+                                                set_deleted.set(true);
                                             }
                                             Err(err) => toasts.error(err.message()),
                                         }
@@ -180,14 +176,13 @@ pub fn PlaylistPage(player: Arc<PlayerState>, toasts: Arc<ToastStore>) -> impl I
                                             <IconPencil class="h-4 w-4"/>
                                             "Изменить"
                                         </button>
-                                        <button
-                                            class="inline-flex items-center gap-1.5 rounded-lg px-3 py-2 text-sm text-danger transition-colors hover:bg-danger-bg"
-                                            title="Удалить плейлист"
-                                            on:click=move |_| remove_playlist()
-                                        >
-                                            <IconTrash class="h-4 w-4"/>
-                                            "Удалить"
-                                        </button>
+                                        <ActionsMenu
+                                            confirm_message=format!(
+                                                "Плейлист «{}» будет удалён безвозвратно.",
+                                                playlist.title
+                                            )
+                                            on_delete=Arc::new(remove_playlist)
+                                        />
                                     </div>
                                 </div>
                             </div>

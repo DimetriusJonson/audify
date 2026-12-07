@@ -246,3 +246,71 @@ pub async fn album_tracks(pool: &DbPool, album_id: i64) -> Result<Vec<TrackView>
     .fetch_all(pool)
     .await?)
 }
+
+/// Deletes an artist together with all their albums and tracks (the schema cascades).
+///
+/// Returns the data-dir-relative paths of every file that belonged to the artist —
+/// audio files, album covers and the artist image — so the caller can remove them
+/// from disk.
+pub async fn delete_artist(pool: &DbPool, id: i64) -> Result<Vec<String>, AppError> {
+    let image: (Option<String>,) = sqlx::query_as("SELECT image_path FROM artists WHERE id = ?")
+        .bind(id)
+        .fetch_optional(pool)
+        .await?
+        .ok_or_else(|| AppError::not_found(format!("артист {id}")))?;
+
+    let tracks: Vec<(String,)> = sqlx::query_as("SELECT path FROM tracks WHERE artist_id = ?")
+        .bind(id)
+        .fetch_all(pool)
+        .await?;
+    let covers: Vec<(Option<String>,)> =
+        sqlx::query_as("SELECT cover_path FROM albums WHERE artist_id = ?")
+            .bind(id)
+            .fetch_all(pool)
+            .await?;
+
+    let result = sqlx::query("DELETE FROM artists WHERE id = ?").bind(id).execute(pool).await?;
+    if result.rows_affected() == 0 {
+        return Err(AppError::not_found(format!("артист {id}")));
+    }
+
+    let mut files: Vec<String> = tracks
+        .into_iter()
+        .map(|(path,)| path)
+        .chain(covers.into_iter().filter_map(|(cover,)| cover))
+        .collect();
+    files.extend(image.0);
+    Ok(files)
+}
+
+/// Deletes an album together with its tracks (playlist memberships and listen
+/// history cascade away with them).
+///
+/// Returns the data-dir-relative paths of the audio files and the cover to remove
+/// from disk.
+pub async fn delete_album(pool: &DbPool, id: i64) -> Result<Vec<String>, AppError> {
+    let cover: (Option<String>,) = sqlx::query_as("SELECT cover_path FROM albums WHERE id = ?")
+        .bind(id)
+        .fetch_optional(pool)
+        .await?
+        .ok_or_else(|| AppError::not_found(format!("альбом {id}")))?;
+
+    let tracks: Vec<(String,)> = sqlx::query_as("SELECT path FROM tracks WHERE album_id = ?")
+        .bind(id)
+        .fetch_all(pool)
+        .await?;
+
+    // Tracks first, so their cascades run while the transaction is open.
+    let mut tx = pool.begin().await?;
+    sqlx::query("DELETE FROM tracks WHERE album_id = ?").bind(id).execute(&mut *tx).await?;
+    let result = sqlx::query("DELETE FROM albums WHERE id = ?").bind(id).execute(&mut *tx).await?;
+    if result.rows_affected() == 0 {
+        tx.rollback().await?;
+        return Err(AppError::not_found(format!("альбом {id}")));
+    }
+    tx.commit().await?;
+
+    let mut files: Vec<String> = tracks.into_iter().map(|(path,)| path).collect();
+    files.extend(cover.0);
+    Ok(files)
+}

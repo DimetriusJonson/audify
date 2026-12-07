@@ -304,8 +304,16 @@ pub async fn get_artist(id: i64) -> Result<ArtistDetail, ApiError> {
     get_json(&format!("/artists/{id}")).await
 }
 
+pub async fn delete_artist(id: i64) -> Result<(), ApiError> {
+    send_empty("DELETE", &format!("/artists/{id}")).await
+}
+
 pub async fn get_album(id: i64) -> Result<AlbumDetail, ApiError> {
     get_json(&format!("/albums/{id}")).await
+}
+
+pub async fn delete_album(id: i64) -> Result<(), ApiError> {
+    send_empty("DELETE", &format!("/albums/{id}")).await
 }
 
 pub async fn list_playlists() -> Result<Vec<PlaylistSummary>, ApiError> {

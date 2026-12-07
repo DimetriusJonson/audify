@@ -13,11 +13,19 @@ use crate::state::{PlayerState, ToastStore};
 
 #[component]
 pub fn ArtistPage(player: Arc<PlayerState>, toasts: Arc<ToastStore>) -> impl IntoView {
-    let _ = toasts;
     let id = id_param();
 
     let (data, set_data) = signal(Option::<ArtistDetail>::None);
     let (error, set_error) = signal(Option::<String>::None);
+
+    // After a successful delete the artist is gone: leave the page.
+    let navigate = leptos_router::hooks::use_navigate();
+    let (deleted, set_deleted) = signal(false);
+    Effect::new(move |_| {
+        if deleted.get() {
+            navigate("/", Default::default());
+        }
+    });
 
     Effect::new(move |_| {
         let Some(id) = id.get() else {
@@ -69,6 +77,23 @@ pub fn ArtistPage(player: Arc<PlayerState>, toasts: Arc<ToastStore>) -> impl Int
                         let albums = detail.albums.clone();
                         let tracks = detail.tracks.clone();
 
+                        let on_delete: Arc<dyn Fn() + Send + Sync> = {
+                            let toasts = toasts.clone();
+                            let artist_id = detail.artist.id;
+                            Arc::new(move || {
+                                let toasts = toasts.clone();
+                                wasm_bindgen_futures::spawn_local(async move {
+                                    match api::delete_artist(artist_id).await {
+                                        Ok(()) => {
+                                            toasts.success("Артист удалён");
+                                            set_deleted.set(true);
+                                        }
+                                        Err(err) => toasts.error(err.message()),
+                                    }
+                                });
+                            })
+                        };
+
                         view! {
                             <DetailHeader
                                 kind="artist"
@@ -77,7 +102,12 @@ pub fn ArtistPage(player: Arc<PlayerState>, toasts: Arc<ToastStore>) -> impl Int
                                 meta=meta
                                 description=detail.artist.bio.clone()
                                 tracks=detail.tracks.clone()
+                                confirm_message=format!(
+                                    "Артист «{}» и все его треки и альбомы будут удалены безвозвратно.",
+                                    detail.artist.name
+                                )
                                 on_play=on_play
+                                on_delete=on_delete
                             />
 
                             {(!albums.is_empty()).then(|| {

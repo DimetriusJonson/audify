@@ -10,6 +10,7 @@ use leptos::prelude::*;
 
 use crate::api::TrackView;
 use crate::components::cover::Cover;
+use crate::components::menu::ActionsMenu;
 
 /// Reads the `:id` path param as i64 (None if absent or malformed).
 pub fn id_param() -> Memo<Option<i64>> {
@@ -32,7 +33,9 @@ pub fn DetailHeader(
     meta: Vec<String>,
     description: Option<String>,
     tracks: Vec<TrackView>,
+    confirm_message: String,
     on_play: Arc<dyn Fn() + Send + Sync>,
+    on_delete: Arc<dyn Fn() + Send + Sync>,
 ) -> impl IntoView {
     view! {
         <div class="mb-6 flex flex-col gap-6 sm:flex-row sm:items-end">
@@ -46,7 +49,7 @@ pub fn DetailHeader(
                     <p class="mt-1 text-sm text-ink-muted">{rest.clone()}</p>
                 })}
                 {description.map(|text| view! { <div class="mt-3"><crate::components::clamp::DescriptionClamp text=text /></div> })}
-                <div class="mt-4">
+                <div class="mt-4 flex items-center gap-2">
                     {move || if tracks.is_empty() {
                         view! { <span class="text-sm text-ink-muted">"Нет треков"</span> }.into_any()
                     } else {
@@ -64,6 +67,7 @@ pub fn DetailHeader(
                         }
                         .into_any()
                     }}
+                    <ActionsMenu confirm_message=confirm_message.clone() on_delete=on_delete.clone() />
                 </div>
             </div>
         </div>

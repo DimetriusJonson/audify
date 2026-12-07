@@ -4,6 +4,7 @@ pub mod cover;
 pub mod icons;
 pub mod import;
 pub mod layout;
+pub mod menu;
 pub mod player;
 pub mod table;
 pub mod toast;

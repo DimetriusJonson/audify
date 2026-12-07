@@ -12,11 +12,19 @@ use crate::state::{PlayerState, ToastStore};
 
 #[component]
 pub fn AlbumPage(player: Arc<PlayerState>, toasts: Arc<ToastStore>) -> impl IntoView {
-    let _ = toasts;
     let id = id_param();
 
     let (data, set_data) = signal(Option::<AlbumDetail>::None);
     let (error, set_error) = signal(Option::<String>::None);
+
+    // After a successful delete the album is gone: leave the page.
+    let navigate = leptos_router::hooks::use_navigate();
+    let (deleted, set_deleted) = signal(false);
+    Effect::new(move |_| {
+        if deleted.get() {
+            navigate("/", Default::default());
+        }
+    });
 
     Effect::new(move |_| {
         let Some(id) = id.get() else {
@@ -71,6 +79,23 @@ pub fn AlbumPage(player: Arc<PlayerState>, toasts: Arc<ToastStore>) -> impl Into
                         ];
                         let tracks = detail.tracks.clone();
 
+                        let on_delete: Arc<dyn Fn() + Send + Sync> = {
+                            let toasts = toasts.clone();
+                            let album_id = album.id;
+                            Arc::new(move || {
+                                let toasts = toasts.clone();
+                                wasm_bindgen_futures::spawn_local(async move {
+                                    match api::delete_album(album_id).await {
+                                        Ok(()) => {
+                                            toasts.success("Альбом удалён");
+                                            set_deleted.set(true);
+                                        }
+                                        Err(err) => toasts.error(err.message()),
+                                    }
+                                });
+                            })
+                        };
+
                         view! {
                             <DetailHeader
                                 kind="album"
@@ -79,7 +104,12 @@ pub fn AlbumPage(player: Arc<PlayerState>, toasts: Arc<ToastStore>) -> impl Into
                                 meta=meta
                                 description=None
                                 tracks=detail.tracks.clone()
+                                confirm_message=format!(
+                                    "Альбом «{}» и все его треки будут удалены безвозвратно.",
+                                    album.title
+                                )
                                 on_play=on_play
+                                on_delete=on_delete
                             />
                             <p class="-mt-3 mb-6 text-sm text-ink-muted">
                                 <a

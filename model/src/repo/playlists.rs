@@ -143,12 +143,22 @@ pub async fn update(
     get_summary(pool, id).await
 }
 
-pub async fn delete(pool: &DbPool, id: i64) -> Result<(), AppError> {
+/// Deletes only the playlist row from its own table: track memberships cascade
+/// away. Artists, albums, tracks and their files are never touched. Returns the
+/// data-dir-relative path of the playlist's own cover (if any) so the caller
+/// can remove that single file from disk.
+pub async fn delete(pool: &DbPool, id: i64) -> Result<Vec<String>, AppError> {
+    let cover: (Option<String>,) = sqlx::query_as("SELECT cover_path FROM playlists WHERE id = ?")
+        .bind(id)
+        .fetch_optional(pool)
+        .await?
+        .ok_or_else(|| AppError::not_found(format!("плейлист {id}")))?;
+
     let result = sqlx::query("DELETE FROM playlists WHERE id = ?").bind(id).execute(pool).await?;
     if result.rows_affected() == 0 {
         return Err(AppError::not_found(format!("плейлист {id}")));
     }
-    Ok(())
+    Ok(cover.0.into_iter().collect())
 }
 
 pub async fn add_track(pool: &DbPool, playlist_id: i64, track_id: i64) -> Result<(), AppError> {

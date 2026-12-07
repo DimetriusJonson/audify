@@ -77,6 +77,79 @@ async fn playlists_crud_and_ordering() {
 }
 
 #[tokio::test]
+async fn delete_playlist_leaves_library_intact() {
+    let pool = pool().await;
+
+    let mut playlist = repo::playlists::create(&pool, "Челл", None, None).await.unwrap();
+    sqlx::query("UPDATE playlists SET cover_path = 'covers/playlists/p.jpg' WHERE id = ?")
+        .bind(playlist.id)
+        .execute(&pool)
+        .await
+        .unwrap();
+    playlist.cover_path = Some("covers/playlists/p.jpg".to_string());
+
+    sqlx::query("INSERT INTO artists (name) VALUES ('Артист')").execute(&pool).await.unwrap();
+    let artist_id: (i64,) = sqlx::query_as("SELECT id FROM artists WHERE name = 'Артист'")
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+    let album_id: (i64,) =
+        sqlx::query_as("INSERT INTO albums (artist_id, title) VALUES (?, 'Альбом') RETURNING id")
+            .bind(artist_id.0)
+            .fetch_one(&pool)
+            .await
+            .unwrap();
+    sqlx::query(
+        "INSERT INTO tracks (artist_id, album_id, title, duration_ms, path, file_hash, added_at) \
+         VALUES (?, ?, 'Трек', 1000, 'media/a.mp3', 'h1', ?)",
+    )
+    .bind(artist_id.0)
+    .bind(album_id.0)
+    .bind(models::now_rfc3339())
+    .execute(&pool)
+    .await
+    .unwrap();
+    let track_id: (i64,) = sqlx::query_as("SELECT id FROM tracks LIMIT 1")
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+
+    repo::playlists::add_track(&pool, playlist.id, track_id.0).await.unwrap();
+
+    // The delete reports exactly one file to remove: the playlist's own cover.
+    let files = repo::playlists::delete(&pool, playlist.id).await.unwrap();
+    assert_eq!(files, vec!["covers/playlists/p.jpg".to_string()]);
+
+    // The playlist and its memberships are gone…
+    let playlists: (i64,) = sqlx::query_as("SELECT COUNT(*) FROM playlists")
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+    let memberships: (i64,) = sqlx::query_as("SELECT COUNT(*) FROM playlist_tracks")
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+    assert_eq!((playlists.0, memberships.0), (0, 0));
+
+    // …while the library — artists, albums, tracks and their file paths — survives.
+    let artists: (i64,) = sqlx::query_as("SELECT COUNT(*) FROM artists")
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+    let albums: (i64,) = sqlx::query_as("SELECT COUNT(*) FROM albums")
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+    let tracks: Vec<(String,)> =
+        sqlx::query_as("SELECT path FROM tracks").fetch_all(&pool).await.unwrap();
+    assert_eq!(artists.0, 1);
+    assert_eq!(albums.0, 1);
+    assert_eq!(tracks, vec![("media/a.mp3".to_string(),)]);
+
+    assert!(repo::playlists::delete(&pool, playlist.id).await.is_err());
+}
+
+#[tokio::test]
 async fn search_finds_tracks_artists_albums() {
     let pool = pool().await;
 
@@ -188,6 +261,97 @@ async fn recent_returns_played_albums_artists_and_playlists() {
     // The untouched track never shows up.
     let all = repo::library::list_tracks(&pool, 10, 0).await.unwrap();
     assert!(all.tracks.iter().any(|t| t.id == t3));
+}
+
+#[tokio::test]
+async fn delete_artist_removes_everything_and_reports_files() {
+    let pool = pool().await;
+
+    sqlx::query("INSERT INTO artists (name, image_path) VALUES ('Артист', 'covers/artists/a.jpg')")
+        .execute(&pool)
+        .await
+        .unwrap();
+    let artist_id: (i64,) = sqlx::query_as("SELECT id FROM artists WHERE name = 'Артист'")
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+    sqlx::query(
+        "INSERT INTO albums (artist_id, title, cover_path) VALUES (?, 'Альбом', 'covers/albums/a.jpg')",
+    )
+    .bind(artist_id.0)
+    .execute(&pool)
+    .await
+    .unwrap();
+    sqlx::query(
+        "INSERT INTO tracks (artist_id, album_id, title, duration_ms, path, file_hash, added_at) \
+         VALUES (?, (SELECT id FROM albums LIMIT 1), 'Трек', 1000, 'media/a.mp3', 'h1', ?)",
+    )
+    .bind(artist_id.0)
+    .bind(models::now_rfc3339())
+    .execute(&pool)
+    .await
+    .unwrap();
+
+    let files = repo::library::delete_artist(&pool, artist_id.0).await.unwrap();
+    assert!(files.contains(&"media/a.mp3".to_string()));
+    assert!(files.contains(&"covers/albums/a.jpg".to_string()));
+    assert!(files.contains(&"covers/artists/a.jpg".to_string()));
+
+    let artists: (i64,) =
+        sqlx::query_as("SELECT COUNT(*) FROM artists").fetch_one(&pool).await.unwrap();
+    let albums: (i64,) =
+        sqlx::query_as("SELECT COUNT(*) FROM albums").fetch_one(&pool).await.unwrap();
+    let tracks: (i64,) =
+        sqlx::query_as("SELECT COUNT(*) FROM tracks").fetch_one(&pool).await.unwrap();
+    assert_eq!((artists.0, albums.0, tracks.0), (0, 0, 0));
+
+    // A second delete is a 404.
+    assert!(repo::library::delete_artist(&pool, artist_id.0).await.is_err());
+}
+
+#[tokio::test]
+async fn delete_album_removes_its_tracks_and_reports_files() {
+    let pool = pool().await;
+
+    sqlx::query("INSERT INTO artists (name) VALUES ('Артист')").execute(&pool).await.unwrap();
+    let artist_id: (i64,) = sqlx::query_as("SELECT id FROM artists WHERE name = 'Артист'")
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+    sqlx::query(
+        "INSERT INTO albums (artist_id, title, cover_path) VALUES (?, 'Альбом', 'covers/albums/a.jpg')",
+    )
+    .bind(artist_id.0)
+    .execute(&pool)
+    .await
+    .unwrap();
+    let album_id: (i64,) =
+        sqlx::query_as("SELECT id FROM albums LIMIT 1").fetch_one(&pool).await.unwrap();
+    sqlx::query(
+        "INSERT INTO tracks (artist_id, album_id, title, duration_ms, path, file_hash, added_at) \
+         VALUES (?, ?, 'Трек', 1000, 'media/a.mp3', 'h1', ?)",
+    )
+    .bind(artist_id.0)
+    .bind(album_id.0)
+    .bind(models::now_rfc3339())
+    .execute(&pool)
+    .await
+    .unwrap();
+
+    let files = repo::library::delete_album(&pool, album_id.0).await.unwrap();
+    assert!(files.contains(&"media/a.mp3".to_string()));
+    assert!(files.contains(&"covers/albums/a.jpg".to_string()));
+
+    // The artist survives; only the album and its track are gone.
+    let artists: (i64,) =
+        sqlx::query_as("SELECT COUNT(*) FROM artists").fetch_one(&pool).await.unwrap();
+    let albums: (i64,) =
+        sqlx::query_as("SELECT COUNT(*) FROM albums").fetch_one(&pool).await.unwrap();
+    let tracks: (i64,) =
+        sqlx::query_as("SELECT COUNT(*) FROM tracks").fetch_one(&pool).await.unwrap();
+    assert_eq!((artists.0, albums.0, tracks.0), (1, 0, 0));
+
+    assert!(repo::library::delete_album(&pool, album_id.0).await.is_err());
 }
 
 #[tokio::test]
