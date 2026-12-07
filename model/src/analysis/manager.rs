@@ -110,6 +110,9 @@ impl AnalysisManager {
         analysis::set_status(&self.pool, job_id, "canceled").await?;
         // Tracks left `running` go back to the queue.
         analysis::reset_running_tracks(&self.pool).await?;
+        // Broadcast the canceled row right away: no worker will publish it,
+        // and the UI would otherwise keep the progress card spinning forever.
+        self.publish_job(job_id).await;
         self.kick();
         Ok(())
     }

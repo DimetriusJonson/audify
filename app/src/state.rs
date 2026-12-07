@@ -947,7 +947,6 @@ impl AnalysisStore {
 
         let jobs = self.jobs;
         let pinned = self.pinned;
-        let status = self.status;
         let me = Arc::clone(self);
         let onmessage = Closure::wrap(Box::new(move |e: web_sys::MessageEvent| {
             let Some(data) = e.data().as_string() else {
@@ -998,8 +997,10 @@ impl AnalysisStore {
                         }
                     });
                 }
-            } else if job.status == "running" && status.get_untracked().is_none() {
-                // First frame of a fresh run: the counters are stale, resync.
+            } else if job.is_active() {
+                // While the job runs, keep the counters and the active-job
+                // snapshot fresh (frames are throttled server-side, so this
+                // is at most a couple of requests per second).
                 me.refresh_status();
             }
         }) as Box<dyn FnMut(web_sys::MessageEvent)>);

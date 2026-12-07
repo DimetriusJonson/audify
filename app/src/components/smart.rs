@@ -120,6 +120,18 @@ pub fn AnalysisProgress(analysis: Arc<AnalysisStore>, toasts: Arc<ToastStore>) -
     let status = analysis.status();
     let panel = analysis.panel();
 
+    // The job the card shows: the one pinned this session, or — when nothing is
+    // pinned — the job the server considers active (import-triggered, startup
+    // backfill, another tab). Without this the freshly opened page had no
+    // progress and no cancel button.
+    let job = Memo::new(move |_| {
+        panel.get().or_else(|| status.get().and_then(|s| s.active.clone()))
+    });
+
+    // Counters can be stale when the page mounts (the SSE stream only pushes
+    // on job updates) — resync once here.
+    analysis.refresh_status();
+
     let reanalyze = {
         let analysis = analysis.clone();
         let toasts = toasts.clone();
@@ -138,12 +150,14 @@ pub fn AnalysisProgress(analysis: Arc<AnalysisStore>, toasts: Arc<ToastStore>) -
     view! {
         <div class="rounded-xl border border-line bg-surface p-4">
             <div class="flex items-center gap-2">
-                {move || match (panel.get(), status.get()) {
+                {move || match (job.get(), status.get()) {
                     (Some(job), _) if job.is_active() => view! {
                         <div class="h-4 w-4 shrink-0 animate-spin rounded-full border-2 border-line border-t-primary"></div>
                     }
                     .into_any(),
-                    (_, Some(s)) if s.pending > 0 => view! {
+                    // A canceled job leaves pending tracks behind — only the
+                    // active-job flag means work is actually in flight.
+                    (_, Some(s)) if s.status == "running" && s.pending > 0 => view! {
                         <div class="h-4 w-4 shrink-0 animate-spin rounded-full border-2 border-line border-t-primary"></div>
                     }
                     .into_any(),
@@ -156,11 +170,11 @@ pub fn AnalysisProgress(analysis: Arc<AnalysisStore>, toasts: Arc<ToastStore>) -
                     .into_any(),
                 }}
                 <p class="text-sm font-medium text-ink">
-                    {move || match (panel.get(), status.get()) {
+                    {move || match (job.get(), status.get()) {
                         (Some(job), _) if job.is_active() => {
                             format!("Анализ: {} / {}", job.processed, job.total)
                         }
-                        (_, Some(s)) if s.pending > 0 => {
+                        (_, Some(s)) if s.status == "running" && s.pending > 0 => {
                             format!("Анализ: {} / {}", s.done, s.total)
                         }
                         (_, Some(s)) => format!(
@@ -170,7 +184,7 @@ pub fn AnalysisProgress(analysis: Arc<AnalysisStore>, toasts: Arc<ToastStore>) -
                         _ => "Анализ аудио".to_string(),
                     }}
                 </p>
-                {move || match panel.get() {
+                {move || match job.get() {
                     Some(job) if job.is_active() => {
                         let job_id = job.id;
                         Some(view! {
@@ -196,7 +210,7 @@ pub fn AnalysisProgress(analysis: Arc<AnalysisStore>, toasts: Arc<ToastStore>) -
                     }
                     _ => None,
                 }}
-                {move || if panel.get().is_none_or(|j| !j.is_active()) {
+                {move || if job.get().is_none_or(|j| !j.is_active()) {
                     Some(view! {
                         <button
                             class="ml-auto shrink-0 text-sm font-medium text-primary hover:underline"

@@ -54,7 +54,7 @@ pub async fn claim_next(pool: &DbPool, version: i64) -> Result<Option<QueuedTrac
     let track = sqlx::query(
         r#"
         SELECT t.id AS track_id, t.title, t.path,
-               COALESCE(t.genre, al.genre, ar.genre) AS genre_hint
+               COALESCE(al.genre, ar.genre) AS genre_hint
         FROM tracks t
         LEFT JOIN albums al ON al.id = t.album_id
         LEFT JOIN artists ar ON ar.id = t.artist_id
@@ -277,8 +277,14 @@ pub async fn status_counts(pool: &DbPool, version: i64) -> Result<AnalysisStatus
     let pending: i64 = row.try_get("pending").unwrap_or(0);
     let failed: i64 = row.try_get("failed").unwrap_or(0);
     let skipped: i64 = row.try_get("skipped").unwrap_or(0);
+    let mut active = None;
 
-    let status = if active_job(pool).await?.is_some() { "running" } else { "idle" };
+    let status = if let Some(job) = active_job(pool).await? {
+        active = Some(job);
+        "running"
+    } else {
+        "idle"
+    };
 
     Ok(AnalysisStatus {
         status: status.to_string(),
@@ -288,6 +294,7 @@ pub async fn status_counts(pool: &DbPool, version: i64) -> Result<AnalysisStatus
         failed,
         skipped,
         version,
+        active,
     })
 }
 

@@ -125,7 +125,10 @@ pub fn decode_fragment(path: &Path) -> Result<Option<DecodedAudio>, AppError> {
         };
 
         // One packet → interleaved f32 (symphonia converts the sample format).
+        // The destination must be sized exactly to planes × frames, or
+        // symphonia panics on a length mismatch.
         interleaved.clear();
+        interleaved.resize(decoded.samples_interleaved(), 0.0);
         match decoded {
             GenericAudioBufferRef::U8(b) => b.copy_to_slice_interleaved::<f32, _>(&mut interleaved),
             GenericAudioBufferRef::U16(b) => {

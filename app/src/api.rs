@@ -210,6 +210,9 @@ pub struct AnalysisStatus {
     pub failed: i64,
     pub skipped: i64,
     pub version: i64,
+    /// The queued/running job, if any — present even when the job was not
+    /// started from this session (import, startup backfill).
+    pub active: Option<AnalysisJob>,
 }
 
 // ---------------------------------------------------------------------------
