@@ -60,16 +60,18 @@ async fn tauri_pick_folder() -> Option<String> {
     }
 }
 
-/// The progress card: percent, counters and a cancel button, visible while an
-/// import is running.
+/// The progress card: percent, counters and a cancel button. Pinned to the job
+/// started from this session — it appears immediately on start and stays
+/// visible until the import finishes (then hides a few seconds later).
 #[component]
 pub fn ImportProgress(imports: Arc<ImportStore>) -> impl IntoView {
-    let active = imports.active();
+    let panel = imports.panel();
 
     view! {
-        {move || active.get().map(|job| {
+        {move || panel.get().map(|job| {
             let total = job.total.max(1);
             let percent = (job.processed as f64 / total as f64 * 100.0).round() as i64;
+            let active = job.is_active();
             let job_id = job.id;
             let cancel = {
                 let imports = imports.clone();
@@ -84,16 +86,30 @@ pub fn ImportProgress(imports: Arc<ImportStore>) -> impl IntoView {
             view! {
                 <div class="fade-in fixed bottom-4 left-4 z-50 w-[min(92vw,340px)] rounded-2xl border border-line bg-surface p-4 shadow-panel">
                     <div class="mb-2 flex items-center gap-2">
-                        <div class="h-4 w-4 shrink-0 animate-spin rounded-full border-2 border-line border-t-primary"></div>
+                        {active.then(|| view! {
+                            <div class="h-4 w-4 shrink-0 animate-spin rounded-full border-2 border-line border-t-primary"></div>
+                        })}
+                        {(!active).then(|| view! {
+                            <svg class="h-4 w-4 shrink-0 text-primary" viewBox="0 0 24 24" fill="none"
+                                 stroke="currentColor" stroke-width="2" aria-hidden="true">
+                                <path d="M5 13l4 4L19 7"/>
+                            </svg>
+                        })}
                         <p class="truncate text-sm font-medium text-ink">
-                            {job.source_path.clone().unwrap_or_else(|| "Импорт".to_string())}
+                            {if active {
+                                job.source_path.clone().unwrap_or_else(|| "Импорт".to_string())
+                            } else {
+                                "Импорт завершён".to_string()
+                            }}
                         </p>
-                        <button
-                            class="ml-auto shrink-0 text-sm font-medium text-danger hover:underline"
-                            on:click=move |_| cancel()
-                        >
-                            "Отмена"
-                        </button>
+                        {active.then(|| view! {
+                            <button
+                                class="ml-auto shrink-0 text-sm font-medium text-danger hover:underline"
+                                on:click=move |_| cancel()
+                            >
+                                "Отмена"
+                            </button>
+                        })}
                     </div>
                     <div class="h-2 overflow-hidden rounded-full bg-surface-alt">
                         <div class="h-full rounded-full bg-primary transition-all" style=format!("width: {percent}%")></div>

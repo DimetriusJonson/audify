@@ -705,22 +705,35 @@ fn js_random_seed() -> u64 {
 
 pub struct ImportStore {
     jobs: RwSignal<Vec<ImportJob>>,
+    /// The job started from this session. The progress panel stays pinned to it
+    /// until the import finishes, then hides a few seconds later — it never
+    /// disappears while the import is still running.
+    pinned: RwSignal<Option<ImportJob>>,
     event_source: OnceLock<SendWrapper<EventSource>>,
 }
 
 impl ImportStore {
     pub fn new() -> Self {
-        ImportStore { jobs: RwSignal::new(Vec::new()), event_source: OnceLock::new() }
+        ImportStore {
+            jobs: RwSignal::new(Vec::new()),
+            pinned: RwSignal::new(None),
+            event_source: OnceLock::new(),
+        }
     }
 
     pub fn jobs(&self) -> RwSignal<Vec<ImportJob>> {
         self.jobs
     }
 
-    /// The newest active job, if any — what the progress card shows.
-    pub fn active(&self) -> Memo<Option<ImportJob>> {
+    /// The job the progress card shows: the one started from this session,
+    /// refreshed from the latest SSE frame, kept visible until it finishes.
+    pub fn panel(&self) -> Memo<Option<ImportJob>> {
         let jobs = self.jobs;
-        Memo::new(move |_| jobs.get().into_iter().find(|job| job.is_active()))
+        let pinned = self.pinned;
+        Memo::new(move |_| {
+            let pinned = pinned.get()?;
+            Some(jobs.get().into_iter().find(|job| job.id == pinned.id).unwrap_or(pinned))
+        })
     }
 
     /// Subscribes to the SSE stream; every frame replaces the job row by id.
@@ -733,6 +746,7 @@ impl ImportStore {
         };
 
         let jobs = self.jobs;
+        let pinned = self.pinned;
         let toasts = Arc::clone(&toasts);
         let onmessage = Closure::wrap(Box::new(move |e: web_sys::MessageEvent| {
             let Some(data) = e.data().as_string() else {
@@ -753,7 +767,8 @@ impl ImportStore {
                     "failed" => {
                         Some(format!("Импорт не удался: {}", job.error.clone().unwrap_or_default()))
                     }
-                    "cancelled" => Some("Импорт отменён".to_string()),
+                    // The importer spells the status `canceled` (one `l`).
+                    "canceled" => Some("Импорт отменён".to_string()),
                     _ => None,
                 }
             } else {
@@ -775,15 +790,42 @@ impl ImportStore {
             if let Some(text) = toast_text {
                 toasts.push(ToastKind::Info, text);
             }
+
+            // When the pinned job finishes, keep the card with its final state
+            // visible for a few seconds, then hide it.
+            if finished
+                && pinned.get_untracked().is_some_and(|pinned| pinned.id == event.job.id)
+            {
+                let job_id = event.job.id;
+                wasm_bindgen_futures::spawn_local(async move {
+                    gloo_timers::future::TimeoutFuture::new(5_000).await;
+                    if pinned.get_untracked().is_some_and(|pinned| pinned.id == job_id) {
+                        pinned.set(None);
+                    }
+                });
+            }
         }) as Box<dyn FnMut(web_sys::MessageEvent)>);
-        source.set_onmessage(Some(onmessage.as_ref().unchecked_ref()));
+        // The server sends named SSE frames (`event: import`); `onmessage` only
+        // fires for unnamed events, so subscribe explicitly.
+        source
+            .add_event_listener_with_callback("import", onmessage.as_ref().unchecked_ref())
+            .ok();
         onmessage.forget();
 
         let _ = self.event_source.set(SendWrapper::new(source));
     }
 
     pub async fn start(&self, path: &str) -> Result<ImportJob, String> {
-        api::start_import(path).await.map_err(|e| e.message())
+        let job = api::start_import(path).await.map_err(|e| e.message())?;
+        // Pin the panel to the fresh job right away: the SSE stream may take a
+        // moment to deliver the first frame, and the card must not hide.
+        let id = job.id;
+        self.jobs.update(|list| {
+            list.retain(|j| j.id != id);
+            list.push(job.clone());
+        });
+        self.pinned.set(Some(job.clone()));
+        Ok(job)
     }
 
     pub async fn cancel(&self, job_id: i64) -> Result<(), String> {
