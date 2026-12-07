@@ -194,17 +194,27 @@ pub fn TrackMenu(toasts: Arc<ToastStore>, track: TrackView) -> impl IntoView {
                 <circle cx="19" cy="12" r="1.8"/>
             </svg>
         </button>
-        {move || {
+        {
+            // Each reactive block below needs its own handle of the shared store.
+            let toasts_menu = toasts.clone();
+            move || {
             if !open.get() {
                 return Option::<AnyView>::None;
             }
             let (top, right) = pos.get();
             let track_id = track.id;
-            let (toasts, playlists) = (toasts.clone(), playlists);
+            let (toasts, playlists) = (toasts_menu.clone(), playlists);
+            // Fresh local per run: nested closures must not move the component
+            // parameter `track` out of this reactive closure's environment.
+            let track_menu = track.clone();
             Some(view! {
                 <>
-                    // Any click outside closes the menu (and the submenu).
-                    <div class="fixed inset-0 z-40" on:click=move |_| close()></div>
+                    // Any click outside closes the menu (and the submenu). The
+                    // stop_propagation keeps the row's play handler from firing.
+                    <div class="fixed inset-0 z-40" on:click=move |e| {
+                        e.stop_propagation();
+                        close();
+                    }></div>
                     <div
                         class="fade-in fixed z-50 w-52 rounded-xl border border-line bg-surface py-1 shadow-panel"
                         style=format!("top: {top}px; right: {right}px")
@@ -226,10 +236,33 @@ pub fn TrackMenu(toasts: Arc<ToastStore>, track: TrackView) -> impl IntoView {
                                     return Option::<AnyView>::None;
                                 }
                                 let list = playlists.get().unwrap_or_default();
+                                let track_seed = track_menu.clone();
                                 Some(view! {
                                     // The menu sits near the right edge, so the submenu
                                     // opens to its left.
                                     <div class="fade-in absolute right-full top-0 z-50 mr-1 max-h-72 w-52 overflow-y-auto rounded-xl border border-line bg-surface py-1 shadow-panel">
+                                        // First entry: create a playlist seeded with this track.
+                                        <button
+                                            class="block w-full px-3 py-2 text-left text-sm text-ink transition-colors hover:bg-surface-alt"
+                                            on:click=move |e| {
+                                                e.stop_propagation();
+                                                close();
+                                                // Open the app-level dialog seeded with
+                                                // this track; refresh the cached list on
+                                                // success so the submenu shows the new one.
+                                                let on_created: Arc<dyn Fn(PlaylistSummary) + Send + Sync> =
+                                                    Arc::new(move |_: PlaylistSummary| {
+                                                        wasm_bindgen_futures::spawn_local(async move {
+                                                            let list = api::list_playlists().await.unwrap_or_default();
+                                                            set_playlists.set(Some(list));
+                                                        });
+                                                    });
+                                                crate::app::stores().dialog.show(Some(track_seed.clone()), on_created);
+                                            }
+                                        >
+                                            "Создать плейлист"
+                                        </button>
+                                        <div class="my-1 border-t border-line"></div>
                                         {if list.is_empty() {
                                             view! {
                                                 <p class="px-3 py-2 text-sm text-ink-muted">"Нет плейлистов"</p>
@@ -245,7 +278,8 @@ pub fn TrackMenu(toasts: Arc<ToastStore>, track: TrackView) -> impl IntoView {
                                                         <button
                                                             class="block w-full truncate px-3 py-2 text-left text-sm text-ink transition-colors hover:bg-surface-alt"
                                                             title=playlist.title.clone()
-                                                            on:click=move |_| {
+                                                            on:click=move |e| {
+                                                                e.stop_propagation();
                                                                 close();
                                                                 let toasts = toasts.clone();
                                                                 let title = title.clone();

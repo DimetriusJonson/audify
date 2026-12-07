@@ -7,6 +7,7 @@ use leptos_meta::{Stylesheet, Title, provide_meta_context};
 use leptos_router::components::{A, Outlet, ParentRoute, Route, Router, Routes};
 use leptos_router::path;
 
+use crate::components::create_playlist::{CreatePlaylistHost, CreatePlaylistStore};
 use crate::components::import::ImportProgress;
 use crate::components::layout::Header;
 use crate::components::player::PlayerPanel;
@@ -26,6 +27,7 @@ pub fn App() -> impl IntoView {
     let toasts = Arc::new(ToastStore::new());
     let player = Arc::new(PlayerState::new());
     let imports = Arc::new(ImportStore::new());
+    let dialog = Arc::new(CreatePlaylistStore::new());
 
     // One-time wiring: ticker, shortcuts, settings mirror, SSE subscription.
     player.clone().install();
@@ -33,7 +35,11 @@ pub fn App() -> impl IntoView {
     // Route views are plain `fn` items (they must be `Send + Clone`), so the
     // shared stores travel through a thread-local instead of reactive context.
     STORES.with(|cell| {
-        *cell.borrow_mut() = Some(Stores { player: player.clone(), toasts: toasts.clone() })
+        *cell.borrow_mut() = Some(Stores {
+            player: player.clone(),
+            toasts: toasts.clone(),
+            dialog: dialog.clone(),
+        })
     });
 
     view! {
@@ -64,6 +70,7 @@ pub fn App() -> impl IntoView {
 
                 <PlayerPanel player=player.clone() />
                 <ImportProgress imports=imports.clone() />
+                <CreatePlaylistHost store=dialog toasts=toasts.clone() />
                 <ToastHost toasts=toasts.clone() />
             </div>
         </Router>
@@ -78,7 +85,7 @@ thread_local! {
     static STORES: std::cell::RefCell<Option<Stores>> = const { std::cell::RefCell::new(None) };
 }
 
-fn stores() -> Stores {
+pub fn stores() -> Stores {
     STORES.with(|cell| cell.borrow().clone()).expect("stores set by App")
 }
 
@@ -87,12 +94,13 @@ fn stores() -> Stores {
 pub struct Stores {
     pub player: Arc<PlayerState>,
     pub toasts: Arc<ToastStore>,
+    pub dialog: Arc<CreatePlaylistStore>,
 }
 
 #[component]
 fn HomePageView() -> impl IntoView {
     let s = stores();
-    view! { <HomePage player=s.player toasts=s.toasts /> }
+    view! { <HomePage player=s.player /> }
 }
 
 #[component]

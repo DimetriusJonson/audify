@@ -261,13 +261,28 @@ async fn send_json<T: for<'de> Deserialize<'de>>(
     path: &str,
     body: &impl Serialize,
 ) -> Result<T, ApiError> {
+    let resp = send_json_raw(method, path, body).await?;
+    resp.json::<T>().await.map_err(|e| ApiError::Network(format!("некорректный JSON: {e:?}")))
+}
+
+/// POST/PATCH with a JSON body whose response carries no content (204).
+async fn send_json_no_content(method: &str, path: &str, body: &impl Serialize) -> Result<(), ApiError> {
+    let resp = send_json_raw(method, path, body).await?;
+    drop(resp);
+    Ok(())
+}
+
+async fn send_json_raw(
+    method: &str,
+    path: &str,
+    body: &impl Serialize,
+) -> Result<gloo_net::http::Response, ApiError> {
     let req = Request::get(&format!("{API}{path}"))
         .method(method_of(method))
         .header("Content-Type", "application/json")
         .body(serde_json::to_string(body).unwrap_or_default())
         .map_err(|e| ApiError::Network(format!("{e:?}")))?;
-    let resp = check!(req.send().await);
-    resp.json::<T>().await.map_err(|e| ApiError::Network(format!("некорректный JSON: {e:?}")))
+    Ok(check!(req.send().await))
 }
 
 async fn send_empty(method: &str, path: &str) -> Result<(), ApiError> {
@@ -368,9 +383,8 @@ pub async fn delete_playlist(id: i64) -> Result<(), ApiError> {
 
 pub async fn add_playlist_track(playlist_id: i64, track_id: i64) -> Result<(), ApiError> {
     let body = AddTrackBody { track_id };
-    send_json::<serde_json::Value>("POST", &format!("/playlists/{playlist_id}/tracks"), &body)
-        .await?;
-    Ok(())
+    // The server answers 204 No Content: there is no JSON body to parse.
+    send_json_no_content("POST", &format!("/playlists/{playlist_id}/tracks"), &body).await
 }
 
 pub async fn remove_playlist_track(playlist_id: i64, track_id: i64) -> Result<(), ApiError> {

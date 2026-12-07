@@ -136,8 +136,7 @@ pub async fn serve_cover(
     let rel = match kind.as_str() {
         "album" => album_cover_rel(&state, id).await,
         "artist" => artist_cover_rel(&state, id).await,
-        // Playlist covers are not stored anywhere yet.
-        "playlist" => None,
+        "playlist" => playlist_cover_rel(&state, id).await,
         _ => None,
     };
 
@@ -186,6 +185,28 @@ async fn album_cover_rel(state: &AppState, album_id: i64) -> Option<String> {
 async fn artist_cover_rel(state: &AppState, artist_id: i64) -> Option<String> {
     let detail = model::repo::library::get_artist(&state.pool, artist_id).await.ok()?;
     detail.artist.image_path
+}
+
+/// A playlist has no own cover file: derive one from its tracks — the first
+/// album cover among them, else the first artist image, else nothing (the UI
+/// shows its placeholder).
+async fn playlist_cover_rel(state: &AppState, playlist_id: i64) -> Option<String> {
+    let tracks = model::repo::playlists::tracks_of(&state.pool, playlist_id)
+        .await
+        .ok()?;
+    for track in &tracks {
+        if let Some(album_id) = track.album_id
+            && let Some(rel) = album_cover_rel(state, album_id).await
+        {
+            return Some(rel);
+        }
+    }
+    for track in &tracks {
+        if let Some(rel) = artist_cover_rel(state, track.artist_id).await {
+            return Some(rel);
+        }
+    }
+    None
 }
 
 fn image_content_type(path: &std::path::Path) -> HeaderValue {
