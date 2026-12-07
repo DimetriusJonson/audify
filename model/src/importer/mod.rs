@@ -259,10 +259,16 @@ impl ImportManager {
             return Err(AppError::Io(e));
         }
 
-        // Cover: sidecar image from a relevant folder first, else the embedded picture.
-        let cover_rel = self
-            .folder_cover(source, &meta, sidecars)
-            .or_else(|| self.write_cover(&meta, file_hash));
+        // Cover: sidecar images from a relevant folder first, else the embedded
+        // picture. Every sidecar of the folder joins the album gallery.
+        let folder = self.folder_images(source, &meta, sidecars);
+        let (mut cover_rel, gallery) = match folder {
+            Some((cover, gallery)) => (Some(cover), gallery),
+            None => (None, Vec::new()),
+        };
+        if cover_rel.is_none() {
+            cover_rel = self.write_cover(&meta, file_hash);
+        }
 
         let rel_path = dest
             .strip_prefix(&self.paths.data_dir)
@@ -281,6 +287,7 @@ impl ImportManager {
                 &album_title,
                 &track_title,
                 cover_rel,
+                &gallery,
             )
             .await?;
 
@@ -293,25 +300,36 @@ impl ImportManager {
     }
 
     /// Images next to the tracks are the album artwork when the folder name matches
-    /// the album tag; the picked image (`front.*` → square → first) becomes the
-    /// album cover.
-    fn folder_cover(
+    /// the album tag. Every image of the folder is imported into the album gallery;
+    /// the picked one (`front.*` → square → first) doubles as the album cover.
+    /// Returns the cover path plus the paths of all gallery images.
+    fn folder_images(
         &self,
         source: &Path,
         meta: &AudioMeta,
         sidecars: &[PathBuf],
-    ) -> Option<String> {
+    ) -> Option<(String, Vec<String>)> {
         let album = meta.album.as_deref()?;
         let folder = source.parent()?.file_name()?.to_string_lossy();
         if !folder_matches_album(&folder, album) {
             return None;
         }
 
-        let image = pick_cover(sidecars)?;
-        let bytes = std::fs::read(&image).ok()?;
-        let name = blake3::hash(&bytes).to_hex().to_string();
-        let ext = image.extension().and_then(|e| e.to_str()).map(str::to_lowercase);
-        self.store_cover(&name, ext.as_deref(), &bytes)
+        let cover = pick_cover(sidecars)?;
+        let mut cover_rel = None;
+        let mut gallery = Vec::with_capacity(sidecars.len());
+        for image in sidecars {
+            let Ok(bytes) = std::fs::read(image) else { continue };
+            let name = blake3::hash(&bytes).to_hex().to_string();
+            let ext = image.extension().and_then(|e| e.to_str()).map(str::to_lowercase);
+            let Some(rel) = self.store_cover(&name, ext.as_deref(), &bytes) else { continue };
+            if image == &cover {
+                cover_rel = Some(rel.clone());
+            }
+            gallery.push(rel);
+        }
+
+        Some((cover_rel?, gallery))
     }
 
     /// Extracts the first embedded picture into `covers/`, returns its path relative
@@ -335,7 +353,8 @@ impl ImportManager {
         Some(format!("covers/albums/{file_name}"))
     }
 
-    /// artist → album → track in one transaction; `false` when the track already exists.
+    /// artist → album → track → gallery images in one transaction; `false` when the
+    /// track already exists.
     #[allow(clippy::too_many_arguments)]
     async fn upsert_track(
         &self,
@@ -347,6 +366,7 @@ impl ImportManager {
         album_title: &str,
         track_title: &str,
         cover_rel: Option<String>,
+        gallery: &[String],
     ) -> Result<bool, AppError> {
         let mut tx = self.pool.begin().await?;
 
@@ -419,6 +439,18 @@ impl ImportManager {
         if result.rows_affected() == 0 {
             tx.rollback().await?;
             return Ok(false);
+        }
+
+        // Album gallery: every sidecar image of the folder, in scan order.
+        for (position, rel) in gallery.iter().enumerate() {
+            sqlx::query(
+                "INSERT OR IGNORE INTO album_images (album_id, path, position) VALUES (?, ?, ?)",
+            )
+            .bind(album_id)
+            .bind(rel)
+            .bind(position as i64)
+            .execute(&mut *tx)
+            .await?;
         }
 
         tx.commit().await?;

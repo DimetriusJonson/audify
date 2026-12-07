@@ -1,6 +1,7 @@
 pub mod cards;
 pub mod clamp;
 pub mod cover;
+pub mod gallery;
 pub mod icons;
 pub mod import;
 pub mod layout;

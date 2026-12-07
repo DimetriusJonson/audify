@@ -199,6 +199,17 @@ pub struct ArtistDetail {
 pub struct AlbumDetail {
     pub album: AlbumWithArtist,
     pub tracks: Vec<TrackView>,
+    /// All images imported from the album folder, in import order.
+    pub images: Vec<AlbumImage>,
+}
+
+/// One image of an album's gallery (a sidecar from the album folder).
+#[derive(Debug, Clone, Serialize, FromRow)]
+pub struct AlbumImage {
+    pub id: i64,
+    pub album_id: i64,
+    pub path: String,
+    pub position: i64,
 }
 
 #[derive(Debug, Clone, Serialize)]

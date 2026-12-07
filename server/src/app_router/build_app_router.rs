@@ -34,6 +34,7 @@ pub async fn build_app_router(
     let api = build_api_router()
         .route("/media/tracks/{id}", axum::routing::get(media_router::stream_track))
         .route("/media/covers/{kind}/{id}", axum::routing::get(media_router::serve_cover))
+        .route("/media/album-images/{id}", axum::routing::get(media_router::serve_album_image))
         .with_state(state.clone());
 
     Router::new()

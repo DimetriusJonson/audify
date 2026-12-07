@@ -5,6 +5,7 @@ use std::sync::Arc;
 use leptos::prelude::*;
 
 use crate::api::{self, AlbumDetail};
+use crate::components::gallery::AlbumGallery;
 use crate::components::table::TrackTable;
 use crate::components::ui::Spinner;
 use crate::pages::{DetailHeader, PageError, id_param};
@@ -96,6 +97,20 @@ pub fn AlbumPage(player: Arc<PlayerState>, toasts: Arc<ToastStore>) -> impl Into
                             })
                         };
 
+                        // The gallery shows every imported image except the main
+                        // cover, which already sits on the left of the header.
+                        let cover_path = album.cover_path.clone();
+                        let gallery: Vec<_> = detail
+                            .images
+                            .into_iter()
+                            .filter(|image| cover_path.as_deref() != Some(image.path.as_str()))
+                            .collect();
+                        let aside = if gallery.is_empty() {
+                            view! { <span></span> }.into_any()
+                        } else {
+                            view! { <AlbumGallery images=gallery /> }.into_any()
+                        };
+
                         view! {
                             <DetailHeader
                                 kind="album"
@@ -110,6 +125,7 @@ pub fn AlbumPage(player: Arc<PlayerState>, toasts: Arc<ToastStore>) -> impl Into
                                 )
                                 on_play=on_play
                                 on_delete=on_delete
+                                aside=aside
                             />
                             <p class="-mt-3 mb-6 text-sm text-ink-muted">
                                 <a

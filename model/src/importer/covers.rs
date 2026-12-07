@@ -1,8 +1,9 @@
-//! Album covers stored next to the audio files ("sidecar" images).
+//! Album images stored next to the audio files ("sidecar" images).
 //!
 //! When the name of a folder holding tracks is relevant to the album title from the
-//! tracks' tags, the image files inside that folder are the album's artwork: the best
-//! one of them becomes the album cover.
+//! tracks' tags, the image files inside that folder are the album's artwork: every
+//! one of them is imported into the album gallery, and the best one of them
+//! doubles as the album cover.
 
 use std::path::{Path, PathBuf};
 

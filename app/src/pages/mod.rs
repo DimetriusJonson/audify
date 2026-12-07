@@ -25,6 +25,7 @@ pub fn PageError(text: String) -> impl IntoView {
 }
 
 /// Header block shared by artist/album/playlist pages: cover + title + meta.
+/// `aside` renders as an extra block to the right of the title (album gallery).
 #[component]
 pub fn DetailHeader(
     kind: &'static str,
@@ -36,6 +37,7 @@ pub fn DetailHeader(
     confirm_message: String,
     on_play: Arc<dyn Fn() + Send + Sync>,
     on_delete: Arc<dyn Fn() + Send + Sync>,
+    #[prop(optional)] aside: Option<AnyView>,
 ) -> impl IntoView {
     view! {
         <div class="mb-6 flex flex-col gap-6 sm:flex-row sm:items-end">
@@ -70,6 +72,7 @@ pub fn DetailHeader(
                     <ActionsMenu confirm_message=confirm_message.clone() on_delete=on_delete.clone() />
                 </div>
             </div>
+            {aside}
         </div>
     }
 }

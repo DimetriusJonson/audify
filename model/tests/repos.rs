@@ -291,11 +291,19 @@ async fn delete_artist_removes_everything_and_reports_files() {
     .execute(&pool)
     .await
     .unwrap();
+    sqlx::query(
+        "INSERT INTO album_images (album_id, path, position) \
+         VALUES ((SELECT id FROM albums LIMIT 1), 'covers/albums/g1.png', 0)",
+    )
+    .execute(&pool)
+    .await
+    .unwrap();
 
     let files = repo::library::delete_artist(&pool, artist_id.0).await.unwrap();
     assert!(files.contains(&"media/a.mp3".to_string()));
     assert!(files.contains(&"covers/albums/a.jpg".to_string()));
     assert!(files.contains(&"covers/artists/a.jpg".to_string()));
+    assert!(files.contains(&"covers/albums/g1.png".to_string()));
 
     let artists: (i64,) =
         sqlx::query_as("SELECT COUNT(*) FROM artists").fetch_one(&pool).await.unwrap();
@@ -337,10 +345,18 @@ async fn delete_album_removes_its_tracks_and_reports_files() {
     .execute(&pool)
     .await
     .unwrap();
+    sqlx::query(
+        "INSERT INTO album_images (album_id, path, position) VALUES (?, 'covers/albums/g1.png', 0)",
+    )
+    .bind(album_id.0)
+    .execute(&pool)
+    .await
+    .unwrap();
 
     let files = repo::library::delete_album(&pool, album_id.0).await.unwrap();
     assert!(files.contains(&"media/a.mp3".to_string()));
     assert!(files.contains(&"covers/albums/a.jpg".to_string()));
+    assert!(files.contains(&"covers/albums/g1.png".to_string()));
 
     // The artist survives; only the album and its track are gone.
     let artists: (i64,) =

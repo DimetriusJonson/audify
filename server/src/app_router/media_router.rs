@@ -141,20 +141,33 @@ pub async fn serve_cover(
         _ => None,
     };
 
-    let Some(rel) = rel else {
-        return problem(
+    match rel {
+        Some(rel) => serve_image(&state, &rel, "обложка").await,
+        None => problem(
             StatusCode::NOT_FOUND,
             "not_found",
             format!("обложка {kind}/{id} не найдена"),
-        );
-    };
+        ),
+    }
+}
 
-    let Some(path) = media_path_for(&state.paths, &rel) else {
-        return problem(StatusCode::NOT_FOUND, "not_found", "обложка недоступна");
+/// `GET /api/media/album-images/:id` — one image of the album gallery.
+pub async fn serve_album_image(State(state): State<AppState>, Path(id): Path<i64>) -> Response {
+    let image = match model::repo::library::album_image(&state.pool, id).await {
+        Ok(image) => image,
+        Err(e) => return app_error_response(e),
+    };
+    serve_image(&state, &image.path, "изображение альбома").await
+}
+
+/// Serves a data-dir-relative image file with a sane content type and caching.
+async fn serve_image(state: &AppState, rel: &str, what: &str) -> Response {
+    let Some(path) = media_path_for(&state.paths, rel) else {
+        return problem(StatusCode::NOT_FOUND, "not_found", format!("{what} недоступно"));
     };
 
     let Ok(bytes) = tokio::fs::read(&path).await else {
-        return problem(StatusCode::NOT_FOUND, "not_found", "файл обложки отсутствует");
+        return problem(StatusCode::NOT_FOUND, "not_found", format!("файл {what} отсутствует"));
     };
 
     Response::builder()
@@ -182,6 +195,8 @@ fn image_content_type(path: &std::path::Path) -> HeaderValue {
             "png" => "image/png",
             "gif" => "image/gif",
             "webp" => "image/webp",
+            "bmp" => "image/bmp",
+            "tif" | "tiff" => "image/tiff",
             _ => "image/jpeg",
         };
     HeaderValue::from_static(mime)

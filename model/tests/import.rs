@@ -225,6 +225,14 @@ async fn folder_images_become_album_cover_with_front_priority() {
 
     let stored = std::fs::read(paths.data_dir.join(&cover)).unwrap();
     assert_eq!(stored, std::fs::read(album_dir.join("fRONT.png")).unwrap());
+
+    // Every image of the folder is in the gallery, the cover among them.
+    let album_id: (i64,) = sqlx::query_as("SELECT id FROM albums").fetch_one(&pool).await.unwrap();
+    let detail = model::repo::library::get_album(&pool, album_id.0).await.unwrap();
+    let gallery: Vec<&str> = detail.images.iter().map(|img| img.path.as_str()).collect();
+    assert_eq!(gallery.len(), 2);
+    assert!(gallery.contains(&cover.as_str()));
+    assert!(detail.images.iter().all(|img| img.album_id == album_id.0));
 }
 
 #[tokio::test]
@@ -247,6 +255,11 @@ async fn folder_images_fall_back_to_square_then_order() {
         sqlx::query_as("SELECT cover_path FROM albums").fetch_one(&pool).await.unwrap();
     let stored = std::fs::read(paths.data_dir.join(cover.0.unwrap())).unwrap();
     assert_eq!(stored, std::fs::read(album_dir.join("z_square.png")).unwrap());
+
+    // Both images are in the gallery.
+    let album_id: (i64,) = sqlx::query_as("SELECT id FROM albums").fetch_one(&pool).await.unwrap();
+    let detail = model::repo::library::get_album(&pool, album_id.0).await.unwrap();
+    assert_eq!(detail.images.len(), 2);
 }
 
 #[tokio::test]
@@ -265,6 +278,11 @@ async fn unrelated_folder_name_ignores_images() {
     let cover: (Option<String>,) =
         sqlx::query_as("SELECT cover_path FROM albums").fetch_one(&pool).await.unwrap();
     assert_eq!(cover.0, None);
+
+    // Unrelated folder: nothing enters the gallery either.
+    let album_id: (i64,) = sqlx::query_as("SELECT id FROM albums").fetch_one(&pool).await.unwrap();
+    let detail = model::repo::library::get_album(&pool, album_id.0).await.unwrap();
+    assert!(detail.images.is_empty());
 }
 
 #[tokio::test]

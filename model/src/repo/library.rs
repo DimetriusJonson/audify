@@ -233,8 +233,32 @@ pub async fn get_album(pool: &DbPool, id: i64) -> Result<crate::models::AlbumDet
     .ok_or_else(|| AppError::not_found(format!("альбом {id}")))?;
 
     let tracks = album_tracks(pool, id).await?;
+    let images = album_images(pool, id).await?;
 
-    Ok(crate::models::AlbumDetail { album, tracks })
+    Ok(crate::models::AlbumDetail { album, tracks, images })
+}
+
+/// All images of an album's gallery, in import order.
+pub async fn album_images(pool: &DbPool, album_id: i64) -> Result<Vec<crate::models::AlbumImage>, AppError> {
+    Ok(sqlx::query_as(
+        "SELECT id, album_id, path, position FROM album_images \
+         WHERE album_id = ? ORDER BY position, id",
+    )
+    .bind(album_id)
+    .fetch_all(pool)
+    .await?)
+}
+
+/// One gallery image by its row id.
+pub async fn album_image(
+    pool: &DbPool,
+    id: i64,
+) -> Result<crate::models::AlbumImage, AppError> {
+    sqlx::query_as("SELECT id, album_id, path, position FROM album_images WHERE id = ?")
+        .bind(id)
+        .fetch_optional(pool)
+        .await?
+        .ok_or_else(|| AppError::not_found(format!("изображение альбома {id}")))
 }
 
 pub async fn album_tracks(pool: &DbPool, album_id: i64) -> Result<Vec<TrackView>, AppError> {
@@ -250,8 +274,8 @@ pub async fn album_tracks(pool: &DbPool, album_id: i64) -> Result<Vec<TrackView>
 /// Deletes an artist together with all their albums and tracks (the schema cascades).
 ///
 /// Returns the data-dir-relative paths of every file that belonged to the artist —
-/// audio files, album covers and the artist image — so the caller can remove them
-/// from disk.
+/// audio files, album covers, gallery images and the artist image — so the caller
+/// can remove them from disk.
 pub async fn delete_artist(pool: &DbPool, id: i64) -> Result<Vec<String>, AppError> {
     let image: (Option<String>,) = sqlx::query_as("SELECT image_path FROM artists WHERE id = ?")
         .bind(id)
@@ -268,6 +292,13 @@ pub async fn delete_artist(pool: &DbPool, id: i64) -> Result<Vec<String>, AppErr
             .bind(id)
             .fetch_all(pool)
             .await?;
+    let gallery: Vec<(String,)> = sqlx::query_as(
+        "SELECT ai.path FROM album_images ai \
+         JOIN albums al ON al.id = ai.album_id WHERE al.artist_id = ?",
+    )
+    .bind(id)
+    .fetch_all(pool)
+    .await?;
 
     let result = sqlx::query("DELETE FROM artists WHERE id = ?").bind(id).execute(pool).await?;
     if result.rows_affected() == 0 {
@@ -278,6 +309,7 @@ pub async fn delete_artist(pool: &DbPool, id: i64) -> Result<Vec<String>, AppErr
         .into_iter()
         .map(|(path,)| path)
         .chain(covers.into_iter().filter_map(|(cover,)| cover))
+        .chain(gallery.into_iter().map(|(path,)| path))
         .collect();
     files.extend(image.0);
     Ok(files)
@@ -286,8 +318,8 @@ pub async fn delete_artist(pool: &DbPool, id: i64) -> Result<Vec<String>, AppErr
 /// Deletes an album together with its tracks (playlist memberships and listen
 /// history cascade away with them).
 ///
-/// Returns the data-dir-relative paths of the audio files and the cover to remove
-/// from disk.
+/// Returns the data-dir-relative paths of the audio files, the cover and the
+/// gallery images to remove from disk.
 pub async fn delete_album(pool: &DbPool, id: i64) -> Result<Vec<String>, AppError> {
     let cover: (Option<String>,) = sqlx::query_as("SELECT cover_path FROM albums WHERE id = ?")
         .bind(id)
@@ -299,6 +331,11 @@ pub async fn delete_album(pool: &DbPool, id: i64) -> Result<Vec<String>, AppErro
         .bind(id)
         .fetch_all(pool)
         .await?;
+    let gallery: Vec<(String,)> =
+        sqlx::query_as("SELECT path FROM album_images WHERE album_id = ?")
+            .bind(id)
+            .fetch_all(pool)
+            .await?;
 
     // Tracks first, so their cascades run while the transaction is open.
     let mut tx = pool.begin().await?;
@@ -312,5 +349,6 @@ pub async fn delete_album(pool: &DbPool, id: i64) -> Result<Vec<String>, AppErro
 
     let mut files: Vec<String> = tracks.into_iter().map(|(path,)| path).collect();
     files.extend(cover.0);
+    files.extend(gallery.into_iter().map(|(path,)| path));
     Ok(files)
 }
