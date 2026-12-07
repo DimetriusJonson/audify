@@ -291,6 +291,62 @@ async fn prefixed_tag_and_year_prefixed_folder_share_images() {
 }
 
 #[tokio::test]
+async fn disc_folder_without_images_falls_back_to_parent_folder() {
+    let paths = temp_paths("cover-parent");
+    let source = paths.data_dir.join("source");
+    // A multi-disc edition keeps its artwork in the root; the disc folders hold
+    // only the tracks.
+    let edition = source.join("2006 - A Posteriori (Special Edition 2CD)");
+    let disc = edition.join("CD1 - A Posteriori");
+    std::fs::create_dir_all(&disc).unwrap();
+    write_wav_with_album(&disc.join("01 - song.wav"), "A Posteriori (CD1)");
+    write_png(&edition.join("Back.png"), 800, 400);
+    write_png(&edition.join("Front.png"), 600, 600);
+
+    let job = run_import(&paths, &source).await;
+    assert_eq!(job.imported, 1);
+
+    let pool = db::create_pool(&paths).await.unwrap();
+    let cover: (Option<String>,) =
+        sqlx::query_as("SELECT cover_path FROM albums").fetch_one(&pool).await.unwrap();
+    let cover = cover.0.expect("album has a cover");
+    let stored = std::fs::read(paths.data_dir.join(&cover)).unwrap();
+    assert_eq!(stored, std::fs::read(edition.join("Front.png")).unwrap());
+
+    // Every image of the edition root is in the gallery.
+    let album_id: (i64,) = sqlx::query_as("SELECT id FROM albums").fetch_one(&pool).await.unwrap();
+    let detail = model::repo::library::get_album(&pool, album_id.0).await.unwrap();
+    assert_eq!(detail.images.len(), 2);
+}
+
+#[tokio::test]
+async fn own_folder_images_win_over_the_parent_folder() {
+    let paths = temp_paths("cover-own-first");
+    let source = paths.data_dir.join("source");
+    let edition = source.join("My Edition (2CD)");
+    let disc = edition.join("CD1 - My Album");
+    std::fs::create_dir_all(&disc).unwrap();
+    write_wav_with_album(&disc.join("01 - song.wav"), "My Album (CD1)");
+    write_png(&edition.join("Front.png"), 600, 600);
+    // The disc folder carries its own (matching) artwork: it wins over the root.
+    write_png(&disc.join("Back.png"), 800, 400);
+
+    let job = run_import(&paths, &source).await;
+    assert_eq!(job.imported, 1);
+
+    let pool = db::create_pool(&paths).await.unwrap();
+    let cover: (Option<String>,) =
+        sqlx::query_as("SELECT cover_path FROM albums").fetch_one(&pool).await.unwrap();
+    let stored = std::fs::read(paths.data_dir.join(cover.0.unwrap())).unwrap();
+    assert_eq!(stored, std::fs::read(disc.join("Back.png")).unwrap());
+
+    // Only the disc folder's image is in the gallery, not the edition root's.
+    let album_id: (i64,) = sqlx::query_as("SELECT id FROM albums").fetch_one(&pool).await.unwrap();
+    let detail = model::repo::library::get_album(&pool, album_id.0).await.unwrap();
+    assert_eq!(detail.images.len(), 1);
+}
+
+#[tokio::test]
 async fn unrelated_folder_name_ignores_images() {
     let paths = temp_paths("cover-unrelated");
     let source = paths.data_dir.join("source");

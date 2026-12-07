@@ -146,14 +146,7 @@ impl ImportManager {
             }
 
             let current = entry.path.display().to_string();
-            // Images from the track's own folder may be the album artwork.
-            let sidecars = entry
-                .path
-                .parent()
-                .and_then(|dir| scan.images.get(dir))
-                .map(Vec::as_slice)
-                .unwrap_or_default();
-            let outcome = self.import_file(&entry.path, sidecars).await;
+            let outcome = self.import_file(&entry.path, &scan.images).await;
 
             match outcome {
                 FileOutcome::Imported => imported += 1,
@@ -182,7 +175,11 @@ impl ImportManager {
 
     /// One file end-to-end: hash, tags, copy, DB transaction. A failure on a single
     /// file is counted, never fatal for the job.
-    async fn import_file(&self, source: &Path, sidecars: &[PathBuf]) -> FileOutcome {
+    async fn import_file(
+        &self,
+        source: &Path,
+        images: &HashMap<PathBuf, Vec<PathBuf>>,
+    ) -> FileOutcome {
         let file_hash = match tokio::fs::read(source).await {
             Ok(bytes) => {
                 let hash = blake3::hash(&bytes).to_hex().to_string();
@@ -195,7 +192,7 @@ impl ImportManager {
             Err(e) => return FileOutcome::Failed(e.to_string()),
         };
 
-        match self.process_file(source, &file_hash, sidecars).await {
+        match self.process_file(source, &file_hash, images).await {
             Ok(inserted) if inserted => {
                 info!(file = %source.display(), "track imported");
                 FileOutcome::Imported
@@ -217,7 +214,7 @@ impl ImportManager {
         &self,
         source: &Path,
         file_hash: &str,
-        sidecars: &[PathBuf],
+        images: &HashMap<PathBuf, Vec<PathBuf>>,
     ) -> Result<bool, AppError> {
         let bytes = std::fs::read(source)?;
         let meta = read_audio_meta(&bytes)?;
@@ -260,8 +257,8 @@ impl ImportManager {
         }
 
         // Cover: sidecar images from a relevant folder first, else the embedded
-        // picture. Every sidecar of the folder joins the album gallery.
-        let folder = self.folder_images(source, &meta, sidecars);
+        // picture. Every image of the chosen folder joins the album gallery.
+        let folder = self.folder_images(source, &meta, images);
         let (mut cover_rel, gallery) = match folder {
             Some((cover, gallery)) => (Some(cover), gallery),
             None => (None, Vec::new()),
@@ -299,22 +296,36 @@ impl ImportManager {
         Ok(inserted)
     }
 
-    /// Images next to the tracks are the album artwork when the folder name matches
-    /// the album tag. Every image of the folder is imported into the album gallery;
+    /// The album artwork lives in the folder that holds the track's images: the
+    /// track's own folder when its name points at the album, otherwise the parent
+    /// folder — a multi-disc edition keeps all of its artwork in its root
+    /// ("... (2CD)" with CD1/CD2 subfolders), and its name is not checked.
+    /// Every image of the chosen folder is imported into the album gallery;
     /// the picked one (`front.*` → square → first) doubles as the album cover.
     /// Returns the cover path plus the paths of all gallery images.
     fn folder_images(
         &self,
         source: &Path,
         meta: &AudioMeta,
-        sidecars: &[PathBuf],
+        images: &HashMap<PathBuf, Vec<PathBuf>>,
     ) -> Option<(String, Vec<String>)> {
         let album = meta.album.as_deref()?;
-        let folder = source.parent()?.file_name()?.to_string_lossy();
-        if !folder_matches_album(&folder, album) {
-            return None;
+        let dir = source.parent()?;
+
+        if let Some(sidecars) = images.get(dir) {
+            let folder = dir.file_name()?.to_string_lossy();
+            if folder_matches_album(&folder, album) {
+                return self.store_images(sidecars);
+            }
         }
 
+        let sidecars = images.get(dir.parent()?)?;
+        self.store_images(sidecars)
+    }
+
+    /// Stores every image of one folder under `covers/albums/` and returns the
+    /// cover path plus the paths of all gallery images.
+    fn store_images(&self, sidecars: &[PathBuf]) -> Option<(String, Vec<String>)> {
         let cover = pick_cover(sidecars)?;
         let mut cover_rel = None;
         let mut gallery = Vec::with_capacity(sidecars.len());
