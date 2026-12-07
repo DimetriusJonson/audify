@@ -30,7 +30,6 @@ pub async fn index(pool: &DbPool, activity: Option<&str>) -> Result<SmartIndex, 
     let now = Local::now();
     let bucket = TimeBucket::from_hour(now.hour() as u8);
     let analysis = status_counts(pool, crate::analysis::ANALYSIS_VERSION).await?;
-    let analyzed_ready = analysis.done >= MIN_ANALYZED;
 
     let mut presets: Vec<SmartPreset> = Vec::new();
     let mut best: Option<(&'static str, i64)> = None;
@@ -42,22 +41,20 @@ pub async fn index(pool: &DbPool, activity: Option<&str>) -> Result<SmartIndex, 
             && (activity
                 .is_none_or(|a| preset.activities.is_empty() || preset.activities.contains(&a)));
 
-        let (available, track_count) = if analyzed_ready {
-            let cands = smart::candidates(
-                pool,
-                preset,
-                bucket.as_str(),
-                crate::analysis::ANALYSIS_VERSION,
-                FilterLevel::Strict,
-            )
-            .await
-            .unwrap_or_default();
-            (cands.len() >= 5, cands.len() as i64)
-        } else {
-            // Metadata fallback: everything with a sane duration is a candidate.
-            let cands = smart::fallback_candidates(pool, bucket.as_str()).await.unwrap_or_default();
-            (cands.len() >= 5, cands.len() as i64)
-        };
+        // Run the very same pipeline `generate` runs, so the card count is
+        // the size the playlist actually opens with (limit + per-artist cap
+        // applied), not the raw candidate count.
+        let ctx = SmartContext::new(
+            preset.key,
+            None,
+            now,
+            preset.limit,
+            SmartContext::default_seed(preset.key, now.date_naive()),
+        );
+        let (chosen, _, provisional) =
+            select(pool, preset, &ctx, analysis.done).await.unwrap_or_default();
+        let track_count = chosen.len() as i64;
+        let available = track_count >= 5;
 
         if fits && available {
             match best {
@@ -76,7 +73,7 @@ pub async fn index(pool: &DbPool, activity: Option<&str>) -> Result<SmartIndex, 
             time_buckets: preset.time_buckets.iter().map(|b| b.as_str().to_string()).collect(),
             available,
             track_count,
-            provisional: !analyzed_ready,
+            provisional,
         });
     }
 
@@ -117,41 +114,10 @@ pub async fn generate(
     let ctx = SmartContext::new(key.to_string(), activity, at, limit.unwrap_or(preset.limit), seed);
 
     let analyzed = smart::analyzed_count(pool, crate::analysis::ANALYSIS_VERSION).await?;
+    let (diversified, total_candidates, provisional) = select(pool, preset, &ctx, analyzed).await?;
 
-    // Degradation ladder (plan §7.8): full filters → drop BPM → drop mood →
-    // metadata fallback. The first stage that fills the playlist wins.
-    let (candidates, provisional) = if analyzed < MIN_ANALYZED {
-        let c = smart::fallback_candidates(pool, ctx.time_bucket.as_str()).await?;
-        (c, true)
-    } else {
-        let mut chosen: Vec<Candidate> = Vec::new();
-        let mut provisional = false;
-        for level in [FilterLevel::Strict, FilterLevel::NoBpm, FilterLevel::NoMood] {
-            chosen = smart::candidates(
-                pool,
-                preset,
-                ctx.time_bucket.as_str(),
-                crate::analysis::ANALYSIS_VERSION,
-                level,
-            )
-            .await?;
-            if chosen.len() >= ctx.limit {
-                break;
-            }
-        }
-        if chosen.is_empty() {
-            chosen = smart::fallback_candidates(pool, ctx.time_bucket.as_str()).await?;
-            provisional = true;
-        }
-        (chosen, provisional)
-    };
-
-    let total_candidates = candidates.len() as i64;
-    let scored = score::score_all(candidates, preset, &ctx);
-    let diversified = diversity::diversify(scored, preset.max_per_artist);
     let tracks: Vec<SmartTrack> = diversified
         .into_iter()
-        .take(ctx.limit)
         .map(|s| SmartTrack {
             track: track_view(&s.candidate),
             match_score: (s.score * 1000.0).round() / 1000.0,
@@ -186,6 +152,52 @@ pub async fn generate(
         tracks,
         total_candidates,
     })
+}
+
+/// The selection pipeline shared by the index page and `generate` (plan §7.8):
+/// degradation ladder (full filters → drop BPM → drop mood → metadata
+/// fallback) → scoring → diversification with the per-artist cap, cut at the
+/// context limit. Both endpoints must run exactly this code, otherwise the
+/// preset card count disagrees with the playlist it opens.
+///
+/// Returns the diversified selection (already ≤ `ctx.limit`), the number of
+/// raw candidates found, and whether the metadata fallback kicked in.
+async fn select(
+    pool: &DbPool,
+    preset: &presets::Preset,
+    ctx: &SmartContext,
+    analyzed: i64,
+) -> Result<(Vec<score::Scored>, i64, bool), AppError> {
+    let (candidates, provisional) = if analyzed < MIN_ANALYZED {
+        let c = smart::fallback_candidates(pool, ctx.time_bucket.as_str()).await?;
+        (c, true)
+    } else {
+        let mut chosen: Vec<Candidate> = Vec::new();
+        let mut provisional = false;
+        for level in [FilterLevel::Strict, FilterLevel::NoBpm, FilterLevel::NoMood] {
+            chosen = smart::candidates(
+                pool,
+                preset,
+                ctx.time_bucket.as_str(),
+                crate::analysis::ANALYSIS_VERSION,
+                level,
+            )
+            .await?;
+            if chosen.len() >= ctx.limit {
+                break;
+            }
+        }
+        if chosen.is_empty() {
+            chosen = smart::fallback_candidates(pool, ctx.time_bucket.as_str()).await?;
+            provisional = true;
+        }
+        (chosen, provisional)
+    };
+
+    let total_candidates = candidates.len() as i64;
+    let scored = score::score_all(candidates, preset, ctx);
+    let diversified = diversity::diversify(scored, preset.max_per_artist, ctx.limit);
+    Ok((diversified, total_candidates, provisional))
 }
 
 fn track_view(c: &Candidate) -> TrackView {

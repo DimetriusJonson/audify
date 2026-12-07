@@ -298,7 +298,11 @@ pub fn PresetCard(
             <span class="line-clamp-2 text-xs text-ink-muted">{description}</span>
             <span class="mt-auto pt-2 text-xs text-ink-faint">
                 {if available {
-                    format!("{track_count} треков")
+                    format!(
+                        "{} {}",
+                        track_count,
+                        crate::pages::artist::plural(track_count, "трек", "трека", "треков")
+                    )
                 } else {
                     "Мало треков".to_string()
                 }}

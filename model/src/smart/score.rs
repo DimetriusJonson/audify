@@ -14,6 +14,7 @@ use super::presets::{Preset, Range};
 use crate::repo::smart::Candidate;
 
 /// How well one candidate matches the preset, plus human-readable reasons.
+#[derive(Debug, Clone)]
 pub struct Scored {
     pub candidate: Candidate,
     pub score: f64,
