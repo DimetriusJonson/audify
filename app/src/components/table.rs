@@ -6,12 +6,14 @@ use leptos::prelude::*;
 
 use crate::api::TrackView;
 use crate::components::icons::{IconPause, IconPlay};
-use crate::state::{PlayerState, RepeatMode};
+use crate::components::menu::TrackMenu;
+use crate::state::{PlayerState, RepeatMode, ToastStore};
 
 /// The track list: clicking anywhere plays the track from that row.
 #[component]
 pub fn TrackTable(
     player: Arc<PlayerState>,
+    toasts: Arc<ToastStore>,
     tracks: Vec<TrackView>,
     #[prop(optional)] show_album: bool,
 ) -> impl IntoView {
@@ -28,6 +30,7 @@ pub fn TrackTable(
             view! {
                 <TrackRow
                     player=player.clone()
+                    toasts=toasts.clone()
                     track=track
                     all=tracks.clone()
                     index=i
@@ -66,6 +69,7 @@ pub fn TrackTable(
 #[component]
 fn TrackRow(
     player: Arc<PlayerState>,
+    toasts: Arc<ToastStore>,
     track: TrackView,
     all: Vec<TrackView>,
     index: usize,
@@ -88,9 +92,9 @@ fn TrackRow(
         <tr
             class=move || {
                 if is_current() {
-                    "row-active cursor-pointer bg-surface-alt/60"
+                    "group row-active cursor-pointer bg-surface-alt/60"
                 } else {
-                    "cursor-pointer hover:bg-row-hover"
+                    "group cursor-pointer hover:bg-row-hover"
                 }
             }
             on:click=move |_| on_click()
@@ -135,8 +139,15 @@ fn TrackRow(
                     })}
                 </td>
             })}
-            <td class="px-3 py-2 text-right tabular-nums text-ink-muted">
-                {crate::api::format_duration(track.duration_ms)}
+            <td class="px-3 py-2 text-right">
+                <div class="flex items-center justify-end gap-1.5">
+                    <span class="opacity-0 transition-opacity group-hover:opacity-100">
+                        <TrackMenu toasts=toasts.clone() track=track.clone() />
+                    </span>
+                    <span class="tabular-nums text-ink-muted">
+                        {crate::api::format_duration(track.duration_ms)}
+                    </span>
+                </div>
             </td>
         </tr>
     }

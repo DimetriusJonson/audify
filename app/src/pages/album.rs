@@ -22,10 +22,11 @@ pub fn AlbumPage(player: Arc<PlayerState>, toasts: Arc<ToastStore>) -> impl Into
     // After a successful delete the album is gone: return to the previous page.
     let (deleted, set_deleted) = signal(false);
     Effect::new(move |_| {
-        if deleted.get() {
-            if let Some(history) = web_sys::window().and_then(|w| w.history().ok()) {
-                let _ = history.back();
-            }
+        if !deleted.get() {
+            return;
+        }
+        if let Some(history) = web_sys::window().and_then(|w| w.history().ok()) {
+            let _ = history.back();
         }
     });
 
@@ -139,7 +140,7 @@ pub fn AlbumPage(player: Arc<PlayerState>, toasts: Arc<ToastStore>) -> impl Into
                                 {(!year.is_empty()).then(|| view! { <span class="ml-2">{format!("· {year}")}</span> })}
                             </p>
 
-                            <TrackTable player=player.clone() tracks=tracks show_album=false />
+                            <TrackTable player=player.clone() toasts=toasts.clone() tracks=tracks show_album=false />
                         }
                         .into_any()
                     }

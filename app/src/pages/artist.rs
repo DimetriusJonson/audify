@@ -124,7 +124,7 @@ pub fn ArtistPage(player: Arc<PlayerState>, toasts: Arc<ToastStore>) -> impl Int
                                 }
                             })}
 
-                            <TrackTable player=player.clone() tracks=tracks show_album=true />
+                            <TrackTable player=player.clone() toasts=toasts.clone() tracks=tracks show_album=true />
                         }
                         .into_any()
                     }

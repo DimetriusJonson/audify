@@ -7,12 +7,12 @@ use leptos::prelude::*;
 use crate::api::{self, TrackView};
 use crate::components::table::{PlayShuffleBar, TrackTable};
 use crate::components::ui::{EmptyState, Spinner};
-use crate::state::PlayerState;
+use crate::state::{PlayerState, ToastStore};
 
 const PAGE_SIZE: i64 = 50;
 
 #[component]
-pub fn LibraryPage(player: Arc<PlayerState>) -> impl IntoView {
+pub fn LibraryPage(player: Arc<PlayerState>, toasts: Arc<ToastStore>) -> impl IntoView {
     let (tracks, set_tracks) = signal(Option::<Vec<TrackView>>::None);
     let (total, set_total) = signal(0i64);
     let (offset, set_offset) = signal(0i64);
@@ -60,7 +60,7 @@ pub fn LibraryPage(player: Arc<PlayerState>) -> impl IntoView {
                 Some(list) => view! {
                     <>
                         <PlayShuffleBar player=player.clone() tracks=list.clone() />
-                        <TrackTable player=player.clone() tracks=list show_album=true />
+                        <TrackTable player=player.clone() toasts=toasts.clone() tracks=list show_album=true />
                         {has_more().then(|| view! {
                             <div class="mt-4 text-center">
                                 <button

@@ -2,12 +2,18 @@
 //! small dropdown with the page actions. Destructive actions are guarded by an
 //! in-app confirmation dialog — the native `window.confirm` is unreliable in the
 //! Tauri webview, so the app never uses it.
+//!
+//! `TrackMenu` is the row-level variant: a compact "⋯" button next to the track
+//! duration with an "Add to playlist" submenu.
 
 use std::sync::Arc;
 
 use leptos::prelude::*;
+use wasm_bindgen::JsCast;
 
+use crate::api::{self, PlaylistSummary, TrackView};
 use crate::components::icons::IconTrash;
+use crate::state::ToastStore;
 
 #[component]
 pub fn ActionsMenu(
@@ -98,5 +104,176 @@ pub fn ActionsMenu(
                 .into_any())
             }}
         </div>
+    }
+}
+
+/// The row-level "⋯" menu: shown on row hover, opens a dropdown pinned to the
+/// viewport (the table clips absolutely-positioned children) with a second-level
+/// submenu listing the playlists. Picking a playlist adds the track to it — the
+/// server upserts (`INSERT OR IGNORE` on the `(playlist_id, track_id)` primary
+/// key), so a track can never end up twice in one playlist.
+#[component]
+pub fn TrackMenu(toasts: Arc<ToastStore>, track: TrackView) -> impl IntoView {
+    let (open, set_open) = signal(false);
+    // Menu anchor: top/left of the viewport, computed from the button's rect.
+    let (pos, set_pos) = signal((0.0f64, 0.0f64));
+    let (sub_open, set_sub_open) = signal(false);
+    let (playlists, set_playlists) = signal(Option::<Vec<PlaylistSummary>>::None);
+
+    // Fetch the playlist list lazily, once per menu instance.
+    let load = {
+        let (playlists, set_playlists) = (playlists, set_playlists);
+        move || {
+            if playlists.get_untracked().is_some() {
+                return;
+            }
+            wasm_bindgen_futures::spawn_local(async move {
+                let list = api::list_playlists().await.unwrap_or_default();
+                set_playlists.set(Some(list));
+            });
+        }
+    };
+
+    let toggle = {
+        let (open, set_open) = (open, set_open);
+        move |e: leptos::ev::MouseEvent| {
+            e.stop_propagation();
+            if open.get_untracked() {
+                set_open.set(false);
+                return;
+            }
+            let win = web_sys::window();
+            let win_w = win
+                .as_ref()
+                .and_then(|w| w.inner_width().ok())
+                .and_then(|v| v.as_f64())
+                .unwrap_or(1024.0);
+            let win_h = win
+                .as_ref()
+                .and_then(|w| w.inner_height().ok())
+                .and_then(|v| v.as_f64())
+                .unwrap_or(768.0);
+            // The button, not `e.target()`: the click lands on the inner SVG
+            // icon, which is an SVGElement, not an HtmlElement.
+            let target = e.current_target();
+            let (top, right) = match target.as_ref().and_then(|t| t.dyn_ref::<web_sys::HtmlElement>()) {
+                Some(el) => {
+                    let rect = el.get_bounding_client_rect();
+                    // Keep the menu inside the viewport even on the last rows.
+                    (
+                        (rect.bottom() + 4.0).min(win_h - 320.0).max(8.0),
+                        (win_w - rect.right()).max(8.0),
+                    )
+                }
+                None => (8.0, 8.0),
+            };
+            set_pos.set((top, right));
+            set_open.set(true);
+            load();
+        }
+    };
+
+    let close = {
+        let (open, sub_open) = (set_open, set_sub_open);
+        move || {
+            open.set(false);
+            sub_open.set(false);
+        }
+    };
+
+    view! {
+        <button
+            class="inline-flex h-7 w-7 items-center justify-center rounded-full text-ink-muted transition-colors hover:bg-surface-alt hover:text-ink"
+            title="Другие действия"
+            aria-label="Другие действия"
+            on:click=toggle
+        >
+            <svg class="h-4 w-4" viewBox="0 0 24 24" fill="currentColor" aria-hidden="true">
+                <circle cx="5" cy="12" r="1.8"/>
+                <circle cx="12" cy="12" r="1.8"/>
+                <circle cx="19" cy="12" r="1.8"/>
+            </svg>
+        </button>
+        {move || {
+            if !open.get() {
+                return Option::<AnyView>::None;
+            }
+            let (top, right) = pos.get();
+            let track_id = track.id;
+            let (toasts, playlists) = (toasts.clone(), playlists);
+            Some(view! {
+                <>
+                    // Any click outside closes the menu (and the submenu).
+                    <div class="fixed inset-0 z-40" on:click=move |_| close()></div>
+                    <div
+                        class="fade-in fixed z-50 w-52 rounded-xl border border-line bg-surface py-1 shadow-panel"
+                        style=format!("top: {top}px; right: {right}px")
+                    >
+                        <div
+                            class="relative"
+                            on:mouseenter=move |_| set_sub_open.set(true)
+                            on:mouseleave=move |_| set_sub_open.set(false)
+                        >
+                            <div class="flex w-full items-center justify-between gap-2 px-3 py-2 text-left text-sm text-ink">
+                                "Добавить в плейлист"
+                                <svg class="h-4 w-4 shrink-0 text-ink-muted" viewBox="0 0 24 24" fill="none"
+                                     stroke="currentColor" stroke-width="2" aria-hidden="true">
+                                    <path d="M9 6l6 6-6 6"/>
+                                </svg>
+                            </div>
+                            {move || {
+                                if !sub_open.get() {
+                                    return Option::<AnyView>::None;
+                                }
+                                let list = playlists.get().unwrap_or_default();
+                                Some(view! {
+                                    // The menu sits near the right edge, so the submenu
+                                    // opens to its left.
+                                    <div class="fade-in absolute right-full top-0 z-50 mr-1 max-h-72 w-52 overflow-y-auto rounded-xl border border-line bg-surface py-1 shadow-panel">
+                                        {if list.is_empty() {
+                                            view! {
+                                                <p class="px-3 py-2 text-sm text-ink-muted">"Нет плейлистов"</p>
+                                            }
+                                            .into_any()
+                                        } else {
+                                            view! {
+                                                {list.into_iter().map(|playlist| {
+                                                    let toasts = toasts.clone();
+                                                    let title = playlist.title.clone();
+                                                    let playlist_id = playlist.id;
+                                                    view! {
+                                                        <button
+                                                            class="block w-full truncate px-3 py-2 text-left text-sm text-ink transition-colors hover:bg-surface-alt"
+                                                            title=playlist.title.clone()
+                                                            on:click=move |_| {
+                                                                close();
+                                                                let toasts = toasts.clone();
+                                                                let title = title.clone();
+                                                                wasm_bindgen_futures::spawn_local(async move {
+                                                                    match api::add_playlist_track(playlist_id, track_id).await {
+                                                                        Ok(()) => toasts.success(format!("Добавлено в плейлист «{title}»")),
+                                                                        Err(err) => toasts.error(err.message()),
+                                                                    }
+                                                                });
+                                                            }
+                                                        >
+                                                            {playlist.title.clone()}
+                                                        </button>
+                                                    }
+                                                })
+                                                .collect_view()}
+                                            }
+                                            .into_any()
+                                        }}
+                                    </div>
+                                }
+                                .into_any())
+                            }}
+                        </div>
+                    </div>
+                </>
+            }
+            .into_any())
+        }}
     }
 }

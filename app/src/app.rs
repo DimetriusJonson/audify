@@ -116,7 +116,7 @@ fn PlaylistPageView() -> impl IntoView {
 #[component]
 fn LibraryPageView() -> impl IntoView {
     let s = stores();
-    view! { <LibraryPage player=s.player /> }
+    view! { <LibraryPage player=s.player toasts=s.toasts /> }
 }
 
 #[component]
