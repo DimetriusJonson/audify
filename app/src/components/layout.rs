@@ -159,6 +159,7 @@ fn SearchBar() -> impl IntoView {
                         if e.key() == "Enter" {
                             e.prevent_default();
                             go_first();
+                            close();
                         }
                     }
                     on:focus=move |_| {
@@ -174,7 +175,7 @@ fn SearchBar() -> impl IntoView {
                 </button>
             </div>
 
-            {move || if open.get() { results.get().map(|results| view! { <SearchDropdown results=results /> }) } else { None }}
+            {move || if open.get() { results.get().map(|results| view! { <SearchDropdown results=results on_select=close /> }) } else { None }}
         </div>
     }
 }
@@ -187,7 +188,7 @@ fn go_to_track(navigate: &impl Fn(&str, leptos_router::NavigateOptions), track: 
 }
 
 #[component]
-fn SearchDropdown(results: SearchResults) -> impl IntoView {
+fn SearchDropdown(results: SearchResults, on_select: impl Fn() + Copy + 'static) -> impl IntoView {
     let navigate = leptos_router::hooks::use_navigate();
 
     let group = |title: &'static str| view! { <p class="px-3 pb-1 pt-2 text-xs font-semibold uppercase tracking-wide text-ink-faint">{title}</p> };
@@ -197,7 +198,7 @@ fn SearchDropdown(results: SearchResults) -> impl IntoView {
         view! {
             <button
                 class="flex w-full items-center gap-2 px-3 py-1.5 text-left text-sm text-ink hover:bg-surface-alt"
-                on:click=move |_| go_to_track(&navigate, &t)
+                on:click=move |_| { go_to_track(&navigate, &t); on_select(); }
             >
                 <span class="truncate">{t.title.clone()}</span>
                 <span class="ml-auto shrink-0 text-xs text-ink-muted">{t.artist_name.clone()}</span>
@@ -210,7 +211,7 @@ fn SearchDropdown(results: SearchResults) -> impl IntoView {
         view! {
             <button
                 class="flex w-full items-center gap-2 px-3 py-1.5 text-left text-sm text-ink hover:bg-surface-alt"
-                on:click=move |_| navigate(&format!("/artists/{}", a.id), Default::default())
+                on:click=move |_| { navigate(&format!("/artists/{}", a.id), Default::default()); on_select(); }
             >
                 <span class="truncate">{a.name.clone()}</span>
                 <span class="ml-auto shrink-0 text-xs text-ink-muted">"Артист"</span>
@@ -223,7 +224,7 @@ fn SearchDropdown(results: SearchResults) -> impl IntoView {
         view! {
             <button
                 class="flex w-full items-center gap-2 px-3 py-1.5 text-left text-sm text-ink hover:bg-surface-alt"
-                on:click=move |_| navigate(&format!("/albums/{}", a.id), Default::default())
+                on:click=move |_| { navigate(&format!("/albums/{}", a.id), Default::default()); on_select(); }
             >
                 <span class="truncate">{a.title.clone()}</span>
                 <span class="ml-auto shrink-0 text-xs text-ink-muted">"Альбом"</span>
@@ -236,7 +237,7 @@ fn SearchDropdown(results: SearchResults) -> impl IntoView {
         view! {
             <button
                 class="flex w-full items-center gap-2 px-3 py-1.5 text-left text-sm text-ink hover:bg-surface-alt"
-                on:click=move |_| navigate(&format!("/playlists/{}", p.id), Default::default())
+                on:click=move |_| { navigate(&format!("/playlists/{}", p.id), Default::default()); on_select(); }
             >
                 <span class="truncate">{p.title.clone()}</span>
                 <span class="ml-auto shrink-0 text-xs text-ink-muted">"Плейлист"</span>
