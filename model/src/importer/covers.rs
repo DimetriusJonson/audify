@@ -13,7 +13,8 @@ use std::path::{Path, PathBuf};
 /// The comparison is deliberately tolerant: case, whitespace and punctuation may
 /// differ ("AC_DC" ~ "AC/DC"), decorative brackets may be present on either side
 /// ("Album (1999)" ~ "Album", "(CDM) Album" ~ "Album"), and "Artist - Album" or
-/// "1990 - Album" folder naming is understood.
+/// "1990 - Album" naming is understood — on the folder side, on the tag side, or
+/// on both ("1993 - Enigma 2 - The Cross Of Changes" ~ "Enigma 2 - The Cross Of Changes").
 pub fn folder_matches_album(folder: &str, album: &str) -> bool {
     let album = album.trim();
     if album.is_empty() {
@@ -22,17 +23,31 @@ pub fn folder_matches_album(folder: &str, album: &str) -> bool {
 
     let folder = folder.trim();
     let album_stripped = strip_brackets(album);
-    loose_eq(folder, album)
+    if loose_eq(folder, album)
         || loose_eq(&strip_brackets(folder), album)
         || loose_eq(folder, &album_stripped)
         || loose_eq(&strip_brackets(folder), &album_stripped)
-        || SEPARATORS.iter().any(|sep| {
-            // "Artist - Album" / "1990 - Album": the album is the tail after the
-            // last separator; brackets may differ on either side of it too.
-            folder.rsplit_once(*sep).is_some_and(|(_, tail)| {
-                loose_eq(tail, album) || loose_eq(&strip_brackets(tail), &album_stripped)
-            })
-        })
+    {
+        return true;
+    }
+
+    // "Artist - Album" / "1990 - Album": the meaningful part is the tail after the
+    // last separator. A prefix may sit in front of the folder, in the tag itself,
+    // or in both, so both sides are reduced to their tail before comparing;
+    // brackets may differ on either side of it too.
+    SEPARATORS.iter().any(|sep| {
+        let folder_tail = tail_after_sep(folder, sep);
+        let album_tail = tail_after_sep(album, sep);
+        loose_eq(folder_tail, album)
+            || loose_eq(&strip_brackets(folder_tail), &album_stripped)
+            || loose_eq(folder_tail, album_tail)
+            || loose_eq(&strip_brackets(folder_tail), &strip_brackets(album_tail))
+    })
+}
+
+/// The part of `s` after the last `sep`, or `s` itself when `sep` is absent.
+fn tail_after_sep<'a>(s: &'a str, sep: &str) -> &'a str {
+    s.rsplit_once(sep).map_or(s, |(_, tail)| tail)
 }
 
 const SEPARATORS: [&str; 3] = [" - ", " – ", " — "];
@@ -130,12 +145,21 @@ mod tests {
         assert!(folder_matches_album("1999 - Artist - Album", "Album"));
         // The real-world case: tag "(CDM) Sadeness (Part I)" in folder
         // "1990 - Sadeness (Part I)" — brackets and a year prefix on both sides.
-        assert!(folder_matches_album(
-            "1990 - Sadeness (Part I)",
-            "(CDM) Sadeness (Part I)"
-        ));
+        assert!(folder_matches_album("1990 - Sadeness (Part I)", "(CDM) Sadeness (Part I)"));
         assert!(folder_matches_album("1990 - Sadeness", "Sadeness (Part I)"));
         assert!(folder_matches_album("Sadeness (Part I)", "Sadeness"));
+        // The tag itself carries an "Artist - Album" prefix while the folder adds
+        // a year in front of it: "1993 - Enigma 2 - The Cross Of Changes" vs
+        // "Enigma 2 - The Cross Of Changes".
+        assert!(folder_matches_album(
+            "1993 - Enigma 2 - The Cross Of Changes",
+            "Enigma 2 - The Cross Of Changes"
+        ));
+        assert!(folder_matches_album(
+            "Enigma 2 - The Cross Of Changes",
+            "Enigma 2 - The Cross Of Changes"
+        ));
+        assert!(folder_matches_album("The Cross Of Changes", "Enigma 2 - The Cross Of Changes"));
     }
 
     #[test]
@@ -146,6 +170,7 @@ mod tests {
         assert!(!folder_matches_album("Album", "   "));
         assert!(!folder_matches_album("Album", ""));
         assert!(!folder_matches_album("1990 - Other Title", "(CDM) Sadeness"));
+        assert!(!folder_matches_album("1990 - Alpha - Beta", "Gamma - Delta"));
     }
 
     #[test]

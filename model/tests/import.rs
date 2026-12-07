@@ -263,6 +263,34 @@ async fn folder_images_fall_back_to_square_then_order() {
 }
 
 #[tokio::test]
+async fn prefixed_tag_and_year_prefixed_folder_share_images() {
+    let paths = temp_paths("cover-year-prefix");
+    let source = paths.data_dir.join("source");
+    // The real-world case: the tag carries an "Artist - Album" prefix while the
+    // folder adds a year in front of it.
+    let album_dir = source.join("1993 - Enigma 2 - The Cross Of Changes");
+    std::fs::create_dir_all(&album_dir).unwrap();
+    write_wav_with_album(&album_dir.join("01 - song.wav"), "Enigma 2 - The Cross Of Changes");
+    write_png(&album_dir.join("Back.png"), 800, 400);
+    write_png(&album_dir.join("Front.png"), 600, 600);
+
+    let job = run_import(&paths, &source).await;
+    assert_eq!(job.imported, 1);
+
+    let pool = db::create_pool(&paths).await.unwrap();
+    let cover: (Option<String>,) =
+        sqlx::query_as("SELECT cover_path FROM albums").fetch_one(&pool).await.unwrap();
+    let cover = cover.0.expect("album has a cover");
+    let stored = std::fs::read(paths.data_dir.join(&cover)).unwrap();
+    assert_eq!(stored, std::fs::read(album_dir.join("Front.png")).unwrap());
+
+    // Both folder images are in the gallery.
+    let album_id: (i64,) = sqlx::query_as("SELECT id FROM albums").fetch_one(&pool).await.unwrap();
+    let detail = model::repo::library::get_album(&pool, album_id.0).await.unwrap();
+    assert_eq!(detail.images.len(), 2);
+}
+
+#[tokio::test]
 async fn unrelated_folder_name_ignores_images() {
     let paths = temp_paths("cover-unrelated");
     let source = paths.data_dir.join("source");
