@@ -35,6 +35,7 @@ fn site_dir() -> PathBuf {
             .ok()
             .and_then(|exe| exe.parent().map(|p| p.to_path_buf()))
             .unwrap_or_else(|| PathBuf::from("."))
+            .join("_up_")
             .join("site")
     }
 }
