@@ -10,8 +10,9 @@ use std::path::{Path, PathBuf};
 /// the tags?
 ///
 /// The comparison is deliberately tolerant: case, whitespace and punctuation may
-/// differ ("AC_DC" ~ "AC/DC"), decorative brackets may be present ("Album (1999)" ~
-/// "Album"), and "Artist - Album" folder naming is understood.
+/// differ ("AC_DC" ~ "AC/DC"), decorative brackets may be present on either side
+/// ("Album (1999)" ~ "Album", "(CDM) Album" ~ "Album"), and "Artist - Album" or
+/// "1990 - Album" folder naming is understood.
 pub fn folder_matches_album(folder: &str, album: &str) -> bool {
     let album = album.trim();
     if album.is_empty() {
@@ -19,12 +20,17 @@ pub fn folder_matches_album(folder: &str, album: &str) -> bool {
     }
 
     let folder = folder.trim();
+    let album_stripped = strip_brackets(album);
     loose_eq(folder, album)
         || loose_eq(&strip_brackets(folder), album)
-        || loose_eq(folder, &strip_brackets(album))
+        || loose_eq(folder, &album_stripped)
+        || loose_eq(&strip_brackets(folder), &album_stripped)
         || SEPARATORS.iter().any(|sep| {
-            // "Artist - Album": the album is the tail after the last separator.
-            folder.rsplit_once(*sep).is_some_and(|(_, tail)| loose_eq(tail, album))
+            // "Artist - Album" / "1990 - Album": the album is the tail after the
+            // last separator; brackets may differ on either side of it too.
+            folder.rsplit_once(*sep).is_some_and(|(_, tail)| {
+                loose_eq(tail, album) || loose_eq(&strip_brackets(tail), &album_stripped)
+            })
         })
 }
 
@@ -121,6 +127,14 @@ mod tests {
         assert!(folder_matches_album("Artist – Album", "Album"));
         assert!(folder_matches_album("Artist — Album", "Album"));
         assert!(folder_matches_album("1999 - Artist - Album", "Album"));
+        // The real-world case: tag "(CDM) Sadeness (Part I)" in folder
+        // "1990 - Sadeness (Part I)" — brackets and a year prefix on both sides.
+        assert!(folder_matches_album(
+            "1990 - Sadeness (Part I)",
+            "(CDM) Sadeness (Part I)"
+        ));
+        assert!(folder_matches_album("1990 - Sadeness", "Sadeness (Part I)"));
+        assert!(folder_matches_album("Sadeness (Part I)", "Sadeness"));
     }
 
     #[test]
@@ -130,6 +144,7 @@ mod tests {
         assert!(!folder_matches_album("", "Album"));
         assert!(!folder_matches_album("Album", "   "));
         assert!(!folder_matches_album("Album", ""));
+        assert!(!folder_matches_album("1990 - Other Title", "(CDM) Sadeness"));
     }
 
     #[test]
