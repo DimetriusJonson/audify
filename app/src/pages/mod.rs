@@ -98,26 +98,39 @@ pub fn DetailHeader(
                     {move || if tracks.is_empty() {
                         view! { <span class="text-sm text-ink-muted">"Нет треков"</span> }.into_any()
                     } else {
-                        let play = on_play.clone();
-                        view! {
-                            <button
-                                class="inline-flex items-center gap-2 rounded-full bg-primary px-5 py-2.5 font-medium text-primary-ink transition-colors hover:bg-primary-hover"
-                                on:click=move |_| play()
-                            >
-                                <svg class="h-5 w-5" viewBox="0 0 24 24" fill="currentColor">
-                                    <path d="M8 5.5v13l11-6.5z"/>
-                                </svg>
-                                "Воспроизвести"
-                            </button>
-                            {match (shuffle_player.clone(), shuffle_cb.clone()) {
-                                (Some(player), Some(on_shuffle)) => view! {
-                                    <ShuffleButton player=player on_shuffle=on_shuffle />
+                        let shuffle_view = match (shuffle_player.clone(), shuffle_cb.clone()) {
+                            (Some(player), Some(on_shuffle)) => view! {
+                                <ShuffleButton player=player on_shuffle=on_shuffle />
+                            }
+                            .into_any(),
+                            _ => view! { <span></span> }.into_any(),
+                        };
+                        match shuffle_player.clone() {
+                            Some(player) => view! {
+                                <PlayPauseButton
+                                    player=player
+                                    tracks=tracks.clone()
+                                    on_play=on_play.clone()
+                                />
+                                {shuffle_view}
+                            }
+                            .into_any(),
+                            None => {
+                                let play = on_play.clone();
+                                view! {
+                                    <button
+                                        class="inline-flex items-center gap-2 rounded-full bg-primary px-5 py-2.5 font-medium text-primary-ink transition-colors hover:bg-primary-hover"
+                                        on:click=move |_| play()
+                                    >
+                                        <svg class="h-5 w-5" viewBox="0 0 24 24" fill="currentColor">
+                                            <path d="M8 5.5v13l11-6.5z"/>
+                                        </svg>
+                                        "Воспроизвести"
+                                    </button>
                                 }
-                                .into_any(),
-                                _ => view! { <span></span> }.into_any(),
-                            }}
+                                .into_any()
+                            }
                         }
-                        .into_any()
                     }}
                     {menu}
                 </div>
@@ -125,6 +138,62 @@ pub fn DetailHeader(
             {aside}
         </div>
     }
+}
+
+/// Play/pause trigger for detail pages. While the context is on the decks the
+/// button turns into a pause button; clicking it pauses, clicking again (or
+/// pressing it while another context plays) starts this one from the top.
+#[component]
+pub fn PlayPauseButton(
+    player: Arc<PlayerState>,
+    tracks: Vec<TrackView>,
+    on_play: Arc<dyn Fn() + Send + Sync>,
+) -> impl IntoView {
+    const CLASS: &str =
+        "inline-flex items-center gap-2 rounded-full bg-primary px-5 py-2.5 font-medium text-primary-ink transition-colors hover:bg-primary-hover";
+
+    // "Playing" means this very context: the current track must belong to it,
+    // so a queue started elsewhere never shows the pause state here.
+    let is_playing = player.is_playing;
+    let current = player.current();
+    let ids: std::collections::HashSet<i64> = tracks.iter().map(|t| t.id).collect();
+    let active = Memo::new(move |_| {
+        is_playing.get() && current.get().is_some_and(|t| ids.contains(&t.id))
+    });
+
+    let on_click = {
+        let player = player.clone();
+        move |_| {
+            if active.get_untracked() {
+                player.toggle_play();
+            } else {
+                on_play();
+            }
+        }
+    };
+
+    view! {
+        <button class=CLASS on:click=on_click>
+            {move || if active.get() {
+                view! {
+                    <svg class="h-5 w-5" viewBox="0 0 24 24" fill="currentColor">
+                        <path d="M7 5h4v14H7zm6 0h4v14h-4z"/>
+                    </svg>
+                    "Пауза"
+                }
+                .into_any()
+            } else {
+                view! {
+                    <svg class="h-5 w-5" viewBox="0 0 24 24" fill="currentColor">
+                        <path d="M8 5.5v13l11-6.5z"/>
+                    </svg>
+                    "Воспроизвести"
+                }
+                .into_any()
+            }}
+        </button>
+    }
+    .into_any()
 }
 
 /// Shuffle trigger for detail pages: toggles the shuffle order and starts

@@ -11,7 +11,7 @@ use crate::components::cover::Cover;
 use crate::components::icons::{IconPencil, IconTrash};
 use crate::components::menu::ActionsMenu;
 use crate::components::ui::Spinner;
-use crate::pages::{PageError, id_param, ShuffleButton};
+use crate::pages::{PageError, PlayPauseButton, id_param, ShuffleButton};
 use crate::state::{PlayerState, ToastStore};
 
 #[component]
@@ -170,15 +170,11 @@ pub fn PlaylistPage(player: Arc<PlayerState>, toasts: Arc<ToastStore>) -> impl I
                                     })}
                                     <div class="mt-4 flex flex-wrap items-center gap-2">
                                         {(!detail.tracks.is_empty()).then(|| view! {
-                                            <button
-                                                class="inline-flex items-center gap-2 rounded-full bg-primary px-5 py-2.5 font-medium text-primary-ink transition-colors hover:bg-primary-hover"
-                                                on:click=move |_| on_play()
-                                            >
-                                                <svg class="h-5 w-5" viewBox="0 0 24 24" fill="currentColor">
-                                                    <path d="M8 5.5v13l11-6.5z"/>
-                                                </svg>
-                                                "Воспроизвести"
-                                            </button>
+                                            <PlayPauseButton
+                                                player=player.clone()
+                                                tracks=detail.tracks.clone()
+                                                on_play=on_play.clone()
+                                            />
                                         })}
                                         {(!detail.tracks.is_empty()).then(|| view! {
                                             <ShuffleButton player=player.clone() on_shuffle=on_shuffle />
