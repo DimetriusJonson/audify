@@ -3,6 +3,7 @@
 use std::sync::Arc;
 
 use leptos::prelude::*;
+use leptos_router::components::A;
 
 use crate::api::{self, AlbumDetail};
 use crate::components::gallery::AlbumGallery;
@@ -18,12 +19,13 @@ pub fn AlbumPage(player: Arc<PlayerState>, toasts: Arc<ToastStore>) -> impl Into
     let (data, set_data) = signal(Option::<AlbumDetail>::None);
     let (error, set_error) = signal(Option::<String>::None);
 
-    // After a successful delete the album is gone: leave the page.
-    let navigate = leptos_router::hooks::use_navigate();
+    // After a successful delete the album is gone: return to the previous page.
     let (deleted, set_deleted) = signal(false);
     Effect::new(move |_| {
         if deleted.get() {
-            navigate("/", Default::default());
+            if let Some(history) = web_sys::window().and_then(|w| w.history().ok()) {
+                let _ = history.back();
+            }
         }
     });
 
@@ -128,12 +130,12 @@ pub fn AlbumPage(player: Arc<PlayerState>, toasts: Arc<ToastStore>) -> impl Into
                                 aside=aside
                             />
                             <p class="-mt-3 mb-6 text-sm text-ink-muted">
-                                <a
+                                <A
                                     href=format!("/artists/{}", album.artist_id)
-                                    class="hover:text-primary hover:underline"
+                                    attr:class="hover:text-primary hover:underline"
                                 >
                                     {album.artist_name.clone()}
-                                </a>
+                                </A>
                                 {(!year.is_empty()).then(|| view! { <span class="ml-2">{format!("· {year}")}</span> })}
                             </p>
 
