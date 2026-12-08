@@ -421,6 +421,9 @@ pub struct IdentificationStatus {
     pub version: i64,
     pub enabled: bool,
     pub write_tags: bool,
+    /// Whether an AcoustID key is configured (DB setting or env). Without it
+    /// the UI hides every metadata option except the key field itself.
+    pub key_set: bool,
     pub auto_apply_score: f64,
     pub review_score: f64,
     /// `no_key|disabled|no_consent|None`.

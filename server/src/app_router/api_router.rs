@@ -650,12 +650,33 @@ async fn put_settings(
     Json(values): Json<HashMap<String, String>>,
 ) -> Result<StatusCode, ApiError> {
     // A masked key coming back from the UI is not a real key — ignore it.
+    // An empty AcoustID key deletes the stored secret (the UI's «Очистить»).
+    let mut delete_key = false;
     let values: HashMap<String, String> = values
         .into_iter()
-        .filter(|(k, v)| !(k == ACOUSTID_KEY && v.starts_with("***")))
+        .filter_map(|(k, v)| {
+            if k == ACOUSTID_KEY {
+                if v.starts_with("***") {
+                    return None;
+                }
+                if v.trim().is_empty() {
+                    delete_key = true;
+                    return None;
+                }
+            }
+            Some((k, v))
+        })
         .collect();
 
-    let touches_gate = GATE_KEYS.iter().any(|k| values.contains_key(*k));
+    let touches_gate = delete_key || GATE_KEYS.iter().any(|k| values.contains_key(*k));
+    if delete_key {
+        repo::settings::delete(&state.pool, ACOUSTID_KEY).await?;
+        // The key is gone: stop any collection in flight — the active job is
+        // canceled, its running tracks go back to the queue.
+        if let Some(job) = repo::identification::active_job(&state.pool).await? {
+            state.identification.cancel(job.id).await?;
+        }
+    }
     repo::settings::set_many(&state.pool, &values).await?;
 
     // Enabled/key/consent changed: re-queue the `disabled`/`no_key`/`no_consent`
@@ -666,6 +687,9 @@ async fn put_settings(
         let settings = state.identification.settings().await;
         if settings.disabled_reason().is_none() {
             repo::identification::requeue_unavailable(&state.pool).await?;
+            // The gate may have just opened (e.g. the key was saved): pending
+            // tracks from before get their job back.
+            state.identification.ensure_backfill().await?;
         }
         state.identification.kick();
     }

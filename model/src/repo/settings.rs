@@ -36,6 +36,14 @@ pub async fn set(pool: &DbPool, key: &str, value: &str) -> Result<(), AppError> 
     Ok(())
 }
 
+pub async fn delete(pool: &DbPool, key: &str) -> Result<(), AppError> {
+    sqlx::query("DELETE FROM settings WHERE key = ?")
+        .bind(key)
+        .execute(pool)
+        .await?;
+    Ok(())
+}
+
 pub async fn set_many(pool: &DbPool, values: &HashMap<String, String>) -> Result<(), AppError> {
     let mut tx = pool.begin().await?;
     for (key, value) in values {

@@ -433,6 +433,7 @@ pub async fn status_counts(
         version,
         enabled: settings.enabled,
         write_tags: settings.write_tags,
+        key_set: !settings.acoustid_key.is_empty(),
         auto_apply_score: settings.auto_apply_score,
         review_score: settings.review_score,
         disabled_reason: settings.disabled_reason(),

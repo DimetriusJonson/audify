@@ -250,3 +250,115 @@ async fn settings_roundtrip() {
     let values: serde_json::Value = body_json(resp).await;
     assert_eq!(values["player.volume"], "0.25");
 }
+
+#[tokio::test]
+async fn settings_acoustid_key_mask_and_clear() {
+    let (state, _dir) = env("acoustid-key").await;
+    let put = |state: server::AppState, body: serde_json::Value| {
+        let router = router!(state);
+        router.oneshot(
+            Request::put("/settings")
+                .header("content-type", "application/json")
+                .body(Body::from(body.to_string()))
+                .unwrap(),
+        )
+    };
+
+    // A real key is stored but only ever read back masked.
+    let resp = put(state.clone(), json!({"metadata.acoustid_key": "secret1234"}))
+        .await
+        .unwrap();
+    assert_eq!(resp.status(), StatusCode::NO_CONTENT);
+    let values: serde_json::Value = body_json(get(state.clone(), "/settings").await).await;
+    assert_eq!(values["metadata.acoustid_key"], "***1234");
+
+    // A masked value coming back from the UI is ignored, not stored.
+    let resp = put(state.clone(), json!({"metadata.acoustid_key": "***1234"}))
+        .await
+        .unwrap();
+    assert_eq!(resp.status(), StatusCode::NO_CONTENT);
+    let values: serde_json::Value = body_json(get(state.clone(), "/settings").await).await;
+    assert_eq!(values["metadata.acoustid_key"], "***1234");
+
+    // An empty value deletes the stored secret.
+    let resp = put(state.clone(), json!({"metadata.acoustid_key": ""}))
+        .await
+        .unwrap();
+    assert_eq!(resp.status(), StatusCode::NO_CONTENT);
+    let values: serde_json::Value = body_json(get(state.clone(), "/settings").await).await;
+    assert!(values.get("metadata.acoustid_key").is_none());
+}
+
+#[tokio::test]
+async fn metadata_key_gates_collection() {
+    let (state, _dir) = env("metadata-gate").await;
+    let track_id = add_track(&state.pool, "Трек", "net-takogo.mp3", false).await;
+    model::repo::identification::enqueue(
+        &state.pool,
+        track_id,
+        &[model::identification::merge::MissingField::Title],
+    )
+    .await
+    .unwrap();
+
+    let put = |state: server::AppState, body: serde_json::Value| {
+        let router = router!(state);
+        router.oneshot(
+            Request::put("/settings")
+                .header("content-type", "application/json")
+                .body(Body::from(body.to_string()))
+                .unwrap(),
+        )
+    };
+
+    // No key anywhere: startup does not start collection despite the backlog.
+    state.identification.resume().await.unwrap();
+    assert!(model::repo::identification::active_job(&state.pool)
+        .await
+        .unwrap()
+        .is_none());
+
+    // Key + consent + enabled: the stranded queue gets its backfill job.
+    let resp = put(
+        state.clone(),
+        json!({
+            "metadata.acoustid_key": "key1234567",
+            "metadata.enabled": "true",
+            "metadata.consent_at": "2026-01-01T00:00:00Z",
+        }),
+    )
+    .await
+    .unwrap();
+    assert_eq!(resp.status(), StatusCode::NO_CONTENT);
+    let jobs: (i64,) = sqlx::query_as("SELECT COUNT(*) FROM identification_jobs")
+        .fetch_one(&state.pool)
+        .await
+        .unwrap();
+    assert_eq!(jobs.0, 1);
+
+    // Stop whatever the workers are still doing with the backfill job, so
+    // the cancel-on-clear check below is deterministic.
+    if let Some(job) = model::repo::identification::active_job(&state.pool)
+        .await
+        .unwrap()
+    {
+        state.identification.cancel(job.id).await.unwrap();
+    }
+
+    // Clearing the key cancels the active job — collection stops at once.
+    let job = model::repo::identification::create_job(&state.pool, "manual", 0)
+        .await
+        .unwrap();
+    let resp = put(state.clone(), json!({"metadata.acoustid_key": ""}))
+        .await
+        .unwrap();
+    assert_eq!(resp.status(), StatusCode::NO_CONTENT);
+    let job = model::repo::identification::get_job(&state.pool, job.id)
+        .await
+        .unwrap();
+    assert_eq!(job.status, "canceled");
+    assert!(model::repo::identification::active_job(&state.pool)
+        .await
+        .unwrap()
+        .is_none());
+}

@@ -273,6 +273,9 @@ pub struct MetadataStatus {
     pub version: i64,
     pub enabled: bool,
     pub write_tags: bool,
+    /// Whether an AcoustID key is configured; without it the metadata options
+    /// in the settings UI are unavailable (only the key field stays active).
+    pub key_set: bool,
     pub auto_apply_score: f64,
     pub review_score: f64,
     /// `no_key|disabled|no_consent` or `None` when the pipeline is available.

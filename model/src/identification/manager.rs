@@ -142,7 +142,8 @@ impl IdentificationManager {
     /// Startup recovery (plan §9.4): stale `running` rows go back to
     /// `pending`, outdated versions are re-queued, `disabled/no_key/no_consent`
     /// skips are re-queued when the feature is usable again, a `backfill` job
-    /// is created when there is a backlog, and the worker pool is spawned.
+    /// is created for the backlog (only when the pipeline is usable — without
+    /// a key nothing is collected at startup), and the worker pool is spawned.
     pub async fn resume(&self) -> Result<(), AppError> {
         identification::reset_running(&self.pool).await?;
         identification::reset_versions(&self.pool, IDENTIFICATION_VERSION).await?;
@@ -153,17 +154,27 @@ impl IdentificationManager {
             cache.value = settings.clone();
             cache.read_at = std::time::Instant::now();
         }
+        // Without a usable pipeline (no key/disabled/no consent) the queue is
+        // left untouched: no backfill job, no collection at startup. It picks
+        // up via `ensure_backfill` once the gate opens (PUT /api/settings).
         if settings.disabled_reason().is_none() {
             identification::requeue_unavailable(&self.pool).await?;
-        }
-
-        let backlog = identification::backlog_count(&self.pool).await?;
-        if backlog > 0 && identification::active_job(&self.pool).await?.is_none() {
-            identification::create_job(&self.pool, "backfill", backlog).await?;
+            self.ensure_backfill().await?;
         }
 
         self.spawn_workers();
         self.kick();
+        Ok(())
+    }
+
+    /// Creates a `backfill` job when the queue is non-empty and no job is
+    /// active. Called at startup (only when the pipeline is usable) and after
+    /// a gate-changing settings update, so pending tracks are never stranded.
+    pub async fn ensure_backfill(&self) -> Result<(), AppError> {
+        let backlog = identification::backlog_count(&self.pool).await?;
+        if backlog > 0 && identification::active_job(&self.pool).await?.is_none() {
+            identification::create_job(&self.pool, "backfill", backlog).await?;
+        }
         Ok(())
     }
 

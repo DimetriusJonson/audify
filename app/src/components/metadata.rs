@@ -126,6 +126,7 @@ pub fn MetadataSection(metadata: Arc<MetadataStore>, toasts: Arc<ToastStore>) ->
     // environment, so every call clones the Arc out of it.
     let save_key = Arc::new({
         let (metadata, toasts) = (metadata.clone(), toasts.clone());
+        let load = load.clone();
         move |key: String| {
             let (metadata, toasts) = (metadata.clone(), toasts.clone());
             set_busy.set(true);
@@ -136,11 +137,40 @@ pub fn MetadataSection(metadata: Arc<MetadataStore>, toasts: Arc<ToastStore>) ->
                     Ok(()) => {
                         toasts.success("Ключ AcoustID сохранён");
                         metadata.refresh_status();
+                        // Reload the settings map: without it the placeholder
+                        // keeps «не задан» and «Очистить» stays disabled, so
+                        // the key could never be replaced right away.
+                        load();
                     }
                     Err(e) => toasts.error(e.message()),
                 }
                 set_busy.set(false);
                 set_key_draft.set(String::new());
+            });
+        }
+    });
+
+    // «Очистить»: sends an empty key — the server deletes the stored secret.
+    // The clones happen *inside* the closure so it stays `Fn` (an `async move`
+    // block may not move the captured handles out of the closure environment).
+    let clear_key = Arc::new({
+        let (metadata, toasts) = (metadata.clone(), toasts.clone());
+        let load = load.clone();
+        move || {
+            let (metadata, toasts) = (metadata.clone(), toasts.clone());
+            set_busy.set(true);
+            wasm_bindgen_futures::spawn_local(async move {
+                let mut values = std::collections::HashMap::new();
+                values.insert("metadata.acoustid_key".to_string(), String::new());
+                match api::put_settings(&values).await {
+                    Ok(()) => {
+                        toasts.success("Ключ AcoustID удалён");
+                        metadata.refresh_status();
+                        load();
+                    }
+                    Err(e) => toasts.error(e.message()),
+                }
+                set_busy.set(false);
             });
         }
     });
@@ -209,10 +239,13 @@ pub fn MetadataSection(metadata: Arc<MetadataStore>, toasts: Arc<ToastStore>) ->
                 None => view! { <p class="mt-4 text-sm text-ink-muted">"Загрузка…"</p> }.into_any(),
                 Some(s) => view! {
                     <div class="mt-4 flex flex-col gap-4">
+                        // Without a key every option except the key field
+                        // itself stays unavailable.
                         <ToggleRow
                             label="Определять метаданные по отпечатку"
                             hint="Согласие на запросы к AcoustID и MusicBrainz"
                             checked=s.enabled
+                            disabled=!s.key_set
                             on_toggle={
                                 let set_flag = set_flag.clone();
                                 move |on: bool| set_flag("metadata.enabled", on)
@@ -222,6 +255,7 @@ pub fn MetadataSection(metadata: Arc<MetadataStore>, toasts: Arc<ToastStore>) ->
                             label="Записывать найденные теги в файлы"
                             hint="Иначе метаданные хранятся только в библиотеке"
                             checked=s.write_tags
+                            disabled=!s.key_set
                             on_toggle={
                                 let set_flag = set_flag.clone();
                                 move |on: bool| set_flag("metadata.write_tags", on)
@@ -231,6 +265,7 @@ pub fn MetadataSection(metadata: Arc<MetadataStore>, toasts: Arc<ToastStore>) ->
                             label="Скачивать обложки"
                             hint="Cover Art Archive; только если обложки нет"
                             checked=settings.get().and_then(|m| m.get("metadata.download_covers").cloned()).map(|v| v == "true").unwrap_or(true)
+                            disabled=!s.key_set
                             on_toggle={
                                 let set_flag = set_flag.clone();
                                 move |on: bool| set_flag("metadata.download_covers", on)
@@ -273,6 +308,21 @@ pub fn MetadataSection(metadata: Arc<MetadataStore>, toasts: Arc<ToastStore>) ->
                                 >
                                     "Сохранить"
                                 </button>
+                                <button
+                                    class="rounded-lg border border-line px-3 py-2 text-sm font-medium text-ink transition-colors hover:bg-surface-alt disabled:opacity-50"
+                                    disabled=move || {
+                                        settings.get()
+                                            .and_then(|m| m.get("metadata.acoustid_key").cloned())
+                                            .is_none()
+                                            || busy.get()
+                                    }
+                                    on:click={
+                                        let clear_key = clear_key.clone();
+                                        move |_| clear_key()
+                                    }
+                                >
+                                    "Очистить"
+                                </button>
                             </div>
                         </div>
 
@@ -281,6 +331,7 @@ pub fn MetadataSection(metadata: Arc<MetadataStore>, toasts: Arc<ToastStore>) ->
                             value=s.auto_apply_score
                             min=0.5
                             max=0.95
+                            disabled=!s.key_set
                             on_change={
                                 let set_number = set_number.clone();
                                 move |v: f64| set_number("metadata.auto_apply_score", v)
@@ -291,6 +342,7 @@ pub fn MetadataSection(metadata: Arc<MetadataStore>, toasts: Arc<ToastStore>) ->
                             value=s.review_score
                             min=0.4
                             max=0.85
+                            disabled=!s.key_set
                             on_change={
                                 let set_number = set_number.clone();
                                 move |v: f64| set_number("metadata.review_score", v)
@@ -315,13 +367,14 @@ pub fn MetadataSection(metadata: Arc<MetadataStore>, toasts: Arc<ToastStore>) ->
                             // Pre-cloned per closure: `move` closures each take
                             // their own `Rc` copy of the status string.
                             let status_str = std::sync::Arc::new(s.status.clone());
+                            let no_key = !s.key_set;
                             view! {
                                 <div class="flex flex-wrap gap-2">
                                     <button
                                         class="rounded-lg bg-primary px-4 py-2 text-sm font-medium text-primary-ink transition-colors hover:bg-primary-hover disabled:opacity-50"
                                         disabled={
                                             let status_str = status_str.clone();
-                                            move || busy.get() || *status_str == "running"
+                                            move || busy.get() || *status_str == "running" || no_key
                                         }
                                         on:click={
                                             let make_run = make_run.clone();
@@ -347,7 +400,7 @@ pub fn MetadataSection(metadata: Arc<MetadataStore>, toasts: Arc<ToastStore>) ->
                                         class="rounded-lg border border-line px-4 py-2 text-sm font-medium text-ink transition-colors hover:bg-surface-alt disabled:opacity-50"
                                         disabled={
                                             let status_str = status_str.clone();
-                                            move || busy.get() || *status_str == "running"
+                                            move || busy.get() || *status_str == "running" || no_key
                                         }
                                         on:click={
                                             let make_run = make_run.clone();
@@ -389,14 +442,20 @@ fn ToggleRow(
     label: &'static str,
     hint: &'static str,
     checked: bool,
+    disabled: bool,
     on_toggle: impl Fn(bool) + Send + Sync + 'static,
 ) -> impl IntoView {
     view! {
-        <label class="flex cursor-pointer items-start gap-3">
+        <label class=if disabled {
+            "flex cursor-not-allowed items-start gap-3 opacity-50"
+        } else {
+            "flex cursor-pointer items-start gap-3"
+        }>
             <input
                 type="checkbox"
                 class="mt-0.5 h-4 w-4 accent-primary"
                 prop:checked=checked
+                disabled
                 on:change=move |e| on_toggle(event_target_checked(&e))
             />
             <span>
@@ -413,10 +472,11 @@ fn SliderRow(
     value: f64,
     min: f64,
     max: f64,
+    disabled: bool,
     on_change: impl Fn(f64) + Send + Sync + 'static,
 ) -> impl IntoView {
     view! {
-        <div>
+        <div class=if disabled { "opacity-50" } else { "" }>
             <div class="flex items-center justify-between">
                 <label class="text-sm font-medium text-ink">{label}</label>
                 <span class="text-sm tabular-nums text-ink-muted">{format!("{value:.2}")}</span>
@@ -428,6 +488,7 @@ fn SliderRow(
                 prop:max=max
                 prop:step=0.05
                 prop:value=value
+                disabled
                 on:input=move |e| {
                     if let Some(v) = event_target_value(&e).parse::<f64>().ok() {
                         on_change(v);
