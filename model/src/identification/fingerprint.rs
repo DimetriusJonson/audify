@@ -6,6 +6,7 @@
 use std::fs::File;
 use std::path::Path;
 
+use base64::engine::general_purpose::URL_SAFE_NO_PAD;
 use symphonia::core::audio::{Audio, GenericAudioBufferRef};
 use symphonia::core::codecs::audio::AudioDecoderOptions;
 use symphonia::core::errors::Error as SymError;
@@ -199,7 +200,7 @@ pub fn fingerprint_pcm(pcm: &PcmMono) -> Result<Fingerprint, FingerprintError> {
     let compressor = FingerprintCompressor::from(&config);
     let compressed = compressor.compress(printer.fingerprint());
     let hash = blake3::hash(&compressed).to_hex().to_string();
-    let base64 = base64::engine::general_purpose::STANDARD.encode(&compressed);
+    let base64 = URL_SAFE_NO_PAD.encode(&compressed);
 
     Ok(Fingerprint { compressed, base64, hash, duration_s: pcm.duration_s, algo: config.id() })
 }
