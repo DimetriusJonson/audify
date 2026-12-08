@@ -237,7 +237,7 @@ pub fn HomePage(player: Arc<PlayerState>, toasts: Arc<ToastStore>) -> impl IntoV
                             .into_any()
                         }),
                     );
-                    view! { <PagedShelf title="Артисты" total item card_width=144 /> }
+                    view! { <PagedShelf title="Артисты" total item card_width=176 /> }
                 })
             })}
 
@@ -255,7 +255,7 @@ pub fn HomePage(player: Arc<PlayerState>, toasts: Arc<ToastStore>) -> impl IntoV
                             let open = open.clone();
                             view! {
                                 <button
-                                    class="flex w-44 shrink-0 snap-start flex-col items-center justify-center gap-2 rounded-xl border-2 border-dashed border-line py-4 text-sm font-medium text-ink-muted transition-colors hover:border-primary hover:text-primary"
+                                    class="flex h-60 w-44 shrink-0 snap-start flex-col items-center justify-center gap-2 rounded-xl border-2 border-dashed border-line text-sm font-medium text-ink-muted transition-colors hover:border-primary hover:text-primary"
                                     on:click=move |_| open()
                                 >
                                     <svg class="h-6 w-6" viewBox="0 0 24 24" fill="none" stroke="currentColor"

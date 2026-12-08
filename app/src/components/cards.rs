@@ -109,6 +109,11 @@ fn CardPlayButton(player: Arc<PlayerState>, queue: CardQueue) -> impl IntoView {
     }
 }
 
+/// Fixed height of the text block under a card's cover, so every card on a
+/// shelf — album, artist, playlist — ends up exactly the same size regardless
+/// of how many metadata lines it has.
+const CARD_TEXT_H: &str = "h-14";
+
 #[component]
 pub fn AlbumCard(album: AlbumWithArtist, player: Arc<PlayerState>) -> impl IntoView {
     let title = album.title.clone();
@@ -126,13 +131,15 @@ pub fn AlbumCard(album: AlbumWithArtist, player: Arc<PlayerState>) -> impl IntoV
                 </A>
                 <CardPlayButton player=player queue=CardQueue::Album(album.id) />
             </div>
-            <a href=format!("/albums/{}", album.id) class="mt-2 block truncate text-sm font-medium text-ink hover:text-primary">
-                {title}
-            </a>
-            <a href=format!("/artists/{}", album.artist_id) class="block truncate text-xs text-ink-muted hover:text-primary">
-                {album.artist_name.clone()}
-            </a>
-            {album.year.map(|year| view! { <span class="text-xs text-ink-faint">{year.to_string()}</span> })}
+            <div class={format!("mt-2 overflow-hidden {}", CARD_TEXT_H)}>
+                <a href=format!("/albums/{}", album.id) class="block truncate text-sm font-medium text-ink hover:text-primary">
+                    {title}
+                </a>
+                <a href=format!("/artists/{}", album.artist_id) class="block truncate text-xs text-ink-muted hover:text-primary">
+                    {album.artist_name.clone()}
+                </a>
+                {album.year.map(|year| view! { <span class="block truncate text-xs text-ink-faint">{year.to_string()}</span> })}
+            </div>
         </div>
     }
 }
@@ -140,7 +147,7 @@ pub fn AlbumCard(album: AlbumWithArtist, player: Arc<PlayerState>) -> impl IntoV
 #[component]
 pub fn ArtistCard(artist: ArtistWithCounts, player: Arc<PlayerState>) -> impl IntoView {
     view! {
-        <a href=format!("/artists/{}", artist.id) class="w-36 shrink-0 snap-start text-center">
+        <a href=format!("/artists/{}", artist.id) class="w-44 shrink-0 snap-start text-center">
             <div class="relative">
                 <Cover
                     kind="artist"
@@ -150,12 +157,14 @@ pub fn ArtistCard(artist: ArtistWithCounts, player: Arc<PlayerState>) -> impl In
                 />
                 <CardPlayButton player=player queue=CardQueue::Artist(artist.id) />
             </div>
-            <span class="mt-2 block truncate text-sm font-medium text-ink hover:text-primary">
-                {artist.name.clone()}
-            </span>
-            <span class="block truncate text-xs text-ink-muted">
-                {artist.track_count.to_string()} " тр."
-            </span>
+            <div class={format!("mt-2 overflow-hidden {}", CARD_TEXT_H)}>
+                <span class="block truncate text-sm font-medium text-ink hover:text-primary">
+                    {artist.name.clone()}
+                </span>
+                <span class="block truncate text-xs text-ink-muted">
+                    {artist.track_count.to_string()} " тр."
+                </span>
+            </div>
         </a>
     }
 }
@@ -173,12 +182,14 @@ pub fn PlaylistCard(playlist: PlaylistSummary, player: Arc<PlayerState>) -> impl
                 />
                 <CardPlayButton player=player queue=CardQueue::Playlist(playlist.id) />
             </div>
-            <span class="mt-2 block truncate text-sm font-medium text-ink hover:text-primary">
-                {playlist.title.clone()}
-            </span>
-            <span class="block text-xs text-ink-muted">
-                {playlist.track_count.to_string()} " треков"
-            </span>
+            <div class={format!("mt-2 overflow-hidden {}", CARD_TEXT_H)}>
+                <span class="block truncate text-sm font-medium text-ink hover:text-primary">
+                    {playlist.title.clone()}
+                </span>
+                <span class="block text-xs text-ink-muted">
+                    {playlist.track_count.to_string()} " треков"
+                </span>
+            </div>
         </a>
     }
 }
