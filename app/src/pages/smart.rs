@@ -47,7 +47,12 @@ pub fn SmartIndexPage(
     let (data, set_data) = signal(Option::<SmartIndex>::None);
     let (error, set_error) = signal(Option::<String>::None);
 
+    // Refetch when the activity changes *and* whenever an analysis job
+    // settles — otherwise preset counts/availability stay frozen at whatever
+    // the library looked like when the page was opened.
+    let finished = analysis.finished();
     Effect::new(move |_| {
+        let _settle = finished.get();
         let set_data = set_data;
         let set_error = set_error;
         // The selected activity personalizes suggestions and counters (№23).
@@ -65,6 +70,8 @@ pub fn SmartIndexPage(
 
     let now_player = player.clone();
     let now_toasts = toasts.clone();
+    // Copyable signal handle for the live analysis banner (re-renders on its own).
+    let now_status = analysis.status();
 
     view! {
         <div class="fade-in flex flex-col gap-8">
@@ -83,7 +90,6 @@ pub fn SmartIndexPage(
                     None => view! { <Spinner /> }.into_any(),
                     Some(index) => {
                         let suggestion = index.suggestion.clone();
-                        let counters = index.analysis;
                         let presets = index.presets.clone();
 
                         // Chips занятий: сохраняют выбор и ведут на пресет.
@@ -183,12 +189,17 @@ pub fn SmartIndexPage(
                                 <AnalysisProgress analysis=analysis.clone() toasts=toasts.clone() />
 
                                 // Баннер «идёт анализ» — подборки предварительные.
-                                {(counters.pending > 0 && counters.done < 20).then(|| view! {
-                                    <p class="rounded-xl border border-line bg-surface-alt px-4 py-3 text-sm text-ink-muted">
-                                        "Идёт анализ: " {counters.done} " из " {counters.total}
-                                        " — подборки собираются по метаданным и станут точнее по мере анализа."
-                                    </p>
-                                })}
+                                // Live counters, not the page-load snapshot: the
+                                // banner has to disappear when analysis settles.
+                                {move || {
+                                    let s = now_status.get()?;
+                                    (s.pending > 0 && s.done < 20).then(|| view! {
+                                        <p class="rounded-xl border border-line bg-surface-alt px-4 py-3 text-sm text-ink-muted">
+                                            "Идёт анализ: " {s.done} " из " {s.total}
+                                            " — подборки собираются по метаданным и станут точнее по мере анализа."
+                                        </p>
+                                    })
+                                }}
                             </>
                         }
                         .into_any()

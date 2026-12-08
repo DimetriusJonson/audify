@@ -998,6 +998,16 @@ pub struct AnalysisStore {
     /// The shared `/api/events` connection (CODE_REVIEW №25). Created by the
     /// app and handed to both stores so only one connection is ever open.
     events: Arc<SharedEvents>,
+    /// Stamp of the newest [`Self::refresh_status`] request, and the stamp of
+    /// the newest response applied to `status`. A slow in-flight response
+    /// must never overwrite a newer one — otherwise a refresh fired while
+    /// the job was still running can land *after* the done-refresh and pin
+    /// the UI at "running" forever (no further frames ever arrive).
+    refresh_seq: std::sync::atomic::AtomicU64,
+    applied_seq: std::sync::atomic::AtomicU64,
+    /// Bumped whenever any job reaches a terminal state, so pages showing
+    /// analysis-derived data (the smart index) can resync themselves.
+    finished: RwSignal<u64>,
 }
 
 impl AnalysisStore {
@@ -1007,6 +1017,9 @@ impl AnalysisStore {
             pinned: RwSignal::new(None),
             status: RwSignal::new(None),
             events,
+            refresh_seq: std::sync::atomic::AtomicU64::new(0),
+            applied_seq: std::sync::atomic::AtomicU64::new(0),
+            finished: RwSignal::new(0),
         }
     }
 
@@ -1029,12 +1042,26 @@ impl AnalysisStore {
         self.status
     }
 
+    /// Bumped when an analysis job settles — resync trigger for pages whose
+    /// data is derived from the analysis state.
+    pub fn finished(&self) -> RwSignal<u64> {
+        self.finished
+    }
+
     /// Fetches the library-wide counters (fire and forget on failure).
-    pub fn refresh_status(&self) {
-        let status = self.status;
+    /// Responses are applied monotonically by request stamp, so an older
+    /// response arriving late can never overwrite a fresher one.
+    pub fn refresh_status(self: &Arc<Self>) {
+        use std::sync::atomic::Ordering::Relaxed;
+        let me = Arc::clone(self);
+        let status = me.status;
+        let seq = me.refresh_seq.fetch_add(1, Relaxed) + 1;
         wasm_bindgen_futures::spawn_local(async move {
             if let Ok(counts) = api::analysis_status().await {
-                status.set(Some(counts));
+                if seq >= me.applied_seq.load(Relaxed) {
+                    me.applied_seq.store(seq, Relaxed);
+                    status.set(Some(counts));
+                }
             }
         });
     }
@@ -1086,6 +1113,8 @@ impl AnalysisStore {
                     _ => {}
                 }
                 me.refresh_status();
+                // Let data-derived pages (e.g. the smart index) resync.
+                me.finished.update(|g| *g += 1);
                 if pinned.get_untracked().is_some_and(|p| p.id == job.id) {
                     let job_id = job.id;
                     wasm_bindgen_futures::spawn_local(async move {

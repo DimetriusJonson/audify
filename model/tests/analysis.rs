@@ -91,6 +91,72 @@ async fn imported_track_gets_analyzed() {
     assert!(features.duration_analyzed_ms.unwrap() > 0);
 }
 
+/// Bug report: after "Переанализировать" the analysis finishes, but the job
+/// (and therefore the UI) still shows it running. Reproduces the whole flow:
+/// import → initial analysis → forced re-analysis of the entire library.
+#[tokio::test]
+async fn forced_reanalysis_job_reaches_done() {
+    let paths = temp_paths("force");
+    let source = paths.data_dir.join("source");
+    std::fs::create_dir_all(&source).unwrap();
+    for i in 0..3 {
+        // Different length per file: identical files share a hash and the
+        // importer would deduplicate them into one track.
+        write_wav(&source.join(format!("song{i}.wav")), 1 + i);
+    }
+
+    let pool = db::create_pool(&paths).await.unwrap();
+    let analysis =
+        std::sync::Arc::new(model::analysis::AnalysisManager::new(pool.clone(), paths.clone()));
+    let importer =
+        model::importer::ImportManager::new(pool.clone(), paths.clone(), analysis.clone());
+    let job = importer.start(&source.display().to_string()).await.unwrap();
+
+    for _ in 0..400 {
+        let job = model::repo::imports::get_job(&pool, job.id).await.unwrap();
+        if !job.is_active() {
+            break;
+        }
+        tokio::time::sleep(std::time::Duration::from_millis(25)).await;
+    }
+
+    // The import-triggered analysis must drain first.
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(20);
+    loop {
+        let counts = model::repo::analysis::status_counts(&pool, model::analysis::ANALYSIS_VERSION)
+            .await
+            .unwrap();
+        if counts.pending == 0 && counts.done == 3 {
+            break;
+        }
+        assert!(std::time::Instant::now() < deadline, "initial analysis stuck: {counts:?}");
+        tokio::time::sleep(std::time::Duration::from_millis(50)).await;
+    }
+    assert!(
+        model::repo::analysis::active_job(&pool).await.unwrap().is_none(),
+        "initial analysis job never finished"
+    );
+
+    // «Переанализировать»: force the whole library again.
+    let job = analysis.start("manual", &[], true).await.unwrap();
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(20);
+    let job = loop {
+        let job = model::repo::analysis::get_job(&pool, job.id).await.unwrap();
+        if !job.is_active() {
+            break job;
+        }
+        assert!(std::time::Instant::now() < deadline, "re-analysis job stuck: {job:?}");
+        tokio::time::sleep(std::time::Duration::from_millis(50)).await;
+    };
+    assert_eq!(job.status, "done", "re-analysis job ended as {:?}", job.status);
+
+    let counts = model::repo::analysis::status_counts(&pool, model::analysis::ANALYSIS_VERSION)
+        .await
+        .unwrap();
+    assert_eq!(counts.pending, 0, "backlog not drained: {counts:?}");
+    assert!(model::repo::analysis::active_job(&pool).await.unwrap().is_none());
+}
+
 /// CODE_REVIEW №4: locked `pending`/`running` rows must be reported in their
 /// own `locked` counter and must not inflate the worker `pending` backlog.
 #[tokio::test]
