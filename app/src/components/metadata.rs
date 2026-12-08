@@ -455,7 +455,7 @@ fn ToggleRow(
                 type="checkbox"
                 class="mt-0.5 h-4 w-4 accent-primary"
                 prop:checked=checked
-                disabled
+                disabled=disabled
                 on:change=move |e| on_toggle(event_target_checked(&e))
             />
             <span>
@@ -488,7 +488,7 @@ fn SliderRow(
                 prop:max=max
                 prop:step=0.05
                 prop:value=value
-                disabled
+                disabled=disabled
                 on:input=move |e| {
                     if let Some(v) = event_target_value(&e).parse::<f64>().ok() {
                         on_change(v);
