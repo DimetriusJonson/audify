@@ -12,6 +12,7 @@ use crate::components::import::ImportProgress;
 use crate::components::layout::Header;
 use crate::components::player::PlayerPanel;
 use crate::components::toast::ToastHost;
+use crate::components::ui::BackButton;
 use crate::pages::album::AlbumPage;
 use crate::pages::artist::ArtistPage;
 use crate::pages::home::HomePage;
@@ -59,6 +60,7 @@ pub fn App() -> impl IntoView {
 
                 <main class="min-h-0 flex-1 overflow-y-auto">
                     <div class="mx-auto w-full max-w-6xl px-4 py-8 md:px-6">
+                        <BackUnlessHome />
                         <Routes fallback=NotFound>
                             <Route path=path!("/") view=HomePageView />
                             <ParentRoute path=path!("/artists") view=Outlet>
@@ -153,6 +155,16 @@ fn SmartPlaylistPageView() -> impl IntoView {
     // Reactive: re-renders when `:key` changes.
     let key = Memo::new(move |_| params.get().get("key").unwrap_or_default());
     view! { <SmartPlaylistPage player=s.player toasts=s.toasts key=key /> }
+}
+
+/// Renders the "Назад" button on every page except the home one, right above
+/// the routed content.
+#[component]
+fn BackUnlessHome() -> impl IntoView {
+    let pathname = leptos_router::hooks::use_location().pathname;
+    view! {
+        {move || (pathname.get() != "/").then(|| view! { <BackButton /> })}
+    }
 }
 
 #[component]

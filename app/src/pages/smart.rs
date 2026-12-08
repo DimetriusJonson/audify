@@ -359,11 +359,6 @@ pub fn SmartPlaylistPage(
                 view! {
                     <>
                         <div class="flex flex-col gap-4">
-                            <div class="flex flex-wrap items-center gap-2">
-                                <A href="/smart" attr:class="text-sm font-medium text-primary hover:text-primary-hover">
-                                    "← Умные плейлисты"
-                                </A>
-                            </div>
                             <div>
                                 <h1 class="text-3xl font-bold text-ink sm:text-4xl">{title.clone()}</h1>
                                 <p class="mt-1 text-sm text-ink-muted">{description.clone()}</p>

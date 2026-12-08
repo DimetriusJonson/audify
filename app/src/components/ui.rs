@@ -22,6 +22,33 @@ pub fn IconButton(
     }
 }
 
+/// "Назад" button for the pages: steps back through the browser history. In-app
+/// navigations push history entries, so one click returns to the previous page.
+#[component]
+pub fn BackButton() -> impl IntoView {
+    let on_click = move |_| {
+        if let Some(window) = web_sys::window()
+            && let Ok(history) = window.history()
+        {
+            let _ = history.back();
+        }
+    };
+    view! {
+        <button
+            class="mb-4 inline-flex items-center gap-1.5 rounded-lg border border-line px-3 py-1.5 text-sm font-medium text-ink-muted transition-colors hover:bg-surface-alt hover:text-ink"
+            aria-label="Назад"
+            on:click=on_click
+        >
+            <svg class="h-4 w-4" viewBox="0 0 24 24" fill="none" stroke="currentColor"
+                 stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                <path d="M19 12H5"/>
+                <path d="M12 19l-7-7 7-7"/>
+            </svg>
+            "Назад"
+        </button>
+    }
+}
+
 #[component]
 pub fn Spinner() -> impl IntoView {
     view! {
