@@ -4,6 +4,9 @@ use std::sync::Arc;
 
 use leptos::prelude::*;
 use leptos_router::components::A;
+use send_wrapper::SendWrapper;
+use wasm_bindgen::closure::Closure;
+use wasm_bindgen::JsCast;
 
 use crate::api::{self, AlbumWithArtist, ArtistWithCounts, PlaylistSummary};
 use crate::components::cover::Cover;
@@ -217,6 +220,133 @@ pub fn Section(
                 })}
             </div>
             <CardShelf>{children()}</CardShelf>
+        </section>
+    }
+}
+
+/// Gap between cards (`gap-4`), in CSS pixels.
+const SHELF_GAP_PX: f64 = 16.0;
+
+/// A shelf limited to two rows of cards, with "‹" / "›" paging buttons at the
+/// right of the title. The page capacity is derived from the shelf's rendered
+/// width, so exactly two rows stay visible at any window width; the arrows
+/// page through the remaining cards.
+#[component]
+pub fn PagedShelf(
+    title: &'static str,
+    /// Total number of cards on the shelf.
+    total: usize,
+    /// Builds the card for item `i`; called once per visible card. Wrapped in
+    /// a `SendWrapper` because the builders capture the (non-`Sync`) player.
+    item: SendWrapper<Arc<dyn Fn(usize) -> AnyView>>,
+    /// Width of one card in CSS pixels (`w-44` = 176, `w-36` = 144).
+    #[prop(optional)]
+    card_width: u32,
+) -> impl IntoView {
+    let card_width = if card_width == 0 { 176 } else { card_width };
+    let (page, set_page) = signal(0usize);
+    // Provisional until the first measurement below corrects it.
+    let (per_page, set_per_page) = signal(10usize);
+    let shelf = NodeRef::<leptos::html::Div>::new();
+
+    // How many cards fit into two rows at the shelf's current width.
+    let measure = move || {
+        let Some(el) = shelf.get() else { return };
+        let width = el.client_width() as f64;
+        if width <= 0.0 {
+            return;
+        }
+        let cols = ((width + SHELF_GAP_PX) / (card_width as f64 + SHELF_GAP_PX))
+            .floor()
+            .max(1.0);
+        let capacity = (cols * 2.0) as usize;
+        if per_page.get_untracked() != capacity {
+            set_per_page.set(capacity);
+        }
+        // Keep the current page inside the (now differently sized) pages.
+        let pages = total.div_ceil(capacity).max(1);
+        if page.get_untracked() >= pages {
+            set_page.set(pages - 1);
+        }
+    };
+
+    // The observer lives in a slot so `on_cleanup` below can disconnect it
+    // when this shelf is destroyed (the JS callback stays alive through the
+    // observer's own reference).
+    let observer_slot: Arc<std::sync::Mutex<Option<web_sys::ResizeObserver>>> =
+        Arc::new(std::sync::Mutex::new(None));
+    let slot_for_effect = Arc::clone(&observer_slot);
+
+    Effect::new(move |_| {
+        let Some(el) = shelf.get() else { return };
+        measure();
+        let cb = Closure::wrap(Box::new(move |_entries: js_sys::Array| {
+            measure();
+        }) as Box<dyn FnMut(js_sys::Array)>);
+        let Ok(function) = cb.into_js_value().dyn_into::<js_sys::Function>() else {
+            return;
+        };
+        if let Ok(observer) = web_sys::ResizeObserver::new(&function) {
+            let _ = observer.observe(&el);
+            *slot_for_effect.lock().unwrap_or_else(|e| e.into_inner()) = Some(observer);
+        }
+    });
+
+    let slot_for_cleanup = Arc::clone(&observer_slot);
+    on_cleanup(move || {
+        if let Some(observer) = slot_for_cleanup.lock().unwrap_or_else(|e| e.into_inner()).take() {
+            observer.disconnect();
+        }
+    });
+
+    // The disabled predicates are built outside `view!` on purpose: a `>`
+    // inside an attribute expression (e.g. `>= total`) would terminate the
+    // tag early in the RSX parser and leak the rest as text.
+    let prev_disabled = move || page.get() == 0;
+    let next_disabled = move || {
+        let next_start = (page.get() + 1) * per_page.get();
+        next_start >= total
+    };
+
+    view! {
+        <section>
+            <div class="mb-3 flex items-center justify-between">
+                <h2 class="text-xl font-semibold text-ink">{title}</h2>
+                <div class="flex items-center gap-1">
+                    <button
+                        class="inline-flex h-8 w-8 items-center justify-center rounded-lg border border-line text-ink-muted transition-colors hover:bg-surface-alt hover:text-ink disabled:pointer-events-none disabled:opacity-40"
+                        title="Предыдущая страница"
+                        aria-label="Предыдущая страница"
+                        disabled=prev_disabled
+                        on:click=move |_| set_page.update(|p| *p = p.saturating_sub(1))
+                    >
+                        <svg class="h-4 w-4" viewBox="0 0 24 24" fill="none" stroke="currentColor"
+                             stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                            <path d="M15 18l-6-6 6-6"/>
+                        </svg>
+                    </button>
+                    <button
+                        class="inline-flex h-8 w-8 items-center justify-center rounded-lg border border-line text-ink-muted transition-colors hover:bg-surface-alt hover:text-ink disabled:pointer-events-none disabled:opacity-40"
+                        title="Следующая страница"
+                        aria-label="Следующая страница"
+                        disabled=next_disabled
+                        on:click=move |_| set_page.update(|p| *p += 1)
+                    >
+                        <svg class="h-4 w-4" viewBox="0 0 24 24" fill="none" stroke="currentColor"
+                             stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                            <path d="M9 18l6-6-6-6"/>
+                        </svg>
+                    </button>
+                </div>
+            </div>
+            <div node_ref=shelf class="flex flex-wrap gap-4">
+                {move || {
+                    let capacity = per_page.get();
+                    let start = page.get().saturating_mul(capacity);
+                    let end = (start + capacity).min(total);
+                    (start..end).map(|i| item(i)).collect_view()
+                }}
+            </div>
         </section>
     }
 }

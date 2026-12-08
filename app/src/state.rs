@@ -278,6 +278,10 @@ pub struct PlayerState {
     pub panel_visible: RwSignal<bool>,
     pub panel_x: RwSignal<i32>,
     pub panel_y: RwSignal<i32>,
+    /// Bumped every time a `played` report reaches the server, so pages showing
+    /// play-history-derived data (e.g. the home «Недавние» shelf) can refresh
+    /// without a manual reload.
+    pub history_version: RwSignal<u32>,
     audio: OnceLock<SendWrapper<HtmlAudioElement>>,
     /// Tracks whose `played` hit already went out this session.
     reported: Mutex<std::collections::HashSet<i64>>,
@@ -320,6 +324,7 @@ impl PlayerState {
             panel_visible: RwSignal::new(false),
             panel_x: RwSignal::new(panel_x),
             panel_y: RwSignal::new(panel_y),
+            history_version: RwSignal::new(0),
             audio: OnceLock::new(),
             reported: Mutex::new(std::collections::HashSet::new()),
             me: OnceLock::new(),
@@ -713,6 +718,8 @@ impl PlayerState {
                     Some(source.source()),
                 )
                 .await;
+                // Notify the pages that show play-history data to refresh.
+                me.history_version.update(|v| *v += 1);
             });
         });
     }

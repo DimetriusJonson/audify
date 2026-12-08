@@ -2,12 +2,14 @@
 
 use std::sync::Arc;
 
+use send_wrapper::SendWrapper;
+
 use leptos::prelude::*;
 
 use crate::api::{self, ArtistWithCounts, PlaylistSummary, RecentPlayed, SmartIndex};
-use crate::components::cards::{AlbumCard, ArtistCard, CardShelf, PlaylistCard, Section};
+use crate::components::cards::{AlbumCard, ArtistCard, PagedShelf, PlaylistCard, Section};
 use crate::components::smart::{PresetCard, play_smart, preset_icon, stored_activity};
-use crate::components::ui::{EmptyState, SectionTitle, Spinner};
+use crate::components::ui::{EmptyState, Spinner};
 use crate::state::{PlayerState, ToastStore};
 
 /// The home-page shelf: the "right now" suggestion plus a few preset cards.
@@ -101,10 +103,14 @@ pub fn HomePage(player: Arc<PlayerState>, toasts: Arc<ToastStore>) -> impl IntoV
     let (error, set_error) = signal(false);
     let (reload, set_reload) = signal(0u32);
 
+    // Also depends on `player.history_version`: every reported listen bumps it,
+    // so «Недавние» refreshes as soon as a track starts playing — no reload.
+    let history_player = player.clone();
     Effect::new(move |_| {
         let (set_recent, set_artists, set_playlists, set_error) =
             (set_recent, set_artists, set_playlists, set_error);
         let _ = reload.get();
+        let _ = history_player.history_version.get();
         wasm_bindgen_futures::spawn_local(async move {
             if let Ok(list) = api::recent(12).await {
                 set_recent.set(Some(list));
@@ -189,24 +195,29 @@ pub fn HomePage(player: Arc<PlayerState>, toasts: Arc<ToastStore>) -> impl IntoV
                     }
                 }
                 Some(recent) => {
-                    // All three kinds share one wrapped row. Cards are collected
-                    // up front: a component's children get wrapped in a `move`
-                    // closure, which would otherwise capture `recent_player` out
-                    // of the outer reactive closure and break FnMut.
-                    let mut cards: Vec<AnyView> = Vec::new();
-                    cards.extend(recent.albums.iter().cloned()
-                        .map(|album| view! { <AlbumCard album player=recent_player.clone() /> }.into_any()));
-                    cards.extend(recent.artists.iter().cloned()
-                        .map(|artist| view! { <ArtistCard artist player=recent_player.clone() /> }.into_any()));
-                    cards.extend(recent.playlists.iter().cloned()
-                        .map(|playlist| view! { <PlaylistCard playlist player=recent_player.clone() /> }.into_any()));
-                    view! {
-                        <section>
-                            <SectionTitle>"Недавние"</SectionTitle>
-                            <CardShelf wrap=true>{cards.into_iter().collect_view()}</CardShelf>
-                        </section>
-                    }
-                    .into_any()
+                    // Cards are built on demand, one per visible slot: the shelf
+                    // keeps at most two rows on screen and pages through the
+                    // rest with its ‹ / › buttons. Each builder needs its own
+                    // owned handle of the shared player.
+                    let (albums, artists, playlists) =
+                        (recent.albums.clone(), recent.artists.clone(), recent.playlists.clone());
+                    let total = albums.len() + artists.len() + playlists.len();
+                    let shelf_player = recent_player.clone();
+                    let item: SendWrapper<Arc<dyn Fn(usize) -> AnyView>> = SendWrapper::new(
+                        Arc::new(move |i| {
+                            let player = shelf_player.clone();
+                            if i < albums.len() {
+                                view! { <AlbumCard album=albums[i].clone() player /> }.into_any()
+                            } else if i < albums.len() + artists.len() {
+                                let artist = artists[i - albums.len()].clone();
+                                view! { <ArtistCard artist player /> }.into_any()
+                            } else {
+                                let playlist = playlists[i - albums.len() - artists.len()].clone();
+                                view! { <PlaylistCard playlist player /> }.into_any()
+                            }
+                        }),
+                    );
+                    view! { <PagedShelf title="Недавние" total item card_width=176 /> }.into_any()
                 }
             }}
 
@@ -214,45 +225,54 @@ pub fn HomePage(player: Arc<PlayerState>, toasts: Arc<ToastStore>) -> impl IntoV
 
             {move || artists.get().and_then(|list| {
                 (!list.is_empty()).then(|| {
-                    // Collected up front so the component-children `move`
-                    // closure does not capture `artists_player` out of the
-                    // outer reactive closure.
-                    let cards = list.into_iter()
-                        .map(|artist| view! { <ArtistCard artist player=artists_player.clone() /> })
-                        .collect_view();
-                    view! {
-                        <Section title="Артисты">{cards}</Section>
-                    }
+                    // Two rows of artist cards, paged with ‹ / ›; each builder
+                    // gets its own owned handle of the player and of the list.
+                    let total = list.len();
+                    let player = artists_player.clone();
+                    let item: SendWrapper<Arc<dyn Fn(usize) -> AnyView>> = SendWrapper::new(
+                        Arc::new(move |i| {
+                            view! {
+                                <ArtistCard artist=list[i].clone() player=player.clone() />
+                            }
+                            .into_any()
+                        }),
+                    );
+                    view! { <PagedShelf title="Артисты" total item card_width=144 /> }
                 })
             })}
 
             {move || {
-                // The inner shelf closure is stored reactively, so it needs its
-                // own owned handle of the player and of the dialog opener.
-                let cards_player = playlists_player.clone();
+                // The "new playlist" tile is always the first card, so it stays
+                // on the first page; the shelf closure needs its own owned
+                // handles of the player and of the dialog opener.
+                let list: Vec<PlaylistSummary> = playlists.get().unwrap_or_default();
+                let total = list.len() + 1;
                 let open = open_for_playlists.clone();
-                Some(view! {
-                    <Section title="Плейлисты">
-                        <button
-                            class="flex w-44 shrink-0 snap-start flex-col items-center justify-center gap-2 rounded-xl border-2 border-dashed border-line py-4 text-sm font-medium text-ink-muted transition-colors hover:border-primary hover:text-primary"
-                            on:click=move |_| open()
-                        >
-                            <svg class="h-6 w-6" viewBox="0 0 24 24" fill="none" stroke="currentColor"
-                                 stroke-width="2" stroke-linecap="round">
-                                <path d="M12 5v14M5 12h14"/>
-                            </svg>
-                            "Новый плейлист"
-                        </button>
-                        {move || {
-                            playlists
-                                .get()
-                                .unwrap_or_default()
-                                .into_iter()
-                                .map(|playlist| view! { <PlaylistCard playlist player=cards_player.clone() /> })
-                                .collect_view()
-                        }}
-                    </Section>
-                })
+                let cards_player = playlists_player.clone();
+                let item: SendWrapper<Arc<dyn Fn(usize) -> AnyView>> = SendWrapper::new(
+                    Arc::new(move |i| {
+                        if i == 0 {
+                            let open = open.clone();
+                            view! {
+                                <button
+                                    class="flex w-44 shrink-0 snap-start flex-col items-center justify-center gap-2 rounded-xl border-2 border-dashed border-line py-4 text-sm font-medium text-ink-muted transition-colors hover:border-primary hover:text-primary"
+                                    on:click=move |_| open()
+                                >
+                                    <svg class="h-6 w-6" viewBox="0 0 24 24" fill="none" stroke="currentColor"
+                                         stroke-width="2" stroke-linecap="round">
+                                        <path d="M12 5v14M5 12h14"/>
+                                    </svg>
+                                    "Новый плейлист"
+                                </button>
+                            }
+                            .into_any()
+                        } else {
+                            let playlist = list[i - 1].clone();
+                            view! { <PlaylistCard playlist player=cards_player.clone() /> }.into_any()
+                        }
+                    }),
+                );
+                Some(view! { <PagedShelf title="Плейлисты" total item card_width=176 /> })
             }}
         </div>
     }
