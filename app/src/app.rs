@@ -45,6 +45,7 @@ pub fn App() -> impl IntoView {
             toasts: toasts.clone(),
             dialog: dialog.clone(),
             analysis: analysis.clone(),
+            imports: imports.clone(),
         })
     });
 
@@ -106,12 +107,13 @@ pub struct Stores {
     pub toasts: Arc<ToastStore>,
     pub dialog: Arc<CreatePlaylistStore>,
     pub analysis: Arc<AnalysisStore>,
+    pub imports: Arc<ImportStore>,
 }
 
 #[component]
 fn HomePageView() -> impl IntoView {
     let s = stores();
-    view! { <HomePage player=s.player toasts=s.toasts /> }
+    view! { <HomePage player=s.player toasts=s.toasts imports=s.imports /> }
 }
 
 #[component]

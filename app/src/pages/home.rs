@@ -10,7 +10,7 @@ use crate::api::{self, ArtistWithCounts, PlaylistSummary, RecentPlayed, SmartInd
 use crate::components::cards::{AlbumCard, ArtistCard, PagedShelf, PlaylistCard, Section};
 use crate::components::smart::{PresetCard, play_smart, preset_icon, stored_activity};
 use crate::components::ui::{EmptyState, Spinner};
-use crate::state::{PlayerState, ToastStore};
+use crate::state::{ImportStore, PlayerState, ToastStore};
 
 /// The home-page shelf: the "right now" suggestion plus a few preset cards.
 /// Hidden entirely when the smart index cannot be fetched (empty library).
@@ -93,7 +93,11 @@ fn SmartShelf(player: Arc<PlayerState>, toasts: Arc<ToastStore>) -> impl IntoVie
 }
 
 #[component]
-pub fn HomePage(player: Arc<PlayerState>, toasts: Arc<ToastStore>) -> impl IntoView {
+pub fn HomePage(
+    player: Arc<PlayerState>,
+    toasts: Arc<ToastStore>,
+    imports: Arc<ImportStore>,
+) -> impl IntoView {
     let (recent, set_recent) = signal(Option::<RecentPlayed>::None);
     let (artists, set_artists) = signal(Option::<Vec<ArtistWithCounts>>::None);
     let (playlists, set_playlists) = signal(Option::<Vec<PlaylistSummary>>::None);
@@ -105,12 +109,16 @@ pub fn HomePage(player: Arc<PlayerState>, toasts: Arc<ToastStore>) -> impl IntoV
 
     // Also depends on `player.history_version`: every reported listen bumps it,
     // so «Недавние» refreshes as soon as a track starts playing — no reload.
+    // And on `imports.finished()`: a completed import bumps it, so the artists
+    // and playlists shelves refresh right after the import settles.
     let history_player = player.clone();
+    let import_store = imports.clone();
     Effect::new(move |_| {
         let (set_recent, set_artists, set_playlists, set_error) =
             (set_recent, set_artists, set_playlists, set_error);
         let _ = reload.get();
         let _ = history_player.history_version.get();
+        let _ = import_store.finished().get();
         wasm_bindgen_futures::spawn_local(async move {
             if let Ok(list) = api::recent(12).await {
                 set_recent.set(Some(list));

@@ -888,17 +888,32 @@ pub struct ImportStore {
     pinned: RwSignal<Option<ImportJob>>,
     /// The shared `/api/events` connection (CODE_REVIEW №25).
     events: Arc<SharedEvents>,
+    /// Bumped whenever an import job reaches a terminal state, so pages showing
+    /// library-derived data (the home shelves) can refresh without a manual
+    /// reload. Mirrors [`AnalysisStore::finished`].
+    finished: RwSignal<u64>,
 }
 
 impl ImportStore {
     /// `events` is the app-wide shared SSE connection (the same handle the
     /// analysis store holds), so only one connection is ever open.
     pub fn new(events: Arc<SharedEvents>) -> Self {
-        ImportStore { jobs: RwSignal::new(Vec::new()), pinned: RwSignal::new(None), events }
+        ImportStore {
+            jobs: RwSignal::new(Vec::new()),
+            pinned: RwSignal::new(None),
+            events,
+            finished: RwSignal::new(0),
+        }
     }
 
     pub fn jobs(&self) -> RwSignal<Vec<ImportJob>> {
         self.jobs
+    }
+
+    /// Bumped when an import job settles — resync trigger for pages whose data
+    /// is derived from the library contents (e.g. the home artists shelf).
+    pub fn finished(&self) -> RwSignal<u64> {
+        self.finished
     }
 
     /// The job the progress card shows: the one started from this session,
@@ -916,6 +931,7 @@ impl ImportStore {
     pub fn connect(self: &Arc<Self>, toasts: Arc<ToastStore>) {
         let jobs = self.jobs;
         let pinned = self.pinned;
+        let finished_version = self.finished;
         let events = Arc::clone(&self.events);
         events.on("import", move |e: web_sys::MessageEvent| {
             let Some(data) = e.data().as_string() else {
@@ -958,6 +974,13 @@ impl ImportStore {
 
             if let Some(text) = toast_text {
                 toasts.push(ToastKind::Info, text);
+            }
+
+            // Let library-derived pages (e.g. the home shelves) refresh. A
+            // canceled import counts too: tracks added before the cancel stay
+            // in the library.
+            if finished {
+                finished_version.update(|n| *n += 1);
             }
 
             // When the pinned job finishes, keep the card with its final state
