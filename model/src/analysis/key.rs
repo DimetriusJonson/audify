@@ -101,3 +101,89 @@ pub fn estimate_from_chroma(chroma: &[f64; 12]) -> KeyEstimate {
     let confidence = (margin / 0.15).clamp(0.0, 1.0) * score.clamp(0.0, 1.0);
     KeyEstimate { key: Some(key), mode: Some(mode), confidence: confidence.clamp(0.0, 1.0) }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// Builds a chord chroma: root, third and fifth with classic voice
+    /// weights (root strongest). `third` selects the chord quality.
+    fn chord_chroma(root: u8, third: u8, fifth: u8) -> [f64; 12] {
+        let mut chroma = [0.0f64; 12];
+        chroma[root as usize] = 1.0;
+        chroma[(root + third) as usize % 12] = 0.8;
+        chroma[(root + fifth) as usize % 12] = 0.7;
+        let norm: f64 = (chroma.iter().map(|v| v * v).sum::<f64>()).sqrt();
+        for v in chroma.iter_mut() {
+            *v /= norm;
+        }
+        chroma
+    }
+
+    /// A C-major chord (C E G, root-weighted) is reported as C major.
+    #[test]
+    fn detects_c_major() {
+        let est = estimate_from_chroma(&chord_chroma(0, 4, 7));
+        assert_eq!(est.key, Some(0));
+        assert_eq!(est.mode, Some(0));
+        assert!(est.confidence > 0.0, "confidence {}", est.confidence);
+    }
+
+    /// An A-minor chord (A C E) is reported as A minor — the relative of C
+    /// has the same pitch classes, so only the root weight tells them apart.
+    #[test]
+    fn detects_a_minor() {
+        let est = estimate_from_chroma(&chord_chroma(9, 3, 7));
+        assert_eq!(est.key, Some(9));
+        assert_eq!(est.mode, Some(1));
+    }
+
+    /// Every rotation of a major triad lands on the matching key, major.
+    #[test]
+    fn all_major_rotations() {
+        for root in 0..12u8 {
+            let est = estimate_from_chroma(&chord_chroma(root, 4, 7));
+            assert_eq!(est.key, Some(root as i64), "root {root}");
+            assert_eq!(est.mode, Some(0), "root {root}");
+        }
+    }
+
+    /// A flat (all-equal) chroma carries no pitch information: the best
+    /// correlation is weak and confidence stays low.
+    #[test]
+    fn flat_chroma_has_low_confidence() {
+        let est = estimate_from_chroma(&[1.0f64; 12]);
+        assert!(est.confidence < 0.5, "confidence {}", est.confidence);
+    }
+
+    /// An empty chroma still returns an answer (rotation-invariant profiles
+    /// never match a zero vector) without panicking.
+    #[test]
+    fn zero_chroma_does_not_panic() {
+        let est = estimate_from_chroma(&[0.0f64; 12]);
+        assert!(est.confidence <= 1.0);
+    }
+
+    /// The windowed estimator agrees on a synthetic sustained C-major chord:
+    /// C4 + E4 + G4 + C5 with a slow envelope.
+    #[test]
+    fn estimate_from_signal() {
+        let rate = 22050u32;
+        let seconds = 8;
+        let mut samples = vec![0.0f32; rate as usize * seconds];
+        let freqs = [261.63f64, 329.63, 392.0, 523.25];
+        for (i, s) in samples.iter_mut().enumerate() {
+            let t = i as f64 / rate as f64;
+            let env = (t / 0.2).min(1.0) * (1.0 - t / seconds as f64).max(0.0);
+            let mut v = 0.0;
+            for (n, f) in freqs.iter().enumerate() {
+                v += (2.0 * std::f64::consts::PI * f * t).sin() / (n as f64 + 1.0);
+            }
+            *s = (v * env * 0.3) as f32;
+        }
+        let est = estimate(&samples, rate);
+        let tonic = est.key.expect("a sustained chord has a key");
+        let dist = ((tonic - 0).rem_euclid(12)).min(12 - tonic.rem_euclid(12));
+        assert!(dist <= 2, "tonic {tonic} too far from C");
+    }
+}

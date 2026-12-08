@@ -14,6 +14,11 @@ pub struct QueuedTrack {
     pub path: String,
     /// Best available raw genre tag: track → album → artist.
     pub genre_hint: Option<String>,
+    /// The `attempts` value this claim wrote (CODE_REVIEW №11): the save
+    /// queries carry it so a track that cancel/reset re-queued and another
+    /// worker re-claimed (bumping `attempts`) cannot be overwritten by the
+    /// stale worker's result.
+    pub attempts: i64,
 }
 
 /// Atomically claims the next pending track (`pending → running`).
@@ -38,7 +43,7 @@ pub async fn claim_next(pool: &DbPool, version: i64) -> Result<Option<QueuedTrac
               next_attempt_at, track_id
             LIMIT 1
         )
-        RETURNING track_id
+        RETURNING track_id, attempts
         "#,
     )
     .bind(&now)
@@ -47,9 +52,10 @@ pub async fn claim_next(pool: &DbPool, version: i64) -> Result<Option<QueuedTrac
     .fetch_optional(pool)
     .await?;
 
-    let Some(track_id) = row.map(|r| r.get::<i64, _>("track_id")) else {
+    let Some(track_id) = row.as_ref().map(|r| r.get::<i64, _>("track_id")) else {
         return Ok(None);
     };
+    let attempts = row.map(|r| r.get::<i64, _>("attempts")).unwrap_or(0);
 
     let track = sqlx::query(
         r#"
@@ -70,14 +76,21 @@ pub async fn claim_next(pool: &DbPool, version: i64) -> Result<Option<QueuedTrac
         title: r.get("title"),
         path: r.get("path"),
         genre_hint: r.get("genre_hint"),
+        attempts,
     }))
 }
 
 /// Stores a successful analysis result. `locked` rows are left untouched.
+///
+/// The write only lands while the row is still `running` with the *same*
+/// `attempts` this worker's claim produced (CODE_REVIEW №11): a cancel reset
+/// (or a re-claim by another worker) makes the update a no-op and the result
+/// `false`, so a stale worker can never resurrect a canceled/reset track.
 #[allow(clippy::too_many_arguments)]
 pub async fn save_result(
     pool: &DbPool,
     track_id: i64,
+    attempts: i64,
     version: i64,
     duration_ms: i64,
     bpm: Option<f64>,
@@ -98,9 +111,9 @@ pub async fn save_result(
     genre_family: &str,
     mood_tags: &str,
     activity_tags: &str,
-) -> Result<(), AppError> {
+) -> Result<bool, AppError> {
     let now = now_rfc3339();
-    sqlx::query(
+    let result = sqlx::query(
         r#"
         UPDATE track_analysis
         SET status = 'done', version = ?, error = NULL, next_attempt_at = NULL,
@@ -110,7 +123,7 @@ pub async fn save_result(
             spectral_flatness = ?, onset_rate = ?, duration_analyzed_ms = ?,
             genre_family = ?, mood_tags = ?, activity_tags = ?,
             analyzed_at = ?, updated_at = ?
-        WHERE track_id = ? AND locked = 0
+        WHERE track_id = ? AND locked = 0 AND status = 'running' AND attempts = ?
         "#,
     )
     .bind(version)
@@ -136,87 +149,90 @@ pub async fn save_result(
     .bind(&now)
     .bind(&now)
     .bind(track_id)
+    .bind(attempts)
     .execute(pool)
     .await?;
-    Ok(())
+    Ok(result.rows_affected() > 0)
 }
 
 /// Marks a track as permanently skipped (unsupported codec). Not retried.
+/// Only lands while the row is still this worker's claim (see [`save_result`]).
 pub async fn save_skipped(
     pool: &DbPool,
     track_id: i64,
+    attempts: i64,
     version: i64,
     reason: &str,
-) -> Result<(), AppError> {
+) -> Result<bool, AppError> {
     let now = now_rfc3339();
-    sqlx::query(
+    let result = sqlx::query(
         r#"
         UPDATE track_analysis
         SET status = 'skipped', version = ?, error = ?, updated_at = ?
-        WHERE track_id = ?
+        WHERE track_id = ? AND status = 'running' AND attempts = ?
         "#,
     )
     .bind(version)
     .bind(reason)
     .bind(&now)
     .bind(track_id)
+    .bind(attempts)
     .execute(pool)
     .await?;
-    Ok(())
+    Ok(result.rows_affected() > 0)
 }
 
 /// Records a failed attempt. Before the third failure the track goes back to
 /// `pending` with an exponential retry delay (1 min → 10 min → 1 h); after
 /// that it is terminally `failed`.
-pub async fn save_failed(pool: &DbPool, track_id: i64, error: &str) -> Result<(), AppError> {
+///
+/// `attempts` is the value this worker's claim wrote (claim already bumped
+/// it); the update only lands while the row is still that same claim
+/// (CODE_REVIEW №11), so a stale worker cannot downgrade a re-claimed track.
+pub async fn save_failed(
+    pool: &DbPool,
+    track_id: i64,
+    attempts: i64,
+    error: &str,
+) -> Result<bool, AppError> {
     let now = now_rfc3339();
-    // attempts was already incremented by claim_next.
-    let row = sqlx::query("SELECT attempts FROM track_analysis WHERE track_id = ?")
-        .bind(track_id)
-        .fetch_optional(pool)
-        .await?;
-    let attempts = row.map(|r| r.get::<i64, _>("attempts")).unwrap_or(0);
-
-    if attempts < 3 {
-        let delay_secs = match attempts {
+    // Retry delays keyed off the attempt this claim produced.
+    let (next_status, delay_secs) = if attempts < 3 {
+        let delay = match attempts {
             1 => 60,
             2 => 600,
             _ => 3600,
         };
-        let next = chrono::DateTime::from_timestamp(chrono::Utc::now().timestamp() + delay_secs, 0)
-            .map(|d| d.to_rfc3339_opts(chrono::SecondsFormat::Millis, true))
-            .unwrap_or_else(|| now.clone());
-        sqlx::query(
-            r#"
-            UPDATE track_analysis
-            SET status = 'pending', error = ?, next_attempt_at = ?, updated_at = ?
-            WHERE track_id = ?
-            "#,
-        )
-        .bind(error)
-        .bind(&next)
-        .bind(&now)
-        .bind(track_id)
-        .execute(pool)
-        .await?;
+        ("pending", Some(delay))
     } else {
-        sqlx::query(
-            r#"
-            UPDATE track_analysis
-            SET status = 'failed', error = ?, updated_at = ?
-            WHERE track_id = ?
-            "#,
-        )
-        .bind(error)
-        .bind(&now)
-        .bind(track_id)
-        .execute(pool)
-        .await?;
-    }
-    Ok(())
+        ("failed", None)
+    };
+
+    let next = delay_secs.and_then(|s| {
+        chrono::DateTime::from_timestamp(chrono::Utc::now().timestamp() + s, 0)
+            .map(|d| d.to_rfc3339_opts(chrono::SecondsFormat::Millis, true))
+    });
+    let result = sqlx::query(
+        r#"
+        UPDATE track_analysis
+        SET status = ?, error = ?, next_attempt_at = ?, updated_at = ?
+        WHERE track_id = ? AND status = 'running' AND attempts = ?
+        "#,
+    )
+    .bind(next_status)
+    .bind(error)
+    .bind(&next)
+    .bind(&now)
+    .bind(track_id)
+    .bind(attempts)
+    .execute(pool)
+    .await?;
+    Ok(result.rows_affected() > 0)
 }
 
 /// Adds one processed track to the job counters and updates the current name.
+/// Canceled jobs are frozen: a worker that was mid-track when cancel landed
+/// must not push `processed` past `total` (CODE_REVIEW №11).
 #[allow(clippy::too_many_arguments)]
 pub async fn update_job(
     pool: &DbPool,
@@ -237,7 +253,7 @@ pub async fn update_job(
             skipped = skipped + ?,
             failed = failed + ?,
             current_track = COALESCE(?, current_track)
-        WHERE id = ?
+        WHERE id = ? AND status != 'canceled'
         "#,
     )
     .bind(analyzed)

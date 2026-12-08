@@ -299,12 +299,33 @@ pub async fn analyzed_count(pool: &DbPool, version: i64) -> Result<i64, AppError
 
 /// Saves a generated smart playlist as a regular playlist + its tracks.
 /// Returns the new playlist id.
+///
+/// `track_ids` are deduplicated (first occurrence wins) and validated against
+/// `tracks` up front: a missing id is a 400, not an FK 500, and positions are
+/// contiguous because no row is silently skipped (CODE_REVIEW №14).
 pub async fn save_playlist(
     pool: &DbPool,
     title: &str,
     description: &str,
     track_ids: &[i64],
 ) -> Result<i64, AppError> {
+    let mut seen = std::collections::HashSet::new();
+    let ids: Vec<i64> = track_ids.iter().copied().filter(|id| seen.insert(*id)).collect();
+
+    // Every id must exist; chunked IN-query keeps the placeholder count sane.
+    for chunk in ids.chunks(400) {
+        let placeholders = vec!["?"; chunk.len()].join(",");
+        let sql = format!("SELECT COUNT(*) FROM tracks WHERE id IN ({placeholders})");
+        let mut query = sqlx::query_scalar::<_, i64>(crate::sqlsafe::safe(sql));
+        for id in chunk {
+            query = query.bind(id);
+        }
+        let found = query.fetch_one(pool).await?;
+        if found != chunk.len() as i64 {
+            return Err(AppError::invalid("в списке есть несуществующие id треков"));
+        }
+    }
+
     let now = crate::models::now_rfc3339();
     let mut tx = pool.begin().await?;
 
@@ -317,9 +338,9 @@ pub async fn save_playlist(
             .await?;
     let playlist_id = result.last_insert_rowid();
 
-    for (position, track_id) in track_ids.iter().enumerate() {
+    for (position, track_id) in ids.iter().enumerate() {
         sqlx::query(
-            "INSERT OR IGNORE INTO playlist_tracks (playlist_id, track_id, position) VALUES (?, ?, ?)",
+            "INSERT INTO playlist_tracks (playlist_id, track_id, position) VALUES (?, ?, ?)",
         )
         .bind(playlist_id)
         .bind(track_id)

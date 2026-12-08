@@ -584,6 +584,12 @@ pub async fn mark_played(
     if let Some(source) = source {
         query.push(format!("source={}", urlencoding::encode(source)));
     }
+    // The listener's local time rides along so time-of-day personalization
+    // follows the user, not the server's TZ (CODE_REVIEW №15).
+    let now = js_sys::Date::new_0();
+    query.push(format!("local_hour={}", now.get_hours() as u8));
+    // JS weekday: 0 = Sun … 6 = Sat → 0 = Mon … 6 = Sun.
+    query.push(format!("local_weekday={}", (now.get_day() + 6) % 7));
     if !query.is_empty() {
         path.push('?');
         path.push_str(&query.join("&"));

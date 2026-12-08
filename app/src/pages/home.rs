@@ -173,7 +173,7 @@ pub fn HomePage(player: Arc<PlayerState>, toasts: Arc<ToastStore>) -> impl IntoV
                             view! {
                                 <EmptyState
                                     title="Библиотека пуста"
-                                    hint="Импортируйте музыкальные файлы, чтобы начать. Поддерживаются mp3, flac, ogg, opus, wav, m4a, aac и wma."
+                                    hint="Импортируйте музыкальные файлы, чтобы начать. Поддерживаются mp3, flac, ogg, wav, m4a и aac."
                                 >
                                     <button
                                         class="rounded-lg bg-primary px-4 py-2 font-medium text-primary-ink hover:bg-primary-hover"

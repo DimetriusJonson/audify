@@ -21,7 +21,11 @@ use crate::models::{ImportEvent, ImportJob, now_rfc3339};
 use crate::repo;
 use crate::sanitize::{sanitize_component, unique_path};
 
-const AUDIO_EXTS: &[&str] = &["mp3", "flac", "ogg", "opus", "wav", "m4a", "aac", "wma"];
+/// Extensions the importer accepts. Exactly the codecs the analysis decoder
+/// (symphonia, see `analysis::decode`) can actually process: importing
+/// `opus`/`wma` would create tracks that are never analyzed and never explain
+/// why (CODE_REVIEW №13).
+const AUDIO_EXTS: &[&str] = &["mp3", "flac", "ogg", "wav", "m4a", "aac"];
 
 /// Extensions of sidecar images next to the audio files; they may be album artwork.
 /// Public: the API layer validates user-picked cover files against the same list.

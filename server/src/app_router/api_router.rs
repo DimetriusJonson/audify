@@ -30,6 +30,10 @@ pub struct PlayedQuery {
     pub smart_key: Option<String>,
     /// Where the play originated: album|artist|playlist|smart|library|home.
     pub source: Option<String>,
+    /// The listener's local hour (0–23) and weekday (0 = Mon), so time-of-day
+    /// personalization follows the user, not the server's TZ (CODE_REVIEW №15).
+    pub local_hour: Option<u8>,
+    pub local_weekday: Option<u8>,
 }
 
 #[derive(Deserialize)]
@@ -155,6 +159,8 @@ async fn mark_played(
     let context = repo::history::PlayContext {
         smart_key: query.smart_key.filter(|s| !s.trim().is_empty()),
         source: query.source.filter(|s| !s.trim().is_empty()),
+        local_hour: query.local_hour,
+        local_weekday: query.local_weekday,
     };
     repo::history::mark_played(&state.pool, id, query.playlist_id, &context).await?;
     Ok(StatusCode::NO_CONTENT)

@@ -214,7 +214,10 @@ fn loudness(samples: &[f32], sample_rate: u32) -> (Option<f64>, Option<f64>) {
     (lufs, lra)
 }
 
-/// Mean spectral centroid (Hz) and mean spectral flatness (0..1).
+/// Mean spectral centroid (Hz) and mean spectral flatness (0..1). Only frames
+/// with actual energy count towards the means — silent frames are skipped, so
+/// dividing by *all* frames would drag both values down on quiet passages
+/// (CODE_REVIEW №17).
 fn spectral_shape(spectrum: &dsp::Spectrum) -> (f64, f64) {
     let frames = spectrum.frames();
     if frames == 0 {
@@ -222,6 +225,7 @@ fn spectral_shape(spectrum: &dsp::Spectrum) -> (f64, f64) {
     }
     let mut centroid = 0.0f64;
     let mut flatness = 0.0f64;
+    let mut used = 0usize;
     for i in 0..frames {
         let frame = spectrum.frame(i);
         let mut num = 0.0f64;
@@ -239,9 +243,13 @@ fn spectral_shape(spectrum: &dsp::Spectrum) -> (f64, f64) {
             let geo = (log_sum / frame.len() as f64).exp();
             let arith = den / frame.len() as f64;
             flatness += (geo / arith.max(1e-9)).clamp(0.0, 1.0);
+            used += 1;
         }
     }
-    (centroid / frames as f64, flatness / frames as f64)
+    if used == 0 {
+        return (0.0, 0.0);
+    }
+    (centroid / used as f64, flatness / used as f64)
 }
 
 /// Share of total energy above 4 kHz (a crude "brightness/percussiveness"

@@ -1,5 +1,6 @@
 use chrono::{Datelike, Timelike};
 
+use crate::smart::context::TimeBucket;
 use crate::{db::DbPool, error::AppError, models::now_rfc3339};
 
 /// Optional context of one listen (plan: local time-of-day personalization).
@@ -9,6 +10,12 @@ pub struct PlayContext {
     pub smart_key: Option<String>,
     /// Where the play originated: album|artist|playlist|smart|library|home.
     pub source: Option<String>,
+    /// The listener's local hour (0–23) and weekday (0 = Mon), taken from the
+    /// device that played the track. Without them the server clock would be
+    /// used, which drifts from the user when the server runs in another TZ
+    /// (CODE_REVIEW №15).
+    pub local_hour: Option<u8>,
+    pub local_weekday: Option<u8>,
 }
 
 /// Records one listen: bumps the counter, refreshes `last_played_at` and appends to
@@ -36,16 +43,17 @@ pub async fn mark_played(
         return Err(AppError::not_found(format!("трек {track_id}")));
     }
 
-    // Local-time context for the smart playlists; computed on the server clock.
-    let local = chrono::Local::now();
-    let hour = local.hour();
-    let weekday = local.weekday().num_days_from_monday();
-    let bucket = match hour {
-        5..=10 => "morning",
-        11..=16 => "day",
-        17..=21 => "evening",
-        _ => "night",
-    };
+    // Local-time context for the smart playlists. Preferred source is the
+    // listening device; the server clock is only the fallback. The bucket
+    // comes from the single `TimeBucket` definition shared with generation
+    // (CODE_REVIEW №15).
+    let server_local = chrono::Local::now();
+    let hour = context.local_hour.unwrap_or_else(|| server_local.hour() as u8).min(23);
+    let weekday = context
+        .local_weekday
+        .unwrap_or_else(|| server_local.weekday().num_days_from_monday() as u8)
+        .min(6);
+    let bucket = TimeBucket::from_hour(hour).as_str();
 
     sqlx::query(
         "INSERT INTO play_history \

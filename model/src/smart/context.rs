@@ -64,7 +64,9 @@ impl SmartContext {
             is_weekend: weekday >= 5,
             weekday: weekday as u8,
             at,
-            limit: limit.clamp(20, 200),
+            // Any client-requested length is honoured (CODE_REVIEW №16): the
+            // lower bound only protects against a zero-length playlist.
+            limit: limit.clamp(1, 200),
             seed,
         }
     }
@@ -82,5 +84,78 @@ impl SmartContext {
     /// RFC3339 with offset, for `generated_at` / history.
     pub fn now_rfc3339(&self) -> String {
         self.at.to_rfc3339_opts(chrono::SecondsFormat::Secs, true)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn at(hour: u8) -> DateTime<Local> {
+        // A fixed date; only the hour matters for the bucket.
+        NaiveDate::from_ymd_opt(2025, 3, 15)
+            .unwrap()
+            .and_hms_opt(u32::from(hour), 0, 0)
+            .unwrap()
+            .and_local_timezone(Local)
+            .single()
+            .unwrap()
+    }
+
+    /// The bucket boundaries from plan §7.1, including both sides of every
+    /// edge (CODE_REVIEW №15 — `repo::history` must agree with these).
+    #[test]
+    fn time_bucket_boundaries() {
+        let cases: &[(u8, TimeBucket)] = &[
+            (0, TimeBucket::Night),
+            (4, TimeBucket::Night),
+            (5, TimeBucket::Morning),
+            (10, TimeBucket::Morning),
+            (11, TimeBucket::Day),
+            (16, TimeBucket::Day),
+            (17, TimeBucket::Evening),
+            (21, TimeBucket::Evening),
+            (22, TimeBucket::Night),
+            (23, TimeBucket::Night),
+        ];
+        for (hour, expected) in cases {
+            assert_eq!(TimeBucket::from_hour(*hour), *expected, "hour {hour}");
+            assert_eq!(SmartContext::new("k", None, at(*hour), 50, 1).time_bucket, *expected);
+        }
+        // The stored strings are the plan's vocabulary.
+        assert_eq!(TimeBucket::Night.as_str(), "night");
+        assert_eq!(TimeBucket::Morning.as_str(), "morning");
+        assert_eq!(TimeBucket::Day.as_str(), "day");
+        assert_eq!(TimeBucket::Evening.as_str(), "evening");
+    }
+
+    /// The context mirrors the bucket of the hour it was built with.
+    #[test]
+    fn history_bucket_matches_context_bucket() {
+        for hour in 0..24 {
+            let ctx = SmartContext::new("k", None, at(hour), 50, 1);
+            // `repo::history::mark_played` derives its bucket the same way.
+            assert_eq!(ctx.time_bucket.as_str(), TimeBucket::from_hour(hour).as_str());
+        }
+    }
+
+    /// Small limits are honoured (CODE_REVIEW №16); the ceiling still clamps.
+    #[test]
+    fn limit_clamp_honours_small_requests() {
+        assert_eq!(SmartContext::new("k", None, at(12), 0, 1).limit, 1);
+        assert_eq!(SmartContext::new("k", None, at(12), 5, 1).limit, 5);
+        assert_eq!(SmartContext::new("k", None, at(12), 50, 1).limit, 50);
+        assert_eq!(SmartContext::new("k", None, at(12), 500, 1).limit, 200);
+    }
+
+    /// The default seed is stable within a day and changes across days (plan
+    /// §7.6: «Обновить» passes a timestamp seed instead).
+    #[test]
+    fn default_seed_stable_per_day() {
+        let d1 = NaiveDate::from_ymd_opt(2025, 3, 15).unwrap();
+        let d2 = NaiveDate::from_ymd_opt(2025, 3, 16).unwrap();
+        assert_eq!(SmartContext::default_seed("focus", d1), SmartContext::default_seed("focus", d1));
+        assert_ne!(SmartContext::default_seed("focus", d1), SmartContext::default_seed("focus", d2));
+        assert_ne!(SmartContext::default_seed("focus", d1), SmartContext::default_seed("sleep", d1));
     }
 }

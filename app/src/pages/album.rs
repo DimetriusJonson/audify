@@ -19,15 +19,16 @@ pub fn AlbumPage(player: Arc<PlayerState>, toasts: Arc<ToastStore>) -> impl Into
     let (data, set_data) = signal(Option::<AlbumDetail>::None);
     let (error, set_error) = signal(Option::<String>::None);
 
-    // After a successful delete the album is gone: return to the previous page.
+    // After a successful delete the album is gone: `history.back()` would
+    // leave the app entirely when the page was opened directly or by a link,
+    // so navigate to the library instead (CODE_REVIEW №30).
     let (deleted, set_deleted) = signal(false);
+    let navigate = leptos_router::hooks::use_navigate();
     Effect::new(move |_| {
         if !deleted.get() {
             return;
         }
-        if let Some(history) = web_sys::window().and_then(|w| w.history().ok()) {
-            let _ = history.back();
-        }
+        navigate("/library", Default::default());
     });
 
     Effect::new(move |_| {

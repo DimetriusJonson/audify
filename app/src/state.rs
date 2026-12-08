@@ -92,7 +92,11 @@ impl ThemeStore {
             if let Some(document) = web_sys::window().and_then(|w| w.document())
                 && let Some(html) = document.document_element()
             {
-                html.set_class_name(if dark { "dark" } else { "" });
+                // classList add/remove, never set_class_name: other classes on
+                // <html> (added by the server or a script) must survive the
+                // first theme toggle (CODE_REVIEW №32).
+                let list = html.class_list();
+                let _ = if dark { list.add_1("dark") } else { list.remove_1("dark") };
                 let _ = html.set_attribute("data-theme", if dark { "dark" } else { "light" });
             }
             let _ = LocalStorage::set(THEME_KEY, mode.stored());
@@ -187,27 +191,32 @@ impl Default for ToastStore {
 // ---------------------------------------------------------------------------
 
 /// Where the current queue came from. Rides along with every `played` report so
-/// listens can be attributed to playlists and smart presets.
+/// listens can be attributed to playlists, smart presets and listening context.
+/// The `source` values are the plan's vocabulary: `album|artist|playlist|smart|
+/// library|home` (SMART_PLAYLISTS_PLAN §play_history, CODE_REVIEW №33).
 #[derive(Debug, Clone, PartialEq, Eq, Default)]
 pub enum QueueSource {
     #[default]
+    /// The whole library (library page search results).
     Plain,
     Playlist(i64),
     Smart(String),
     /// The whole queue is one artist's tracks (artist page / artist card).
-    /// Reported as `library`, like `Plain` — the variant exists so cards can
-    /// tell *which* plain queue is on the decks (CODE_REVIEW №28).
     Artist(i64),
     /// The whole queue is one album's tracks (album page / album card).
-    /// Reported as `library`, like `Plain` (CODE_REVIEW №28).
     Album(i64),
+    /// The queue came from the home page shelves.
+    Home,
 }
 
 impl QueueSource {
     /// The `source` query value for `mark_played`.
     pub fn source(&self) -> &'static str {
         match self {
-            QueueSource::Plain | QueueSource::Artist(_) | QueueSource::Album(_) => "library",
+            QueueSource::Plain => "library",
+            QueueSource::Artist(_) => "artist",
+            QueueSource::Album(_) => "album",
+            QueueSource::Home => "home",
             QueueSource::Playlist(_) => "playlist",
             QueueSource::Smart(_) => "smart",
         }

@@ -122,3 +122,63 @@ pub fn estimate(samples: &[f32], sample_rate: u32) -> TempoEstimate {
         beat_strength,
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// A train of short decaying clicks at `bpm` — a clear, regular pulse
+    /// that leaves no doubt about the period.
+    fn click_train(bpm: f64, seconds: u32, rate: u32) -> Vec<f32> {
+        let mut samples = vec![0.0f32; rate as usize * seconds as usize];
+        let beat = (rate as f64 * 60.0 / bpm).round() as usize;
+        let click_len = (rate as f64 * 0.01) as usize; // 10 ms
+        let mut pos = 0;
+        while pos + click_len < samples.len() {
+            for (i, s) in samples[pos..pos + click_len].iter_mut().enumerate() {
+                let t = i as f64 / rate as f64;
+                let click =
+                    ((2.0 * std::f64::consts::PI * 800.0 * t).sin() * (-t * 300.0).exp()) as f32;
+                *s = click;
+            }
+            pos += beat;
+        }
+        samples
+    }
+
+    /// A steady 120 BPM pulse must come back as 120 (the half/double folding
+    /// keeps it inside the 75–160 band untouched).
+    #[test]
+    fn detects_steady_pulse() {
+        let est = estimate(&click_train(120.0, 12, 22050), 22050);
+        let bpm = est.bpm.expect("a regular pulse is detected");
+        assert!((bpm - 120.0).abs() < 8.0, "expected ~120 BPM, got {bpm}");
+        assert!(est.confidence > 0.0);
+        assert!(est.beat_strength > 0.0);
+    }
+
+    /// A 200 BPM pulse is reported at half tempo (100) — inside the 75–160
+    /// comfort band. Its true lag (12.9 frames) sits right at the edge of the
+    /// search range, so both the direct-lag and the folded path land on ~100.
+    #[test]
+    fn fast_pulse_lands_in_comfort_band() {
+        let est = estimate(&click_train(200.0, 12, 22050), 22050);
+        let bpm = est.bpm.expect("a regular pulse is detected");
+        assert!((bpm - 100.0).abs() < 8.0, "expected ~100 BPM, got {bpm}");
+    }
+
+    /// Silence carries no tempo at all.
+    #[test]
+    fn silence_has_no_tempo() {
+        let est = estimate(&vec![0.0f32; 22050 * 5], 22050);
+        assert!(est.bpm.is_none());
+        assert_eq!(est.confidence, 0.0);
+    }
+
+    /// Shorter than the minimum frame count — no estimate, no panic.
+    #[test]
+    fn too_short_is_none() {
+        let est = estimate(&[0.1f32; 100], 22050);
+        assert!(est.bpm.is_none());
+    }
+}

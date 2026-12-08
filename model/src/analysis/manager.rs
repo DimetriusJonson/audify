@@ -84,10 +84,13 @@ impl AnalysisManager {
         force: bool,
     ) -> Result<AnalysisJob, AppError> {
         // An in-flight job already consumes the pending backlog — appending
-        // tracks and returning the current job is enough.
+        // tracks and returning the current job is enough. The kick matters:
+        // idle workers would otherwise sleep up to 60 s before noticing the
+        // new tracks (CODE_REVIEW №10).
         if let Some(job) = analysis::active_job(&self.pool).await? {
             if !track_ids.is_empty() || force {
                 analysis::queue_tracks(&self.pool, track_ids, force, ANALYSIS_VERSION).await?;
+                self.kick();
             }
             return Ok(job);
         }
@@ -100,8 +103,11 @@ impl AnalysisManager {
         Ok(job)
     }
 
-    /// Cancels the active job. Workers notice between tracks; the track being
-    /// decoded finishes and is saved normally.
+    /// Cancels the active job. Workers notice between tracks; a track being
+    /// decoded is reset back to the queue, and its worker's late result is
+    /// dropped by the `running`+`attempts` guard in the save queries
+    /// (CODE_REVIEW №11) — it can neither resurrect the track nor bump the
+    /// canceled job's counters.
     pub async fn cancel(&self, job_id: i64) -> Result<(), AppError> {
         let job = analysis::get_job(&self.pool, job_id).await?;
         if !job.is_active() {
@@ -165,9 +171,12 @@ impl AnalysisManager {
                     {
                         break;
                     }
-                    // Throttled progress broadcast: every 500 ms or every 10th track.
+                    // Throttled progress broadcast: every 500 ms or every 10th
+                    // track. The counter is read *before* this track was
+                    // processed, so the track just finished is `processed + 1`
+                    // (CODE_REVIEW №12 — the old `% 10 == 9` missed by one).
                     if since_publish.elapsed() >= std::time::Duration::from_millis(500)
-                        || job.processed % 10 == 9
+                        || (job.processed + 1) % 10 == 0
                     {
                         self.publish_job(job.id).await;
                         since_publish = std::time::Instant::now();
@@ -223,6 +232,7 @@ impl AnalysisManager {
                 let saved = analysis::save_result(
                     &self.pool,
                     track.track_id,
+                    track.attempts,
                     ANALYSIS_VERSION,
                     duration_ms,
                     features.bpm,
@@ -246,7 +256,14 @@ impl AnalysisManager {
                 )
                 .await;
                 match saved {
-                    Ok(()) => JobOutcome::Analyzed,
+                    Ok(true) => JobOutcome::Analyzed,
+                    // The row was reset (cancel) or locked mid-analysis: the
+                    // result was dropped on purpose, the track belongs to the
+                    // queue/user again (CODE_REVIEW №11).
+                    Ok(false) => {
+                        tracing::debug!(track_id = track.track_id, "result dropped: track re-queued or locked");
+                        JobOutcome::Failed
+                    }
                     Err(e) => {
                         tracing::warn!(track_id = track.track_id, "save_result failed: {e}");
                         JobOutcome::Failed
@@ -254,20 +271,29 @@ impl AnalysisManager {
                 }
             }
             Ok(Err(AnalyzeError::Skipped(reason))) => {
-                let _ =
-                    analysis::save_skipped(&self.pool, track.track_id, ANALYSIS_VERSION, &reason)
-                        .await;
+                let _ = analysis::save_skipped(
+                    &self.pool,
+                    track.track_id,
+                    track.attempts,
+                    ANALYSIS_VERSION,
+                    &reason,
+                )
+                .await;
                 tracing::debug!(track = %title, "skipped: {reason}");
                 JobOutcome::Skipped
             }
             Ok(Err(AnalyzeError::Failed(message))) => {
-                let _ = analysis::save_failed(&self.pool, track.track_id, &message).await;
+                let _ =
+                    analysis::save_failed(&self.pool, track.track_id, track.attempts, &message)
+                        .await;
                 tracing::warn!(track = %title, "analysis failed: {message}");
                 JobOutcome::Failed
             }
             Err(join_err) => {
                 let message = format!("внутренняя ошибка: {join_err}");
-                let _ = analysis::save_failed(&self.pool, track.track_id, &message).await;
+                let _ =
+                    analysis::save_failed(&self.pool, track.track_id, track.attempts, &message)
+                        .await;
                 tracing::warn!(track = %title, "analysis task failed: {join_err}");
                 JobOutcome::Failed
             }

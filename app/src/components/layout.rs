@@ -6,7 +6,7 @@ use leptos::prelude::*;
 use leptos_router::components::A;
 
 use crate::api::{SearchResults, TrackView};
-use crate::state::{ImportStore, ThemeMode, ThemeStore, ToastStore};
+use crate::state::{ImportStore, QueueSource, ThemeMode, ThemeStore, ToastStore};
 
 use crate::components::icons::{IconClose, IconImport, IconMoon, IconSearch, IconTheme};
 use crate::components::import::{is_desktop, pick_and_start_import};
@@ -130,12 +130,33 @@ fn SearchBar() -> impl IntoView {
         });
     });
 
+    // Enter (CODE_REVIEW №31): plays the first matching track instead of
+    // navigating to its album, so the listener hears the result right away.
+    // If the debounced request is still in flight (`results` is None) the
+    // query is fetched on demand — Enter must not lose the request.
     let go_first = move || {
-        if let Some(results) = results.get_untracked() {
-            if let Some(track) = results.tracks.first() {
-                go_to_track(&navigate, track);
+        let q = query.get_untracked();
+        if q.trim().len() < 2 {
+            return;
+        }
+        let player = crate::app::stores().player;
+        let (set_results, set_open) = (set_results.clone(), set_open.clone());
+        let navigate = navigate.clone();
+        wasm_bindgen_futures::spawn_local(async move {
+            let results = match results.get_untracked() {
+                Some(r) => r,
+                None => match crate::api::search(&q, 5).await {
+                    Ok(r) => r,
+                    Err(_) => return,
+                },
+            };
+            if !results.tracks.is_empty() {
+                player.play_context(results.tracks.clone(), 0, true, QueueSource::Plain);
+                set_results.set(Some(results));
+                set_open.set(false);
                 return;
             }
+            // Nothing playable: fall back to the best entity page.
             if let Some(artist) = results.artists.first() {
                 navigate(&format!("/artists/{}", artist.id), Default::default());
                 return;
@@ -147,7 +168,10 @@ fn SearchBar() -> impl IntoView {
             if let Some(playlist) = results.playlists.first() {
                 navigate(&format!("/playlists/{}", playlist.id), Default::default());
             }
-        }
+        });
+        // The bar clears once the action is in flight.
+        set_query.set(String::new());
+        set_results.set(None);
     };
 
     let close = move || {
@@ -172,7 +196,6 @@ fn SearchBar() -> impl IntoView {
                         if e.key() == "Enter" {
                             e.prevent_default();
                             go_first();
-                            close();
                         }
                     }
                     on:focus=move |_| {
