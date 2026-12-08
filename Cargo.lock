@@ -4925,6 +4925,7 @@ dependencies = [
  "blake3",
  "bytes",
  "chrono",
+ "dotenvy",
  "futures-util",
  "http",
  "http-body",

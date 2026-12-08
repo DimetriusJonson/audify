@@ -13,6 +13,14 @@ use crate::app_router::build_app_router::build_app_router;
 /// until Ctrl+C / SIGTERM. `addr` overrides the configured site address (used by
 /// src-tauri to pin the production port).
 pub async fn start_axum_server(addr: Option<SocketAddr>) -> anyhow::Result<()> {
+    // `.env` from the working dir (repo root under `just`, the app dir for the
+    // desktop shell); existing env vars win — dotenvy never overwrites them.
+    match dotenvy::dotenv() {
+        Ok(path) => info!("loaded env from {}", path.display()),
+        Err(dotenvy::Error::Io(_)) => {}
+        Err(e) => tracing::warn!(".env not loaded: {e}"),
+    }
+
     let subscriber = FmtSubscriber::builder()
         .with_ansi(true)
         .with_line_number(true)
