@@ -879,6 +879,21 @@ impl SharedEvents {
         source.add_event_listener_with_callback(name, cb.as_ref().unchecked_ref()).ok();
         cb.forget();
     }
+
+    /// Runs `f` whenever the stream becomes (or becomes again) open. Frames
+    /// published while the connection was down are lost forever, so stores use
+    /// this to resync their state from the REST endpoints after a reconnect.
+    pub fn on_reconnect(self: &Arc<Self>, f: impl Fn() + 'static) {
+        let source = self.source.get_or_init(|| {
+            let source = EventSource::new("/api/events").expect("/api/events");
+            SendWrapper::new(source)
+        });
+        let cb = Closure::wrap(
+            Box::new(move |_e: web_sys::Event| f()) as Box<dyn FnMut(web_sys::Event)>,
+        );
+        source.add_event_listener_with_callback("open", cb.as_ref().unchecked_ref()).ok();
+        cb.forget();
+    }
 }
 
 pub struct ImportStore {
@@ -1113,6 +1128,12 @@ impl AnalysisStore {
         let pinned = self.pinned;
         let me = Arc::clone(self);
         let events = Arc::clone(&self.events);
+        // Resync after a dropped stream: frames published while disconnected
+        // are lost forever.
+        events.on_reconnect({
+            let me = Arc::clone(self);
+            move || me.refresh_status()
+        });
         events.on("analysis", move |e: web_sys::MessageEvent| {
             let Some(data) = e.data().as_string() else {
                 return;
@@ -1289,6 +1310,12 @@ impl MetadataStore {
         let pinned = self.pinned;
         let me = Arc::clone(self);
         let events = Arc::clone(&self.events);
+        // Frames published while the stream was down are lost forever, so a
+        // dropped connection must trigger a resync from the REST endpoint.
+        events.on_reconnect({
+            let me = Arc::clone(self);
+            move || me.refresh_status()
+        });
         events.on("metadata", move |e: web_sys::MessageEvent| {
             let Some(data) = e.data().as_string() else {
                 return;
@@ -1344,6 +1371,60 @@ impl MetadataStore {
                 me.refresh_status();
             }
         });
+
+        // Watchdog: if the terminal SSE frame is lost (dropped connection,
+        // broadcast lag), the pinned card would spin on the last track
+        // forever. While the card is pinned to a job that is still active
+        // locally, poll the status endpoint; when the server no longer has an
+        // active job, settle the card from the library counters.
+        let watchdog = Arc::clone(self);
+        wasm_bindgen_futures::spawn_local(async move {
+            loop {
+                gloo_timers::future::TimeoutFuture::new(2_000).await;
+                let Some(pinned_job) = pinned.get_untracked() else { continue };
+                let still_active = jobs
+                    .get_untracked()
+                    .iter()
+                    .any(|j| j.id == pinned_job.id && j.is_active());
+                if !still_active {
+                    continue;
+                }
+                let Ok(counts) = api::metadata_status().await else { continue };
+                if counts.status == "running" {
+                    continue;
+                }
+                let total = pinned_job.total.max(pinned_job.processed);
+                let term = IdentificationJob {
+                    id: pinned_job.id,
+                    trigger: pinned_job.trigger,
+                    status: "done".into(),
+                    total,
+                    processed: total,
+                    identified: counts.done,
+                    review: counts.review,
+                    no_match: counts.no_match,
+                    skipped: counts.skipped,
+                    failed: counts.failed,
+                    current_track: None,
+                    error: None,
+                    started_at: pinned_job.started_at,
+                    finished_at: None,
+                };
+                jobs.update(|list| match list.iter().position(|j| j.id == term.id) {
+                    Some(i) => list[i] = term.clone(),
+                    None => list.push(term.clone()),
+                });
+                watchdog.changed.update(|g| *g += 1);
+                let job_id = term.id;
+                // Same grace period as the normal terminal-frame path: keep
+                // the final state visible for a few seconds, then hide.
+                gloo_timers::future::TimeoutFuture::new(5_000).await;
+                if pinned.get_untracked().is_some_and(|p| p.id == job_id) {
+                    pinned.set(None);
+                }
+            }
+        });
+
         self.refresh_status();
     }
 

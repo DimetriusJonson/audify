@@ -5,19 +5,31 @@ use anyhow::Context;
 use leptos::prelude::*;
 use model::{config::AppPaths, db, importer::ImportManager};
 use tracing::info;
-use tracing_subscriber::{EnvFilter, FmtSubscriber};
+use tracing_subscriber::layer::SubscriberExt;
+use tracing_subscriber::{EnvFilter, fmt};
 
 use crate::app_router::build_app_router::build_app_router;
+use crate::log_bridge::LogBridge;
 
 /// Boots the library database, the import manager and the Axum server, then serves
 /// until Ctrl+C / SIGTERM. `addr` overrides the configured site address (used by
 /// src-tauri to pin the production port).
 pub async fn start_axum_server(addr: Option<SocketAddr>) -> anyhow::Result<()> {
-    let subscriber = FmtSubscriber::builder()
-        .with_ansi(true)
-        .with_line_number(true)
-        .with_env_filter(EnvFilter::from_default_env())
-        .finish();
+    // Without RUST_LOG the default filter would be ERROR-only, hiding every
+    // `info!`/`warn!` line (including the AcoustID request logging); noisy
+    // crates are pinned down instead.
+    let filter = EnvFilter::try_from_default_env().unwrap_or_else(|_| {
+        EnvFilter::new(
+            "info,sqlx=warn,reqwest=warn,rustls=warn,hyper=warn,hyper_util=warn,tower_http=warn,symphonia=warn,symphonia_core=warn,symphonia_bundle_mp3=warn",
+        )
+    });
+    // `LogBridge` forwards tracing events into the `log` crate, which is what
+    // tauri-plugin-log captures in Audify.log (desktop shell). In standalone
+    // mode no `log` logger exists and the fmt layer writes to stdout instead.
+    let subscriber = tracing_subscriber::registry()
+        .with(filter)
+        .with(fmt::layer().with_ansi(true).with_line_number(true))
+        .with(LogBridge);
     let _ = tracing::subscriber::set_global_default(subscriber);
 
     let mut conf = get_configuration(None).context("not reading leptos configuration")?;

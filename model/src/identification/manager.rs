@@ -391,11 +391,14 @@ impl IdentificationManager {
                 }
                 Ok(Some(track)) => {
                     let outcome = self.process(&track).await;
-                    if identification::update_job(&self.pool, job.id, Some(&track.title), outcome)
-                        .await
-                        .is_err()
+                    if let Err(e) =
+                        identification::update_job(&self.pool, job.id, Some(&track.title), outcome)
+                            .await
                     {
-                        break;
+                        // The track outcome is already persisted; a failed
+                        // counter write must not kill the worker and strand
+                        // the job as `running` forever.
+                        tracing::warn!("identification update_job failed: {e}");
                     }
                     // Throttled progress broadcast: every 500 ms or every 10th
                     // track (read *before* this track finished, so the track

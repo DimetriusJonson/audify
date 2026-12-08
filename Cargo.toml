@@ -24,6 +24,7 @@ gloo-storage = "0.4"
 gloo-timers = { version = "0.3", features = ["futures"] }
 http = "1"
 http-body = "1"
+log = "0.4"
 # reqwest 0.13: в lock-файле workspace уже есть только 0.13.x (тянется через
 # tauri); feature `rustls-tls-native-roots` в 0.13 нет — вместо неё `rustls`
 # (platform-verifier) + `json` + `gzip`.

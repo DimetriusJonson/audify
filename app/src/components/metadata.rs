@@ -504,7 +504,10 @@ fn SliderRow(
 pub fn MetadataProgress(status: MetadataStatus) -> impl IntoView {
     let total = status.total.max(1);
     let processed = status.done + status.no_match + status.skipped + status.failed;
-    let percent = (processed as f64 / total as f64 * 100.0).round() as i64;
+    // Counters can briefly overshoot `total` (tracks re-queued into an active
+    // job), so clamp instead of showing a broken bar.
+    let percent =
+        (processed as f64 / total as f64 * 100.0).round().clamp(0.0, 100.0) as i64;
     let active = status.status == "running";
 
     view! {

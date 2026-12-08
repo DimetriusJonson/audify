@@ -62,7 +62,9 @@ pub async fn claim_next(pool: &DbPool, version: i64) -> Result<Option<QueuedTrac
             WHERE status = 'pending'
               AND locked = 0
               AND (next_attempt_at IS NULL OR next_attempt_at <= ?)
-              AND version < ?
+              -- `<=`: re-queued rows (skip→pending, retry ladder) keep the
+              -- current version stamp; only rows from a *newer* pipeline stay out.
+              AND version <= ?
             ORDER BY
               CASE WHEN attempts = 0 THEN 0 ELSE 1 END,
               next_attempt_at,

@@ -18,9 +18,25 @@ pub struct AcoustIdClient {
 struct AcoustIdResponse {
     status: String,
     #[serde(default)]
-    error: Option<String>,
+    error: Option<AcoustIdError>,
     #[serde(default)]
     results: Vec<AcoustIdResult>,
+}
+
+/// The API reports errors as an object: `{"code": 4, "message": "invalid API key"}`.
+/// (Code 4 = invalid API key, 9 = invalid/unsupported fingerprint.)
+#[derive(Debug, Deserialize)]
+struct AcoustIdError {
+    #[serde(default)]
+    code: u32,
+    #[serde(default)]
+    message: String,
+}
+
+impl AcoustIdError {
+    fn is_key_error(&self) -> bool {
+        self.code == 4 || self.message.to_lowercase().contains("key")
+    }
 }
 
 #[derive(Debug, Deserialize)]
@@ -70,6 +86,14 @@ impl AcoustIdClient {
     pub async fn lookup(&self, key: &str, req: &LookupRequest) -> Result<Option<LookupResult>, ProviderError> {
         self.limiter.wait().await;
 
+        // Request/response logging for debugging (the API key is never logged).
+        tracing::info!(
+            url = ACOUSTID_URL,
+            duration_s = req.duration_s,
+            meta = "recordings+releasegroups",
+            "acoustid: запрос"
+        );
+        let started = std::time::Instant::now();
         let resp = self
             .http
             .post(ACOUSTID_URL)
@@ -80,39 +104,53 @@ impl AcoustIdClient {
                 ("meta", "recordings+releasegroups"),
             ])
             .send()
-            .await
-            .map_err(|e| ProviderError::Transient(format!("acoustid: {e}")))?;
+            .await;
+        let resp = match resp {
+            Ok(resp) => resp,
+            Err(e) => {
+                tracing::warn!("acoustid: запрос не удался: {e}");
+                return Err(ProviderError::Transient(format!("acoustid: {e}")));
+            }
+        };
 
         let status = resp.status();
+        let retry_after = resp
+            .headers()
+            .get(reqwest::header::RETRY_AFTER)
+            .and_then(|v| v.to_str().ok())
+            .and_then(|v| v.parse::<u64>().ok());
+        let body_text = resp.text().await.unwrap_or_default();
+        tracing::info!(
+            status = %status,
+            elapsed_ms = started.elapsed().as_millis(),
+            body = %truncate_for_log(&body_text),
+            "acoustid: ответ"
+        );
+
         if status == reqwest::StatusCode::UNAUTHORIZED || status == reqwest::StatusCode::FORBIDDEN {
             return Err(ProviderError::InvalidKey);
         }
         if status == reqwest::StatusCode::TOO_MANY_REQUESTS {
-            let retry = resp
-                .headers()
-                .get(reqwest::header::RETRY_AFTER)
-                .and_then(|v| v.to_str().ok())
-                .and_then(|v| v.parse::<u64>().ok())
-                .unwrap_or(5);
+            let retry = retry_after.unwrap_or(5);
             self.limiter.cool_down(std::time::Duration::from_secs(retry)).await;
             return Err(ProviderError::RateLimited(format!("Retry-After: {retry}s")));
         }
-        if !status.is_success() {
-            return Err(ProviderError::Transient(format!("acoustid: HTTP {status}")));
-        }
+        let body: AcoustIdResponse = serde_json::from_str(&body_text).map_err(|e| {
+            ProviderError::Transient(format!("acoustid: HTTP {status}: битый JSON: {e}"))
+        })?;
 
-        let body: AcoustIdResponse = resp
-            .json()
-            .await
-            .map_err(|e| ProviderError::Transient(format!("acoustid: битый JSON: {e}")))?;
-
-        if body.status != "ok" {
-            // An explicit API error (invalid key, bad fingerprint, …).
-            let msg = body.error.unwrap_or_else(|| body.status.clone());
-            if msg.to_lowercase().contains("key") || msg.to_lowercase().contains("no results") {
+        // An explicit API error (invalid key, bad fingerprint, …). AcoustID
+        // signals an invalid key with HTTP 400 (not 401/403), so check the
+        // body before treating the status as a generic failure.
+        if body.status != "ok" || !status.is_success() {
+            let err = body.error.unwrap_or(AcoustIdError { code: 0, message: body.status.clone() });
+            if err.is_key_error() {
                 return Err(ProviderError::InvalidKey);
             }
-            return Err(ProviderError::Transient(format!("acoustid: {msg}")));
+            return Err(ProviderError::Transient(format!(
+                "acoustid: HTTP {status}: {} ({})",
+                err.message, err.code
+            )));
         }
 
         // Best score wins (plan §7.2).
@@ -149,5 +187,57 @@ impl AcoustIdClient {
             source: "acoustid".to_string(),
             cover_available: false,
         }))
+    }
+}
+
+/// The first 500 characters of a provider body — enough for debugging, keeps
+/// the log line readable (the response can carry dozens of recordings).
+fn truncate_for_log(body: &str) -> String {
+    const MAX: usize = 500;
+    if body.chars().count() <= MAX {
+        return body.to_string();
+    }
+    let mut out: String = body.chars().take(MAX).collect();
+    out.push('…');
+    out
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn parses_object_error_and_detects_invalid_key() {
+        // The real AcoustID reply for a bad key: HTTP 400 with an error *object*.
+        let body = r#"{"error": {"code": 4, "message": "invalid API key"}, "status": "error"}"#;
+        let parsed: AcoustIdResponse = serde_json::from_str(body).unwrap();
+        assert_eq!(parsed.status, "error");
+        let err = parsed.error.unwrap();
+        assert!(err.is_key_error());
+    }
+
+    #[test]
+    fn ok_response_has_no_error() {
+        let body = r#"{"status":"ok","results":[]}"#;
+        let parsed: AcoustIdResponse = serde_json::from_str(body).unwrap();
+        assert_eq!(parsed.status, "ok");
+        assert!(parsed.error.is_none());
+        assert!(parsed.results.is_empty());
+    }
+
+    #[test]
+    fn non_key_error_is_not_a_key_error() {
+        let body = r#"{"error": {"code": 9, "message": "invalid fingerprint"}, "status": "error"}"#;
+        let parsed: AcoustIdResponse = serde_json::from_str(body).unwrap();
+        assert!(!parsed.error.unwrap().is_key_error());
+    }
+
+    #[test]
+    fn truncation_caps_at_500_chars() {
+        let long = "x".repeat(600);
+        let truncated = truncate_for_log(&long);
+        assert_eq!(truncated.chars().count(), 501); // 500 + ellipsis
+        assert!(truncated.ends_with('…'));
+        assert_eq!(truncate_for_log("short"), "short");
     }
 }
