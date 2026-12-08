@@ -10,7 +10,7 @@ use sqlx::Row;
 use crate::db::DbPool;
 use crate::error::AppError;
 use crate::models::TRACK_VIEW_COLUMNS;
-use crate::smart::presets::Preset;
+use crate::smart::presets::{Preset, PresetFilters};
 
 /// A raw candidate row: track view + analysis features + listening history.
 #[derive(Debug, Clone)]
@@ -67,6 +67,46 @@ pub async fn candidates(
     version: i64,
     level: FilterLevel,
 ) -> Result<Vec<Candidate>, AppError> {
+    let sql = candidates_sql(preset, level);
+    let query = sqlx::query(crate::sqlsafe::safe(sql))
+        .bind(bucket) // hs subquery
+        .bind(version)
+        .bind(MIN_DURATION_MS)
+        .bind(MAX_DURATION_MS);
+    let query = bind_candidate_filters(query, &preset.filters, level);
+    let rows = query.fetch_all(pool).await?;
+    Ok(rows.iter().map(row_to_candidate).collect())
+}
+
+/// CODE_REVIEW №6: the preset index page only needs to know *how many*
+/// candidates a preset would pick — capped at `cap`, which is exactly the size
+/// the generated playlist opens with (the diversify pass fills
+/// `min(candidates, limit)` slots). `COUNT(*)` over a `LIMIT`-capped subquery
+/// keeps the index from materializing the whole library ten times per load.
+pub async fn candidates_count(
+    pool: &DbPool,
+    preset: &Preset,
+    bucket: &str,
+    version: i64,
+    level: FilterLevel,
+    cap: i64,
+) -> Result<i64, AppError> {
+    let inner = candidates_sql(preset, level);
+    let sql = format!("SELECT COUNT(*) FROM ({inner} LIMIT ?)");
+    let query = sqlx::query(crate::sqlsafe::safe(sql))
+        .bind(bucket)
+        .bind(version)
+        .bind(MIN_DURATION_MS)
+        .bind(MAX_DURATION_MS);
+    let query = bind_candidate_filters(query, &preset.filters, level);
+    let row = query.bind(cap).fetch_one(pool).await?;
+    Ok(row.get(0))
+}
+
+/// The candidate SELECT text (no `COUNT` wrapper). Built exclusively from
+/// constants; every value is a bind parameter, so the text never depends on
+/// user input.
+fn candidates_sql(preset: &Preset, level: FilterLevel) -> String {
     let f = &preset.filters;
 
     let mut conditions: Vec<&'static str> = Vec::new();
@@ -123,8 +163,7 @@ pub async fn candidates(
         format!(" AND {}", parts.join(" AND "))
     };
 
-    // Built exclusively from constants above; all values are bind parameters.
-    let sql = format!(
+    format!(
         "SELECT {TRACK_VIEW_COLUMNS}, \
          ta.bpm, ta.energy, ta.valence, ta.danceability, ta.acousticness, \
          ta.instrumentalness, ta.loudness_lufs, ta.musical_mode, ta.genre_family, ta.mood_tags, \
@@ -145,18 +184,21 @@ pub async fn candidates(
          WHERE ta.status = 'done' AND ta.version = ? \
            AND t.duration_ms BETWEEN ? AND ? \
            {where_clause}"
-    );
+    )
+}
 
-    // Bind order must match the `?` order in the SQL text above.
-    let mut query = sqlx::query(crate::sqlsafe::safe(sql))
-        .bind(bucket) // hs subquery
-        .bind(version)
-        .bind(MIN_DURATION_MS)
-        .bind(MAX_DURATION_MS);
-
-    // Filter order in the WHERE clause (must mirror the conditions above):
-    // [danceability], [bpm, energy, valence], acousticness, instrumentalness,
-    // loudness, play_count, added_at, last_played, exclude genres, include genres.
+/// Binds the preset filter values in the fixed order `candidates_sql` emits
+/// them (after the leading bucket/version/duration binds). Shared by the row
+/// and the `COUNT` variant so the two can never drift apart.
+///
+/// Filter order: [danceability], [bpm, energy, valence], acousticness,
+/// instrumentalness, loudness, play_count, added_at, last_played, exclude
+/// genres, include genres.
+fn bind_candidate_filters<'a>(
+    mut query: sqlx::query::Query<'a, sqlx::Sqlite, sqlx::sqlite::SqliteArguments>,
+    f: &PresetFilters,
+    level: FilterLevel,
+) -> sqlx::query::Query<'a, sqlx::Sqlite, sqlx::sqlite::SqliteArguments> {
     if level == FilterLevel::Strict || level == FilterLevel::NoMood {
         query = query.bind(f.danceability.min).bind(f.danceability.min);
         query = query.bind(f.danceability.max).bind(f.danceability.max);
@@ -177,26 +219,51 @@ pub async fn candidates(
     query = query.bind(f.min_play_count).bind(f.min_play_count);
     query = query.bind(f.added_within_days).bind(f.added_within_days);
     query = query.bind(f.last_played_older_days).bind(f.last_played_older_days);
-    if exclude_placeholders.is_some() {
+    if level != FilterLevel::NoMood && !f.exclude_genres.is_empty() {
         for g in f.exclude_genres {
             query = query.bind(*g);
         }
     }
-    if include_clause.is_some() {
+    if level != FilterLevel::NoMood && !f.include_genres.is_empty() {
         for g in f.include_genres {
             query = query.bind(*g);
         }
     }
-
-    let rows = query.fetch_all(pool).await?;
-    Ok(rows.iter().map(row_to_candidate).collect())
+    query
 }
 
 /// Metadata-only fallback (plan §7.8): no analysis requirement, coarse
 /// duration filter, same history stats. Tracks are marked provisional by the
 /// caller.
 pub async fn fallback_candidates(pool: &DbPool, bucket: &str) -> Result<Vec<Candidate>, AppError> {
-    let sql = format!(
+    let sql = fallback_sql();
+    let rows = sqlx::query(crate::sqlsafe::safe(sql))
+        .bind(bucket)
+        .bind(MIN_DURATION_MS)
+        .bind(MAX_DURATION_MS)
+        .fetch_all(pool)
+        .await?;
+    Ok(rows.iter().map(row_to_candidate).collect())
+}
+
+/// CODE_REVIEW №6: capped `COUNT` twin of [`fallback_candidates`] for the
+/// preset index page — the fallback fills exactly `min(candidates, limit)`
+/// slots, so the card never needs the rows themselves.
+pub async fn fallback_count(pool: &DbPool, bucket: &str, cap: i64) -> Result<i64, AppError> {
+    let inner = fallback_sql();
+    let sql = format!("SELECT COUNT(*) FROM ({inner} LIMIT ?)");
+    let row = sqlx::query(crate::sqlsafe::safe(sql))
+        .bind(bucket)
+        .bind(MIN_DURATION_MS)
+        .bind(MAX_DURATION_MS)
+        .bind(cap)
+        .fetch_one(pool)
+        .await?;
+    Ok(row.get(0))
+}
+
+fn fallback_sql() -> String {
+    format!(
         "SELECT {TRACK_VIEW_COLUMNS}, \
          NULL AS bpm, NULL AS energy, NULL AS valence, NULL AS danceability, \
          NULL AS acousticness, NULL AS instrumentalness, NULL AS loudness_lufs, \
@@ -215,15 +282,7 @@ pub async fn fallback_candidates(pool: &DbPool, bucket: &str) -> Result<Vec<Cand
              FROM play_history GROUP BY track_id \
          ) hs ON hs.track_id = t.id \
          WHERE t.duration_ms BETWEEN ? AND ?"
-    );
-
-    let rows = sqlx::query(crate::sqlsafe::safe(sql))
-        .bind(bucket)
-        .bind(MIN_DURATION_MS)
-        .bind(MAX_DURATION_MS)
-        .fetch_all(pool)
-        .await?;
-    Ok(rows.iter().map(row_to_candidate).collect())
+    )
 }
 
 /// Number of tracks analyzed with the current version (drives the

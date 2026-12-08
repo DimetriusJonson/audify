@@ -7,6 +7,13 @@ use leptos_router::components::A;
 
 use crate::state::{AnalysisStore, PlayerState, QueueSource, ToastStore};
 
+/// The activity currently selected on the smart pages (chips store it); rides
+/// along with `smart_generate` so presets are personalized (CODE_REVIEW №23).
+pub fn stored_activity() -> Option<String> {
+    use gloo_storage::Storage as _;
+    gloo_storage::LocalStorage::get("audify.smart.activity").ok()
+}
+
 /// The glyph a preset card shows. Presets name their icon in the backend
 /// (lucide names); the frontend maps the known names to inline SVGs — emoji
 /// render as tofu boxes on systems without an emoji font.
@@ -124,9 +131,8 @@ pub fn AnalysisProgress(analysis: Arc<AnalysisStore>, toasts: Arc<ToastStore>) -
     // pinned — the job the server considers active (import-triggered, startup
     // backfill, another tab). Without this the freshly opened page had no
     // progress and no cancel button.
-    let job = Memo::new(move |_| {
-        panel.get().or_else(|| status.get().and_then(|s| s.active.clone()))
-    });
+    let job =
+        Memo::new(move |_| panel.get().or_else(|| status.get().and_then(|s| s.active.clone())));
 
     // Counters can be stale when the page mounts (the SSE stream only pushes
     // on job updates) — resync once here.
@@ -287,7 +293,9 @@ pub fn PresetCard(
             // The card is a link: the button must not navigate away.
             e.stop_propagation();
             e.prevent_default();
-            play_smart(player.clone(), toasts.clone(), play_key.clone(), None);
+            // The stored activity personalizes the generated playlist (№23).
+            let activity = stored_activity();
+            play_smart(player.clone(), toasts.clone(), play_key.clone(), activity);
         }
     };
 

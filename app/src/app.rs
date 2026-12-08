@@ -18,7 +18,7 @@ use crate::pages::home::HomePage;
 use crate::pages::library::LibraryPage;
 use crate::pages::playlist::PlaylistPage;
 use crate::pages::smart::{SmartIndexPage, SmartPlaylistPage};
-use crate::state::{AnalysisStore, ImportStore, PlayerState, ThemeStore, ToastStore};
+use crate::state::{AnalysisStore, ImportStore, PlayerState, SharedEvents, ThemeStore, ToastStore};
 
 #[component]
 pub fn App() -> impl IntoView {
@@ -27,12 +27,14 @@ pub fn App() -> impl IntoView {
     let theme = Arc::new(ThemeStore::new());
     let toasts = Arc::new(ToastStore::new());
     let player = Arc::new(PlayerState::new());
-    let imports = Arc::new(ImportStore::new());
-    let analysis = Arc::new(AnalysisStore::new());
+    // One SSE connection shared by both progress stores (CODE_REVIEW №25).
+    let events = Arc::new(SharedEvents::new());
+    let imports = Arc::new(ImportStore::new(events.clone()));
+    let analysis = Arc::new(AnalysisStore::new(events));
     let dialog = Arc::new(CreatePlaylistStore::new());
 
     // One-time wiring: ticker, shortcuts, settings mirror, SSE subscriptions.
-    player.clone().install();
+    player.clone().install(toasts.clone());
     imports.connect(toasts.clone());
     analysis.connect(toasts.clone());
     // Route views are plain `fn` items (they must be `Send + Clone`), so the

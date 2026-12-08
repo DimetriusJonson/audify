@@ -194,13 +194,20 @@ pub enum QueueSource {
     Plain,
     Playlist(i64),
     Smart(String),
+    /// The whole queue is one artist's tracks (artist page / artist card).
+    /// Reported as `library`, like `Plain` — the variant exists so cards can
+    /// tell *which* plain queue is on the decks (CODE_REVIEW №28).
+    Artist(i64),
+    /// The whole queue is one album's tracks (album page / album card).
+    /// Reported as `library`, like `Plain` (CODE_REVIEW №28).
+    Album(i64),
 }
 
 impl QueueSource {
     /// The `source` query value for `mark_played`.
     pub fn source(&self) -> &'static str {
         match self {
-            QueueSource::Plain => "library",
+            QueueSource::Plain | QueueSource::Artist(_) | QueueSource::Album(_) => "library",
             QueueSource::Playlist(_) => "playlist",
             QueueSource::Smart(_) => "smart",
         }
@@ -268,6 +275,12 @@ pub struct PlayerState {
     /// Self handle installed by [`PlayerState::install`], captured by the event
     /// closures so they can drive the player after it is behind a reference.
     me: OnceLock<Arc<PlayerState>>,
+    /// The one shared "current track" memo (CODE_REVIEW №29). Every caller used
+    /// to build its own `Memo::new`, so a shelf of cards held dozens of
+    /// subscriptions to `queue`/`index` that were rebuilt on every re-render.
+    current_memo: OnceLock<Memo<Option<TrackView>>>,
+    /// Toasts for player-side errors, wired by [`PlayerState::install`].
+    toasts: OnceLock<Arc<ToastStore>>,
 }
 
 impl PlayerState {
@@ -301,18 +314,23 @@ impl PlayerState {
             audio: OnceLock::new(),
             reported: Mutex::new(std::collections::HashSet::new()),
             me: OnceLock::new(),
+            current_memo: OnceLock::new(),
+            toasts: OnceLock::new(),
         }
     }
 
     /// Wires the signals to the DOM: the position ticker, keyboard shortcuts and
     /// the player-settings mirror from the `settings` table.
-    pub fn install(self: Arc<Self>) {
+    pub fn install(self: Arc<Self>, toasts: Arc<ToastStore>) {
         if self.me.set(self.clone()).is_err() {
             return;
         }
+        let _ = self.toasts.set(toasts);
 
         // Position ticker: 4 Hz while the element exists; cheap and independent of
-        // element event timing.
+        // element event timing. (CODE_REVIEW №26: without the timeout argument the
+        // call is `setInterval(cb)` — a 1 ms timer that restarted the seekbar
+        // closures a thousand times per second.)
         if let Some(window) = web_sys::window() {
             let st = Arc::clone(&self);
             let cb = Closure::wrap(Box::new(move || {
@@ -320,7 +338,10 @@ impl PlayerState {
                     st.position_ms.set((audio.current_time() * 1000.0).max(0.0) as u64);
                 }
             }) as Box<dyn FnMut()>);
-            let _ = window.set_interval_with_callback(cb.as_ref().unchecked_ref());
+            let _ = window.set_interval_with_callback_and_timeout_and_arguments_0(
+                cb.as_ref().unchecked_ref(),
+                250,
+            );
             cb.forget();
         }
 
@@ -442,14 +463,22 @@ impl PlayerState {
         self.panel_y
     }
 
-    /// The track currently on the decks.
+    /// The track currently on the decks. One memo shared by every caller — the
+    /// first call creates it, later ones clone the handle (CODE_REVIEW №29).
     pub fn current(&self) -> Memo<Option<TrackView>> {
-        let queue = self.queue;
-        let index = self.index;
-        Memo::new(move |_| {
-            let index = index.get()?;
-            queue.get().get(index).cloned()
-        })
+        if let Some(memo) = self.current_memo.get() {
+            return memo.clone();
+        }
+        let memo = Memo::new({
+            let queue = self.queue;
+            let index = self.index;
+            move |_| {
+                let index = index.get()?;
+                queue.get().get(index).cloned()
+            }
+        });
+        let _ = self.current_memo.set(memo.clone());
+        memo
     }
 
     // -- controls --------------------------------------------------------------
@@ -647,12 +676,26 @@ impl PlayerState {
             return;
         };
 
-        // Report the play exactly once per track per session, attributed to the
-        // queue's source (playlist / smart / plain).
-        let fresh = self.reported.lock().map(|mut set| set.insert(track.id)).unwrap_or(false);
-        if fresh {
-            let id = track.id;
-            let source = self.context_source.get_untracked();
+        let audio = self.ensure_audio();
+        audio.set_src(&api::track_media_url(track.id));
+        self.position_ms.set(0);
+        self.duration_ms.set(0);
+        self.panel_visible.set(true);
+        let _ = LocalStorage::set(PANEL_VISIBLE_KEY, true);
+        // CODE_REVIEW №22: the listen is reported only once `play()` actually
+        // resolves — a blocked autoplay or a decode error must not leave a
+        // `play_history` row behind. `play_promise` runs the callback on the
+        // success branch only.
+        let id = track.id;
+        let source = self.context_source.get_untracked();
+        let me = self.me.get().expect("install before use").clone();
+        self.play_promise_with(audio.play(), move || {
+            // Report exactly once per track per session, attributed to the
+            // queue's source (playlist / smart / plain).
+            let fresh = me.reported.lock().map(|mut set| set.insert(id)).unwrap_or(false);
+            if !fresh {
+                return;
+            }
             wasm_bindgen_futures::spawn_local(async move {
                 api::mark_played(
                     id,
@@ -662,15 +705,7 @@ impl PlayerState {
                 )
                 .await;
             });
-        }
-
-        let audio = self.ensure_audio();
-        audio.set_src(&api::track_media_url(track.id));
-        self.position_ms.set(0);
-        self.duration_ms.set(0);
-        self.panel_visible.set(true);
-        let _ = LocalStorage::set(PANEL_VISIBLE_KEY, true);
-        self.play_promise(audio.play());
+        });
     }
 
     /// Creates the `<audio>` element on first use and wires its events.
@@ -723,6 +758,21 @@ impl PlayerState {
             .ok();
         meta_cb.forget();
 
+        // CODE_REVIEW №22: a media error (404 on /api/media, decode failure)
+        // used to leave the panel open with `is_playing` false and no feedback.
+        // Surface it as a toast and keep the queue moving.
+        let st = self.me.get().expect("install before use").clone();
+        let error_cb = Closure::wrap(Box::new(move |_e: web_sys::Event| {
+            st.is_playing.set(false);
+            if let Some(toasts) = st.toasts.get() {
+                toasts.error("Не удалось воспроизвести трек");
+            }
+            // Skip to the next track so one broken file does not stall the queue.
+            st.next();
+        }) as Box<dyn FnMut(web_sys::Event)>);
+        audio.add_event_listener_with_callback("error", error_cb.as_ref().unchecked_ref()).ok();
+        error_cb.forget();
+
         // Store the element first: `apply_volume` reads it back from the state,
         // so calling it before this point would silently do nothing and the
         // fresh element would play at the default volume of 1.0.
@@ -732,11 +782,23 @@ impl PlayerState {
     }
 
     fn play_promise(&self, promise: Result<js_sys::Promise, wasm_bindgen::JsValue>) {
-        // Swallow the AbortError browsers raise when a new load interrupts play():
-        // awaiting a rejected promise just yields an error we discard.
+        self.play_promise_with(promise, || {});
+    }
+
+    /// Like [`play_promise`](Self::play_promise), but runs `on_success` after
+    /// the promise resolves (never on rejection — AbortErrors from interrupted
+    /// loads are swallowed here). CODE_REVIEW №22 keys the `played` report off
+    /// this success branch.
+    fn play_promise_with(
+        &self,
+        promise: Result<js_sys::Promise, wasm_bindgen::JsValue>,
+        on_success: impl FnOnce() + 'static,
+    ) {
         if let Ok(promise) = promise {
             wasm_bindgen_futures::spawn_local(async move {
-                let _ = wasm_bindgen_futures::JsFuture::from(promise).await;
+                if wasm_bindgen_futures::JsFuture::from(promise).await.is_ok() {
+                    on_success();
+                }
             });
         }
     }
@@ -773,22 +835,50 @@ fn shuffle_in_place<T>(items: &mut [T]) {
 // Import progress
 // ---------------------------------------------------------------------------
 
+/// The single SSE connection to `/api/events` (CODE_REVIEW №25). The server
+/// fans out both categories on one stream as named frames (`import`,
+/// `analysis`), so one `EventSource` with two listeners replaces the previous
+/// two connections — each of which held a receiver on *both* broadcast channels
+/// and an open HTTP/1.1 slot.
+pub struct SharedEvents {
+    source: OnceLock<SendWrapper<EventSource>>,
+}
+
+impl SharedEvents {
+    pub fn new() -> Self {
+        SharedEvents { source: OnceLock::new() }
+    }
+
+    /// Subscribes to one named SSE frame, creating the shared connection on the
+    /// first call.
+    pub fn on(self: &Arc<Self>, name: &'static str, f: impl Fn(web_sys::MessageEvent) + 'static) {
+        let source = self.source.get_or_init(|| {
+            let source = EventSource::new("/api/events").expect("/api/events");
+            SendWrapper::new(source)
+        });
+        let cb =
+            Closure::wrap(Box::new(move |e: web_sys::MessageEvent| f(e))
+                as Box<dyn FnMut(web_sys::MessageEvent)>);
+        source.add_event_listener_with_callback(name, cb.as_ref().unchecked_ref()).ok();
+        cb.forget();
+    }
+}
+
 pub struct ImportStore {
     jobs: RwSignal<Vec<ImportJob>>,
     /// The job started from this session. The progress panel stays pinned to it
     /// until the import finishes, then hides a few seconds later — it never
     /// disappears while the import is still running.
     pinned: RwSignal<Option<ImportJob>>,
-    event_source: OnceLock<SendWrapper<EventSource>>,
+    /// The shared `/api/events` connection (CODE_REVIEW №25).
+    events: Arc<SharedEvents>,
 }
 
 impl ImportStore {
-    pub fn new() -> Self {
-        ImportStore {
-            jobs: RwSignal::new(Vec::new()),
-            pinned: RwSignal::new(None),
-            event_source: OnceLock::new(),
-        }
+    /// `events` is the app-wide shared SSE connection (the same handle the
+    /// analysis store holds), so only one connection is ever open.
+    pub fn new(events: Arc<SharedEvents>) -> Self {
+        ImportStore { jobs: RwSignal::new(Vec::new()), pinned: RwSignal::new(None), events }
     }
 
     pub fn jobs(&self) -> RwSignal<Vec<ImportJob>> {
@@ -808,17 +898,10 @@ impl ImportStore {
 
     /// Subscribes to the SSE stream; every frame replaces the job row by id.
     pub fn connect(self: &Arc<Self>, toasts: Arc<ToastStore>) {
-        if self.event_source.get().is_some() {
-            return;
-        }
-        let Some(source) = EventSource::new("/api/events").ok() else {
-            return;
-        };
-
         let jobs = self.jobs;
         let pinned = self.pinned;
-        let toasts = Arc::clone(&toasts);
-        let onmessage = Closure::wrap(Box::new(move |e: web_sys::MessageEvent| {
+        let events = Arc::clone(&self.events);
+        events.on("import", move |e: web_sys::MessageEvent| {
             let Some(data) = e.data().as_string() else {
                 return;
             };
@@ -872,13 +955,7 @@ impl ImportStore {
                     }
                 });
             }
-        }) as Box<dyn FnMut(web_sys::MessageEvent)>);
-        // The server sends named SSE frames (`event: import`); `onmessage` only
-        // fires for unnamed events, so subscribe explicitly.
-        source.add_event_listener_with_callback("import", onmessage.as_ref().unchecked_ref()).ok();
-        onmessage.forget();
-
-        let _ = self.event_source.set(SendWrapper::new(source));
+        });
     }
 
     pub async fn start(&self, path: &str) -> Result<ImportJob, String> {
@@ -901,7 +978,7 @@ impl ImportStore {
 
 impl Default for ImportStore {
     fn default() -> Self {
-        Self::new()
+        Self::new(Arc::new(SharedEvents::new()))
     }
 }
 
@@ -918,16 +995,18 @@ pub struct AnalysisStore {
     pinned: RwSignal<Option<AnalysisJob>>,
     /// Library-wide counters, refreshed from the API and from job frames.
     status: RwSignal<Option<AnalysisStatus>>,
-    event_source: OnceLock<SendWrapper<EventSource>>,
+    /// The shared `/api/events` connection (CODE_REVIEW №25). Created by the
+    /// app and handed to both stores so only one connection is ever open.
+    events: Arc<SharedEvents>,
 }
 
 impl AnalysisStore {
-    pub fn new() -> Self {
+    pub fn new(events: Arc<SharedEvents>) -> Self {
         AnalysisStore {
             jobs: RwSignal::new(Vec::new()),
             pinned: RwSignal::new(None),
             status: RwSignal::new(None),
-            event_source: OnceLock::new(),
+            events,
         }
     }
 
@@ -963,17 +1042,11 @@ impl AnalysisStore {
     /// Subscribes to the SSE stream; every frame replaces the job row by id and
     /// refreshes the counters once the job settles.
     pub fn connect(self: &Arc<Self>, toasts: Arc<ToastStore>) {
-        if self.event_source.get().is_some() {
-            return;
-        }
-        let Some(source) = EventSource::new("/api/events").ok() else {
-            return;
-        };
-
         let jobs = self.jobs;
         let pinned = self.pinned;
         let me = Arc::clone(self);
-        let onmessage = Closure::wrap(Box::new(move |e: web_sys::MessageEvent| {
+        let events = Arc::clone(&self.events);
+        events.on("analysis", move |e: web_sys::MessageEvent| {
             let Some(data) = e.data().as_string() else {
                 return;
             };
@@ -1028,15 +1101,7 @@ impl AnalysisStore {
                 // is at most a couple of requests per second).
                 me.refresh_status();
             }
-        }) as Box<dyn FnMut(web_sys::MessageEvent)>);
-        // The server sends named SSE frames (`event: analysis`); `onmessage` only
-        // fires for unnamed events, so subscribe explicitly.
-        source
-            .add_event_listener_with_callback("analysis", onmessage.as_ref().unchecked_ref())
-            .ok();
-        onmessage.forget();
-
-        let _ = self.event_source.set(SendWrapper::new(source));
+        });
         self.refresh_status();
     }
 
@@ -1059,6 +1124,6 @@ impl AnalysisStore {
 
 impl Default for AnalysisStore {
     fn default() -> Self {
-        Self::new()
+        Self::new(Arc::new(SharedEvents::new()))
     }
 }

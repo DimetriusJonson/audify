@@ -65,7 +65,15 @@ pub fn ArtistPage(player: Arc<PlayerState>, toasts: Arc<ToastStore>) -> impl Int
                         let on_play: Arc<dyn Fn() + Send + Sync> = {
                             let player = player.clone();
                             let tracks = detail.tracks.clone();
-                            Arc::new(move || player.play_context(tracks.clone(), 0, true, QueueSource::Plain))
+                            let artist_id = detail.artist.id;
+                            Arc::new(move || {
+                                player.play_context(
+                                    tracks.clone(),
+                                    0,
+                                    true,
+                                    QueueSource::Artist(artist_id),
+                                )
+                            })
                         };
 
                         // Shuffle trigger: restart the artist's tracks in random
@@ -73,9 +81,15 @@ pub fn ArtistPage(player: Arc<PlayerState>, toasts: Arc<ToastStore>) -> impl Int
                         let on_shuffle: Arc<dyn Fn() + Send + Sync> = {
                             let player = player.clone();
                             let tracks = detail.tracks.clone();
+                            let artist_id = detail.artist.id;
                             Arc::new(move || {
                                 player.set_shuffle_on();
-                                player.play_context(tracks.clone(), 0, true, QueueSource::Plain);
+                                player.play_context(
+                                    tracks.clone(),
+                                    0,
+                                    true,
+                                    QueueSource::Artist(artist_id),
+                                );
                             })
                         };
 

@@ -6,7 +6,7 @@ use leptos::prelude::*;
 
 use crate::api::{self, ArtistWithCounts, PlaylistSummary, RecentPlayed, SmartIndex};
 use crate::components::cards::{AlbumCard, ArtistCard, CardShelf, PlaylistCard, Section};
-use crate::components::smart::{PresetCard, play_smart, preset_icon};
+use crate::components::smart::{PresetCard, play_smart, preset_icon, stored_activity};
 use crate::components::ui::{EmptyState, SectionTitle, Spinner};
 use crate::state::{PlayerState, ToastStore};
 
@@ -18,8 +18,10 @@ fn SmartShelf(player: Arc<PlayerState>, toasts: Arc<ToastStore>) -> impl IntoVie
 
     Effect::new(move |_| {
         let set_index = set_index;
+        // Personalize the shelf with the stored activity (CODE_REVIEW №23).
+        let activity = stored_activity();
         wasm_bindgen_futures::spawn_local(async move {
-            if let Ok(index) = api::smart_index(None).await {
+            if let Ok(index) = api::smart_index(activity.as_deref()).await {
                 set_index.set(Some(index));
             }
         });
@@ -63,12 +65,20 @@ fn SmartShelf(player: Arc<PlayerState>, toasts: Arc<ToastStore>) -> impl IntoVie
                         <span class="line-clamp-2 text-xs text-ink-muted">{suggestion.reason.clone()}</span>
                         <button
                             class="mt-auto self-start rounded-full bg-primary px-3 py-1.5 text-xs font-medium text-primary-ink transition-colors hover:bg-primary-hover"
-                            on:click=move |_| play_smart(
-                                shelf_player.clone(),
-                                shelf_toasts.clone(),
-                                suggestion.key.clone(),
-                                None,
-                            )
+                            on:click={
+                                let shelf_player = shelf_player.clone();
+                                let shelf_toasts = shelf_toasts.clone();
+                                let suggestion_key = suggestion.key.clone();
+                                move |_| {
+                                    let activity = stored_activity();
+                                    play_smart(
+                                        shelf_player.clone(),
+                                        shelf_toasts.clone(),
+                                        suggestion_key.clone(),
+                                        activity,
+                                    );
+                                }
+                            }
                         >
                             "Играть"
                         </button>
@@ -85,12 +95,21 @@ pub fn HomePage(player: Arc<PlayerState>, toasts: Arc<ToastStore>) -> impl IntoV
     let (recent, set_recent) = signal(Option::<RecentPlayed>::None);
     let (artists, set_artists) = signal(Option::<Vec<ArtistWithCounts>>::None);
     let (playlists, set_playlists) = signal(Option::<Vec<PlaylistSummary>>::None);
+    // CODE_REVIEW №27: the shelves used to swallow fetch errors and stay on an
+    // endless spinner. The flag turns the spinner into a retry prompt instead;
+    // bumping `reload` re-runs the effect below.
+    let (error, set_error) = signal(false);
+    let (reload, set_reload) = signal(0u32);
 
     Effect::new(move |_| {
-        let (set_recent, set_artists, set_playlists) = (set_recent, set_artists, set_playlists);
+        let (set_recent, set_artists, set_playlists, set_error) =
+            (set_recent, set_artists, set_playlists, set_error);
+        let _ = reload.get();
         wasm_bindgen_futures::spawn_local(async move {
             if let Ok(list) = api::recent(12).await {
                 set_recent.set(Some(list));
+            } else {
+                set_error.set(true);
             }
             if let Ok(list) = api::list_artists().await {
                 set_artists.set(Some(list));
@@ -128,6 +147,18 @@ pub fn HomePage(player: Arc<PlayerState>, toasts: Arc<ToastStore>) -> impl IntoV
     view! {
         <div class="flex flex-col gap-10">
             {move || match recent.get() {
+                None if error.get() => view! {
+                    <div class="py-16 text-center text-sm text-ink-soft">
+                        "Не удалось загрузить главную страницу. "
+                        <button
+                            class="font-medium text-accent hover:underline"
+                            on:click=move |_| set_reload.update(|n| *n += 1)
+                        >
+                            "Повторить"
+                        </button>
+                    </div>
+                }
+                    .into_any(),
                 None => view! { <Spinner /> }.into_any(),
                 Some(recent) if recent.albums.is_empty() && recent.artists.is_empty()
                     && recent.playlists.is_empty() =>

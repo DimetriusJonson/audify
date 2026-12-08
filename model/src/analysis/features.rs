@@ -71,7 +71,7 @@ pub fn extract(audio: &DecodedAudio, genre_hint: Option<&str>) -> Features {
                 let db = 20.0 * rms_mean.max(1e-7).log10();
                 ((db + 40.0) / 40.0).clamp(0.0, 1.0)
             });
-        let rms_part = (rms_p95.sqrt() * 3.0).clamp(0.0, 1.0);
+        let rms_part = (rms_p95 * 3.0).clamp(0.0, 1.0);
         let onset_part = (onset_rate / 4.0).clamp(0.0, 1.0);
         (0.5 * lufs_part + 0.3 * rms_part + 0.2 * onset_part).clamp(0.0, 1.0)
     };
@@ -307,11 +307,16 @@ fn percussive_ratio(flux: &[f32]) -> f64 {
     sorted.sort_by(|a, b| a.partial_cmp(b).unwrap_or(std::cmp::Ordering::Equal));
     let p90 = sorted[(sorted.len() as f64 * 0.9) as usize];
     let total: f64 = flux.iter().map(|&v| f64::from(v)).sum();
-    let high: f64 = flux.iter().map(|&v| f64::from(v.max(p90))).sum();
+    // Only the flux values *at or above* p90 count towards the hits. The old
+    // `Σ max(v, p90)` was ≥ `Σ v = total` for any input, pinning the ratio to
+    // 1.0 (CODE_REVIEW №7).
+    let high: f64 = flux.iter().map(|&v| f64::from(v)).filter(|&v| v >= f64::from(p90)).sum();
     if total > 1e-9 { (high / total).clamp(0.0, 1.0) } else { 0.0 }
 }
 
-/// p95 / p10 / mean of a 1-second RMS curve.
+/// p95 / p10 / mean of a 1-second RMS curve, as amplitudes (the square root of
+/// the mean squares — CODE_REVIEW №8: callers combine these with `20·log10`,
+/// which is only correct for amplitudes).
 fn rms_percentiles(samples: &[f32]) -> (f64, f64, f64) {
     let win = 22050usize; // 1 s @ DSP rate
     if samples.is_empty() {
@@ -328,9 +333,9 @@ fn rms_percentiles(samples: &[f32]) -> (f64, f64, f64) {
         }
     }
     rms.sort_by(|a, b| a.partial_cmp(b).unwrap_or(std::cmp::Ordering::Equal));
-    let pick = |q: f64| rms[((rms.len() as f64 - 1.0) * q).round() as usize];
+    let pick = |q: f64| rms[((rms.len() as f64 - 1.0) * q).round() as usize].sqrt();
     let mean = rms.iter().sum::<f64>() / rms.len() as f64;
-    (pick(0.95), pick(0.10), mean)
+    (pick(0.95), pick(0.10), mean.sqrt())
 }
 
 /// Genre prior for instrumentalness (plan §5.3): ambient/classical/soundtrack

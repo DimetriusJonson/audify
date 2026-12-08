@@ -62,7 +62,10 @@ pub fn AlbumPage(player: Arc<PlayerState>, toasts: Arc<ToastStore>) -> impl Into
                         let on_play: Arc<dyn Fn() + Send + Sync> = {
                             let player = player.clone();
                             let tracks = detail.tracks.clone();
-                            Arc::new(move || player.play_context(tracks.clone(), 0, true, QueueSource::Plain))
+                            let album_id = detail.album.id;
+                            Arc::new(move || {
+                                player.play_context(tracks.clone(), 0, true, QueueSource::Album(album_id))
+                            })
                         };
 
                         // Shuffle trigger: restart the album's tracks in random
@@ -70,9 +73,10 @@ pub fn AlbumPage(player: Arc<PlayerState>, toasts: Arc<ToastStore>) -> impl Into
                         let on_shuffle: Arc<dyn Fn() + Send + Sync> = {
                             let player = player.clone();
                             let tracks = detail.tracks.clone();
+                            let album_id = detail.album.id;
                             Arc::new(move || {
                                 player.set_shuffle_on();
-                                player.play_context(tracks.clone(), 0, true, QueueSource::Plain);
+                                player.play_context(tracks.clone(), 0, true, QueueSource::Album(album_id));
                             })
                         };
 

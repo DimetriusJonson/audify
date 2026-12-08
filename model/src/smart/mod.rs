@@ -27,7 +27,15 @@ const MIN_ANALYZED: i64 = 20;
 /// `GET /api/smart-playlists`: the index page payload — one "right now"
 /// suggestion plus all presets with availability.
 pub async fn index(pool: &DbPool, activity: Option<&str>) -> Result<SmartIndex, AppError> {
-    let now = Local::now();
+    index_at(pool, activity, Local::now()).await
+}
+
+/// [`index`] with an explicit clock, so tests can pin the time bucket.
+pub async fn index_at(
+    pool: &DbPool,
+    activity: Option<&str>,
+    now: DateTime<Local>,
+) -> Result<SmartIndex, AppError> {
     let bucket = TimeBucket::from_hour(now.hour() as u8);
     let analysis = status_counts(pool, crate::analysis::ANALYSIS_VERSION).await?;
 
@@ -41,9 +49,11 @@ pub async fn index(pool: &DbPool, activity: Option<&str>) -> Result<SmartIndex, 
             && (activity
                 .is_none_or(|a| preset.activities.is_empty() || preset.activities.contains(&a)));
 
-        // Run the very same pipeline `generate` runs, so the card count is
-        // the size the playlist actually opens with (limit + per-artist cap
-        // applied), not the raw candidate count.
+        // The card shows the size the playlist actually opens with. `preset_size`
+        // computes exactly that with capped COUNT queries instead of running the
+        // whole selection pipeline ten times (CODE_REVIEW №5/№6): errors
+        // propagate, and the count equals `generate().tracks.len()` because the
+        // diversify pass fills exactly `min(candidates, limit)` slots.
         let ctx = SmartContext::new(
             preset.key,
             None,
@@ -51,9 +61,7 @@ pub async fn index(pool: &DbPool, activity: Option<&str>) -> Result<SmartIndex, 
             preset.limit,
             SmartContext::default_seed(preset.key, now.date_naive()),
         );
-        let (chosen, _, provisional) =
-            select(pool, preset, &ctx, analysis.done).await.unwrap_or_default();
-        let track_count = chosen.len() as i64;
+        let (track_count, provisional) = preset_size(pool, preset, &ctx, analysis.done).await?;
         let available = track_count >= 5;
 
         if fits && available {
@@ -152,6 +160,46 @@ pub async fn generate(
         tracks,
         total_candidates,
     })
+}
+
+/// Size of the selection `generate` would produce for this preset right now:
+/// the same degradation ladder (stop at the first level with ≥ `limit`
+/// candidates), the same metadata fallback (only when nothing matches at all),
+/// and the same final cut — `diversify` fills exactly `min(candidates, limit)`
+/// slots, so a capped COUNT per level gives the exact card size without
+/// materializing a single row (CODE_REVIEW №6).
+async fn preset_size(
+    pool: &DbPool,
+    preset: &presets::Preset,
+    ctx: &SmartContext,
+    analyzed: i64,
+) -> Result<(i64, bool), AppError> {
+    let cap = ctx.limit as i64;
+    if analyzed < MIN_ANALYZED {
+        let count = smart::fallback_count(pool, ctx.time_bucket.as_str(), cap).await?;
+        return Ok((count, true));
+    }
+
+    let mut count = 0;
+    for level in [FilterLevel::Strict, FilterLevel::NoBpm, FilterLevel::NoMood] {
+        count = smart::candidates_count(
+            pool,
+            preset,
+            ctx.time_bucket.as_str(),
+            crate::analysis::ANALYSIS_VERSION,
+            level,
+            cap,
+        )
+        .await?;
+        if count >= cap {
+            break;
+        }
+    }
+    if count == 0 {
+        let count = smart::fallback_count(pool, ctx.time_bucket.as_str(), cap).await?;
+        return Ok((count, true));
+    }
+    Ok((count, false))
 }
 
 /// The selection pipeline shared by the index page and `generate` (plan §7.8):

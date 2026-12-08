@@ -262,9 +262,10 @@ pub async fn status_counts(pool: &DbPool, version: i64) -> Result<AnalysisStatus
         r#"
         SELECT COUNT(*) AS total,
                SUM(CASE WHEN status = 'done' AND version = ? THEN 1 ELSE 0 END) AS done,
-               SUM(CASE WHEN status IN ('pending','running') THEN 1 ELSE 0 END) AS pending,
+               SUM(CASE WHEN status IN ('pending','running') AND locked = 0 THEN 1 ELSE 0 END) AS pending,
                SUM(CASE WHEN status = 'failed' THEN 1 ELSE 0 END) AS failed,
-               SUM(CASE WHEN status = 'skipped' THEN 1 ELSE 0 END) AS skipped
+               SUM(CASE WHEN status = 'skipped' THEN 1 ELSE 0 END) AS skipped,
+               SUM(CASE WHEN status IN ('pending','running') AND locked = 1 THEN 1 ELSE 0 END) AS locked
         FROM track_analysis
         "#,
     )
@@ -277,6 +278,7 @@ pub async fn status_counts(pool: &DbPool, version: i64) -> Result<AnalysisStatus
     let pending: i64 = row.try_get("pending").unwrap_or(0);
     let failed: i64 = row.try_get("failed").unwrap_or(0);
     let skipped: i64 = row.try_get("skipped").unwrap_or(0);
+    let locked: i64 = row.try_get("locked").unwrap_or(0);
     let mut active = None;
 
     let status = if let Some(job) = active_job(pool).await? {
@@ -293,6 +295,7 @@ pub async fn status_counts(pool: &DbPool, version: i64) -> Result<AnalysisStatus
         pending,
         failed,
         skipped,
+        locked,
         version,
         active,
     })

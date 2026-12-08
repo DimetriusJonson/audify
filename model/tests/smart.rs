@@ -197,3 +197,26 @@ async fn cap_honored_with_multiple_artists() {
     }
     assert!(artists.len() >= 4, "expected diverse artists, got {artists:?}");
 }
+
+/// CODE_REVIEW №5/№6: the card's `track_count` must equal the size of the
+/// playlist `generate()` actually returns — the index page used to run the
+/// whole selection pipeline (and could disagree with the generated list).
+#[tokio::test]
+async fn preset_card_count_matches_generated_playlist() {
+    let pool = pool().await;
+    seed(&pool).await;
+
+    let now = at();
+    let index = model::smart::index_at(&pool, None, now).await.unwrap();
+    for card in &index.presets {
+        let pl = generate(&pool, &card.key, None, Some(42), None, now).await.unwrap();
+        assert_eq!(
+            card.track_count as usize,
+            pl.tracks.len(),
+            "preset {}: card count {} != generated {}",
+            card.key,
+            card.track_count,
+            pl.tracks.len()
+        );
+    }
+}

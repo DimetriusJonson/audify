@@ -12,7 +12,7 @@ use crate::components::icons::{IconPause, IconPlay};
 use crate::components::menu::TrackMenu;
 use crate::components::smart::{
     AnalysisProgress, PresetCard, play_shuffled_smart, play_smart, preset_icon,
-    secondary_button_class,
+    secondary_button_class, stored_activity,
 };
 use crate::components::ui::{EmptyState, Spinner};
 use crate::pages::{PageError, PlayPauseButton};
@@ -29,10 +29,6 @@ const ACTIVITY_CHIPS: &[(&str, &str, &str)] = &[
     ("party", "Вечеринка", "sparkles"),
     ("sleep", "Ночь", "stars"),
 ];
-
-fn stored_activity() -> Option<String> {
-    gloo_storage::LocalStorage::get::<String>(ACTIVITY_KEY).ok()
-}
 
 fn store_activity(activity: &str) {
     let _ = gloo_storage::LocalStorage::set(ACTIVITY_KEY, activity.to_string());
@@ -54,8 +50,10 @@ pub fn SmartIndexPage(
     Effect::new(move |_| {
         let set_data = set_data;
         let set_error = set_error;
+        // The selected activity personalizes suggestions and counters (№23).
+        let activity = stored_activity();
         wasm_bindgen_futures::spawn_local(async move {
-            match api::smart_index(None).await {
+            match api::smart_index(activity.as_deref()).await {
                 Ok(index) => {
                     set_data.set(Some(index));
                     set_error.set(None);
@@ -151,12 +149,17 @@ pub fn SmartIndexPage(
                                             view! {
                                                 <button
                                                     class="inline-flex items-center gap-2 rounded-full bg-primary px-5 py-2.5 font-medium text-primary-ink transition-colors hover:bg-primary-hover"
-                                                    on:click=move |_| play_smart(
-                                                        now_player.clone(),
-                                                        now_toasts.clone(),
-                                                        suggestion.key.clone(),
-                                                        None,
-                                                    )
+                                                    on:click={
+                                                        move |_| {
+                                                            let activity = stored_activity();
+                                                            play_smart(
+                                                                now_player.clone(),
+                                                                now_toasts.clone(),
+                                                                suggestion.key.clone(),
+                                                                activity,
+                                                            );
+                                                        }
+                                                    }
                                                 >
                                                     <svg class="h-5 w-5" viewBox="0 0 24 24" fill="currentColor">
                                                         <path d="M8 5.5v13l11-6.5z"/>
@@ -285,7 +288,10 @@ pub fn SmartPlaylistPage(
                 };
 
                 let tracks: Vec<TrackView> = playlist.tracks.iter().map(|t| t.track.clone()).collect();
-                let queue_for_play = tracks.clone();
+                // One shared queue handle for all rows instead of a per-row clone
+                // (CODE_REVIEW №29).
+                let queue_for_rows = Arc::new(tracks.clone());
+                let queue_for_play = Arc::new(tracks.clone());
                 let queue_for_shuffle = tracks.clone();
                 let queue_for_save: Vec<i64> = playlist.tracks.iter().map(|t| t.track.id).collect();
                 let key = playlist.key.clone();
@@ -298,7 +304,7 @@ pub fn SmartPlaylistPage(
                     let key = key.clone();
                     Arc::new(move || {
                         player.play_context(
-                            queue_for_play.clone(),
+                            queue_for_play.as_ref().clone(),
                             0,
                             true,
                             QueueSource::Smart(key.clone()),
@@ -334,7 +340,7 @@ pub fn SmartPlaylistPage(
                     .into_iter()
                     .enumerate()
                     .map(|(i, smart)| {
-                        view! { <SmartTrackRow player=player.clone() toasts=toasts.clone() smart=smart all=tracks.clone() index=i /> }
+                        view! { <SmartTrackRow player=player.clone() toasts=toasts.clone() smart=smart all=queue_for_rows.clone() key=key.clone() index=i /> }
                             .into_any()
                     })
                     .collect();
@@ -370,7 +376,7 @@ pub fn SmartPlaylistPage(
                             <div class="flex flex-wrap items-center gap-2">
                                 <PlayPauseButton
                                     player=player.clone()
-                                    tracks=tracks.clone()
+                                    tracks=queue_for_rows.as_ref().clone()
                                     on_play=on_play.clone()
                                 />
                                 <button
@@ -454,7 +460,8 @@ fn SmartTrackRow(
     player: Arc<PlayerState>,
     toasts: Arc<ToastStore>,
     smart: SmartTrack,
-    all: Vec<TrackView>,
+    all: Arc<Vec<TrackView>>,
+    key: String,
     index: usize,
 ) -> impl IntoView {
     let track = smart.track.clone();
@@ -466,10 +473,9 @@ fn SmartTrackRow(
         if is_current() {
             player.toggle_play();
         } else {
-            // Row click re-derives the smart source from the queue's context,
-            // which the page already set; a plain restart keeps it.
-            let source = player.context_source().get_untracked();
-            player.play_context(all.clone(), index, true, source);
+            // The row belongs to *this* smart playlist: attribute the listen to
+            // it (and its smart_key) regardless of what played before (№24).
+            player.play_context(all.as_ref().clone(), index, true, QueueSource::Smart(key.clone()));
         }
     };
 

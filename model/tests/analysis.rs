@@ -50,7 +50,8 @@ async fn imported_track_gets_analyzed() {
     let pool = db::create_pool(&paths).await.unwrap();
     let analysis =
         std::sync::Arc::new(model::analysis::AnalysisManager::new(pool.clone(), paths.clone()));
-    let importer = model::importer::ImportManager::new(pool.clone(), paths.clone(), analysis.clone());
+    let importer =
+        model::importer::ImportManager::new(pool.clone(), paths.clone(), analysis.clone());
     let job = importer.start(&source.display().to_string()).await.unwrap();
 
     // Wait for the import to finish.
@@ -66,30 +67,21 @@ async fn imported_track_gets_analyzed() {
     analysis.resume().await.unwrap();
 
     // The track must reach a terminal analyzed state.
-    let mut status = model::repo::analysis::status_counts(
-        &pool,
-        model::analysis::ANALYSIS_VERSION,
-    )
-    .await
-    .unwrap();
+    let mut status = model::repo::analysis::status_counts(&pool, model::analysis::ANALYSIS_VERSION)
+        .await
+        .unwrap();
     for _ in 0..400 {
         if status.pending == 0 {
             break;
         }
         tokio::time::sleep(std::time::Duration::from_millis(50)).await;
-        status = model::repo::analysis::status_counts(
-            &pool,
-            model::analysis::ANALYSIS_VERSION,
-        )
-        .await
-        .unwrap();
+        status = model::repo::analysis::status_counts(&pool, model::analysis::ANALYSIS_VERSION)
+            .await
+            .unwrap();
     }
 
     assert_eq!(status.total, 1);
-    assert_eq!(
-        status.done, 1,
-        "трек не был проанализирован: {status:?}"
-    );
+    assert_eq!(status.done, 1, "трек не был проанализирован: {status:?}");
     assert_eq!(status.pending, 0);
     assert_eq!(status.failed, 0);
 
@@ -97,4 +89,64 @@ async fn imported_track_gets_analyzed() {
     let features = model::repo::analysis::get_features(&pool, 1).await.unwrap().unwrap();
     assert_eq!(features.status, "done");
     assert!(features.duration_analyzed_ms.unwrap() > 0);
+}
+
+/// CODE_REVIEW №4: locked `pending`/`running` rows must be reported in their
+/// own `locked` counter and must not inflate the worker `pending` backlog.
+#[tokio::test]
+async fn status_counts_splits_locked_from_pending() {
+    let paths = temp_paths("counts");
+    let pool = db::create_pool(&paths).await.unwrap();
+
+    sqlx::query("INSERT INTO artists (name) VALUES ('Артист')").execute(&pool).await.unwrap();
+    let artist_id: (i64,) = sqlx::query_as("SELECT id FROM artists WHERE name = 'Артист'")
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+
+    // (status, locked) pairs covering every counter.
+    let rows = [
+        ("pending", 0i64),
+        ("running", 0),
+        ("pending", 1),
+        ("running", 1),
+        ("done", 0),
+        ("failed", 0),
+    ];
+    for (i, (status, locked)) in rows.into_iter().enumerate() {
+        let path = format!("/tmp/counts/{i}.mp3");
+        let track_id: i64 = sqlx::query_scalar(
+            "INSERT INTO tracks (artist_id, title, path, file_hash, duration_ms, added_at)
+             VALUES (?, ?, ?, ?, 180000, '2026-01-01T00:00:00')
+             RETURNING id",
+        )
+        .bind(artist_id.0)
+        .bind(format!("Трек {i}"))
+        .bind(&path)
+        .bind(&path)
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+        sqlx::query(
+            "INSERT INTO track_analysis (track_id, status, version, locked)
+                     VALUES (?, ?, ?, ?)",
+        )
+        .bind(track_id)
+        .bind(status)
+        .bind(model::analysis::ANALYSIS_VERSION)
+        .bind(locked)
+        .execute(&pool)
+        .await
+        .unwrap();
+    }
+
+    let status = model::repo::analysis::status_counts(&pool, model::analysis::ANALYSIS_VERSION)
+        .await
+        .unwrap();
+    assert_eq!(status.total, 6);
+    assert_eq!(status.pending, 2, "locked rows must not count as pending");
+    assert_eq!(status.locked, 2);
+    assert_eq!(status.done, 1);
+    assert_eq!(status.failed, 1);
+    assert_eq!(status.skipped, 0);
 }

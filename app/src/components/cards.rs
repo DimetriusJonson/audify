@@ -24,19 +24,19 @@ enum CardQueue {
 /// first one — which opens the player panel — and attributes playlist queues.
 #[component]
 fn CardPlayButton(player: Arc<PlayerState>, queue: CardQueue) -> impl IntoView {
-    let current = player.current();
     let is_playing = player.is_playing();
     let context_source = player.context_source();
 
     // Is this card's collection the one currently loaded? Shared as an Arc so
     // every reactive closure below can hold its own owned, 'static handle.
+    //
+    // CODE_REVIEW №28: the queue is identified by its context source, never by
+    // the current track alone — during *any* track of an artist every album
+    // card used to light up and show Pause, and clicking one paused a foreign
+    // queue instead of playing this album.
     let is_on_decks: Arc<dyn Fn() -> bool + Send + Sync> = Arc::new(move || match queue {
-        CardQueue::Artist(artist_id) => {
-            current.get().as_ref().is_some_and(|t| t.artist_id == artist_id)
-        }
-        CardQueue::Album(album_id) => {
-            current.get().as_ref().is_some_and(|t| t.album_id == Some(album_id))
-        }
+        CardQueue::Artist(artist_id) => context_source.get() == QueueSource::Artist(artist_id),
+        CardQueue::Album(album_id) => context_source.get() == QueueSource::Album(album_id),
         CardQueue::Playlist(playlist_id) => {
             context_source.get() == QueueSource::Playlist(playlist_id)
         }
@@ -56,10 +56,10 @@ fn CardPlayButton(player: Arc<PlayerState>, queue: CardQueue) -> impl IntoView {
             wasm_bindgen_futures::spawn_local(async move {
                 let loaded = match queue {
                     CardQueue::Artist(id) => {
-                        api::get_artist(id).await.ok().map(|d| (d.tracks, QueueSource::Plain))
+                        api::get_artist(id).await.ok().map(|d| (d.tracks, QueueSource::Artist(id)))
                     }
                     CardQueue::Album(id) => {
-                        api::get_album(id).await.ok().map(|d| (d.tracks, QueueSource::Plain))
+                        api::get_album(id).await.ok().map(|d| (d.tracks, QueueSource::Album(id)))
                     }
                     CardQueue::Playlist(id) => api::get_playlist(id)
                         .await

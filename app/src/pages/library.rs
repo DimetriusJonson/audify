@@ -16,14 +16,19 @@ pub fn LibraryPage(player: Arc<PlayerState>, toasts: Arc<ToastStore>) -> impl In
     let (tracks, set_tracks) = signal(Option::<Vec<TrackView>>::None);
     let (total, set_total) = signal(0i64);
     let (offset, set_offset) = signal(0i64);
+    // CODE_REVIEW №27: an API failure must not render as "library empty".
+    // Bumping `reload` re-runs the effect below.
+    let (error, set_error) = signal(false);
+    let (reload, set_reload) = signal(0u32);
 
     Effect::new(move |_| {
         let offset = offset.get();
-        let set_tracks = set_tracks;
-        let set_total = set_total;
+        let _ = reload.get();
+        let (set_tracks, set_total, set_error) = (set_tracks, set_total, set_error);
         wasm_bindgen_futures::spawn_local(async move {
             match api::list_tracks(PAGE_SIZE, offset).await {
                 Ok(page) => {
+                    set_error.set(false);
                     set_total.set(page.total);
                     if offset == 0 {
                         set_tracks.set(Some(page.tracks));
@@ -35,7 +40,10 @@ pub fn LibraryPage(player: Arc<PlayerState>, toasts: Arc<ToastStore>) -> impl In
                         });
                     }
                 }
-                Err(_) => set_tracks.set(Some(Vec::new())),
+                Err(_) => {
+                    set_error.set(true);
+                    set_tracks.set(None);
+                }
             }
         });
     });
@@ -49,6 +57,18 @@ pub fn LibraryPage(player: Arc<PlayerState>, toasts: Arc<ToastStore>) -> impl In
         <div>
             <h1 class="mb-4 text-2xl font-bold text-ink">"Все треки"</h1>
             {move || match tracks.get() {
+                None if error.get() => view! {
+                    <div class="py-16 text-center text-sm text-ink-soft">
+                        "Не удалось загрузить библиотеку. "
+                        <button
+                            class="font-medium text-accent hover:underline"
+                            on:click=move |_| set_reload.update(|n| *n += 1)
+                        >
+                            "Повторить"
+                        </button>
+                    </div>
+                }
+                .into_any(),
                 None => view! { <Spinner /> }.into_any(),
                 Some(list) if list.is_empty() => view! {
                     <EmptyState

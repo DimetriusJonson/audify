@@ -267,9 +267,14 @@ pub struct AnalysisStatus {
     pub status: String,
     pub total: i64,
     pub done: i64,
+    /// Queue the workers can actually claim (`locked` rows excluded — they
+    /// match `backlog_count`/`finish_if_drained`).
     pub pending: i64,
     pub failed: i64,
     pub skipped: i64,
+    /// Locked rows with `pending`/`running` status: manually managed, never
+    /// claimed by the workers.
+    pub locked: i64,
     pub version: i64,
     /// The queued/running job, if any — lets a freshly opened page render the
     /// progress card and the cancel button without waiting for an SSE frame.
