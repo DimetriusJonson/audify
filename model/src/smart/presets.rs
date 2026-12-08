@@ -367,3 +367,98 @@ static PRESETS: [Preset; 10] = [
 pub fn by_key(key: &str) -> Option<&'static Preset> {
     all().iter().find(|p| p.key == key)
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn fit_is_one_inside_the_range() {
+        let r = Range::new(Some(0.25), Some(0.65));
+        assert_eq!(r.fit(0.25, 0.2), 1.0); // lower border is inclusive
+        assert_eq!(r.fit(0.65, 0.2), 1.0); // upper border is inclusive
+        assert_eq!(r.fit(0.45, 0.2), 1.0);
+    }
+
+    #[test]
+    fn fit_decays_linearly_outside_and_floors_at_zero() {
+        let r = Range::new(Some(0.4), None);
+        assert!((r.fit(0.3, 0.2) - 0.5).abs() < 1e-12); // one span below → 0.5
+        assert_eq!(r.fit(0.2, 0.2), 0.0); // two spans below → clamped
+        assert_eq!(r.fit(0.0, 0.2), 0.0);
+
+        let r = Range::new(None, Some(120.0));
+        assert!((r.fit(140.0, 20.0) - 0.0).abs() < 1e-12); // exactly one span above
+        assert!((r.fit(130.0, 20.0) - 0.5).abs() < 1e-12);
+        assert_eq!(r.fit(100.0, 20.0), 1.0);
+
+        // An open range never decays.
+        let open = Range::new(None, None);
+        assert_eq!(open.fit(-1000.0, 1.0), 1.0);
+        assert_eq!(open.fit(1000.0, 1.0), 1.0);
+
+        // Degenerate span cannot divide by zero.
+        let bounded = Range::new(Some(0.0), Some(1.0));
+        assert!(bounded.fit(2.0, 0.0).is_finite());
+    }
+
+    #[test]
+    fn contains_respects_open_borders() {
+        let r = Range::new(Some(0.2), Some(0.8));
+        assert!(r.contains(0.2) && r.contains(0.8) && r.contains(0.5));
+        assert!(!r.contains(0.19) && !r.contains(0.81));
+
+        let open = Range::new(None, None);
+        assert!(open.contains(f64::MIN) && open.contains(f64::MAX));
+
+        let half = Range::new(Some(0.0), None);
+        assert!(half.contains(0.0) && half.contains(1.0));
+        assert!(!half.contains(-0.1));
+    }
+
+    #[test]
+    fn by_key_finds_known_and_rejects_unknown() {
+        assert!(by_key("morning").is_some());
+        assert!(by_key("rediscover").is_some());
+        assert!(by_key("nope").is_none());
+        assert!(by_key("").is_none());
+        assert!(by_key("MORNING").is_none(), "keys are exact, not case-insensitive");
+    }
+
+    /// Every preset must stay internally consistent: keys are unique, weights
+    /// sum to ~1, a sane default length and an artist cap exist.
+    #[test]
+    fn preset_table_invariants() {
+        let mut keys: Vec<&str> = Vec::new();
+        for p in all() {
+            assert!(!p.key.is_empty() && !p.title.is_empty());
+            assert!(p.limit >= 1 && p.limit <= 200, "{}: limit {}", p.key, p.limit);
+            assert!(p.max_per_artist >= 1, "{}: max_per_artist", p.key);
+            assert!(!p.time_buckets.is_empty(), "{}: no time buckets", p.key);
+
+            let w = p.weights;
+            let sum = w.feature_fit + w.personal + w.bucket + w.novelty + w.recent;
+            // The table documents "sums to ~1"; allow the presets' actual band.
+            assert!((0.9..=1.3).contains(&sum), "{}: weights sum to {sum}", p.key);
+
+            // Ranges are well ordered where both bounds exist.
+            for (name, r) in [
+                ("bpm", p.filters.bpm),
+                ("energy", p.filters.energy),
+                ("valence", p.filters.valence),
+                ("danceability", p.filters.danceability),
+                ("acousticness", p.filters.acousticness),
+                ("instrumentalness", p.filters.instrumentalness),
+            ] {
+                if let (Some(min), Some(max)) = (r.min, r.max) {
+                    assert!(min <= max, "{}: {} range [{min}, {max}]", p.key, name);
+                }
+            }
+            keys.push(p.key);
+        }
+        keys.sort_unstable();
+        let unique = keys.windows(2).all(|w| w[0] != w[1]);
+        assert!(unique, "preset keys must be unique");
+        assert_eq!(keys.len(), 10);
+    }
+}

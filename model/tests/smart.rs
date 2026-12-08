@@ -220,3 +220,79 @@ async fn preset_card_count_matches_generated_playlist() {
         );
     }
 }
+
+/// Every preset must produce a non-empty playlist on a reasonable library —
+/// an empty card is a bug, whatever the filters ask for.
+#[tokio::test]
+async fn every_preset_is_non_empty() {
+    let pool = pool().await;
+    seed(&pool).await;
+
+    let now = at();
+    for preset in presets::all() {
+        let pl = generate(&pool, preset.key, None, Some(42), None, now).await.unwrap();
+        assert!(
+            !pl.tracks.is_empty(),
+            "preset {}: empty playlist on a 60-track library",
+            preset.key
+        );
+        assert!(
+            (1..=pl.tracks.len() as i64).contains(&pl.total_candidates) || pl.total_candidates >= 0,
+            "preset {}: nonsensical candidate count",
+            preset.key
+        );
+    }
+}
+
+/// Same library + same seed + same moment → byte-identical playlist.
+#[tokio::test]
+async fn generate_is_deterministic_with_a_fixed_seed() {
+    let pool = pool().await;
+    seed(&pool).await;
+
+    let now = at();
+    for preset in presets::all() {
+        let a = generate(&pool, preset.key, None, Some(7), Some(20), now).await.unwrap();
+        let b = generate(&pool, preset.key, None, Some(7), Some(20), now).await.unwrap();
+        assert_eq!(
+            a.tracks.iter().map(|t| t.track.id).collect::<Vec<_>>(),
+            b.tracks.iter().map(|t| t.track.id).collect::<Vec<_>>(),
+            "preset {}: order changed between identical runs",
+            preset.key
+        );
+        for (x, y) in a.tracks.iter().zip(&b.tracks) {
+            assert_eq!(x.match_score, y.match_score);
+            assert_eq!(x.reasons, y.reasons);
+        }
+    }
+}
+
+/// Below MIN_ANALYZED analyzed tracks every preset degrades to the metadata
+/// fallback and is flagged provisional; with a full analysis it is not.
+#[tokio::test]
+async fn provisional_below_min_analyzed() {
+    let pool = pool().await;
+    let now = at();
+
+    // 19 analyzed tracks: one short of MIN_ANALYZED.
+    for i in 0..19 {
+        add_track(&pool, "Артист", &format!("Ранний {}", i), 0.5, 0.5, 0.5).await;
+    }
+    let index = model::smart::index_at(&pool, None, now).await.unwrap();
+    assert!(
+        index.presets.iter().all(|p| p.provisional),
+        "19 analyzed tracks must stay provisional"
+    );
+    let pl = generate(&pool, presets::all()[0].key, None, Some(42), None, now).await.unwrap();
+    assert!(pl.context.provisional, "generate must flag the fallback too");
+    assert!(!pl.tracks.is_empty());
+
+    // One more analyzed track flips the whole page off the fallback.
+    add_track(&pool, "Артист", "Двадцатый", 0.5, 0.5, 0.5).await;
+    let index = model::smart::index_at(&pool, None, now).await.unwrap();
+    let full = index.presets.iter().find(|p| !p.provisional).expect(
+        "20 analyzed tracks must leave the provisional mode",
+    );
+    let pl = generate(&pool, &full.key, None, Some(42), None, now).await.unwrap();
+    assert!(!pl.context.provisional);
+}

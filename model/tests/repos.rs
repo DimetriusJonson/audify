@@ -372,3 +372,440 @@ async fn settings_roundtrip() {
     let all = repo::settings::all(&pool).await.unwrap();
     assert_eq!(all.get("player.volume").map(String::as_str), Some("0.5"));
 }
+
+// ---------------------------------------------------------------------------
+// Background analysis queue (CODE_REVIEW №11): stale-attempt guards, the
+// retry ladder, and the claim/queue invariants the workers rely on.
+// ---------------------------------------------------------------------------
+
+use chrono::Utc;
+use model::repo::analysis::JobOutcome;
+
+/// One artist, one track, queued for analysis. Returns the track id.
+async fn add_queued_track(pool: &db::DbPool, title: &str) -> i64 {
+    sqlx::query("INSERT OR IGNORE INTO artists (name) VALUES ('Артист')")
+        .execute(pool)
+        .await
+        .unwrap();
+    let artist_id: (i64,) = sqlx::query_as("SELECT id FROM artists WHERE name = 'Артист'")
+        .fetch_one(pool)
+        .await
+        .unwrap();
+    let track_id: (i64,) = sqlx::query_as(
+        "INSERT INTO tracks (artist_id, title, duration_ms, path, file_hash, added_at) \
+         VALUES (?, ?, 200000, ?, ?, ?) RETURNING id",
+    )
+    .bind(artist_id.0)
+    .bind(title)
+    .bind(format!("media/{title}.mp3"))
+    .bind(format!("hash-{title}"))
+    .bind(models::now_rfc3339())
+    .fetch_one(pool)
+    .await
+    .unwrap();
+    sqlx::query("INSERT INTO track_analysis (track_id, status, version) VALUES (?, 'pending', 0)")
+        .bind(track_id.0)
+        .execute(pool)
+        .await
+        .unwrap();
+    track_id.0
+}
+
+/// The full `save_result` argument list minus the track id/attempts/version.
+async fn save_result_ok(pool: &db::DbPool, track_id: i64, attempts: i64, version: i64) -> bool {
+    repo::analysis::save_result(
+        pool,
+        track_id,
+        attempts,
+        version,
+        200_000,
+        Some(120.0),
+        0.9,
+        Some(0),
+        Some(0),
+        0.5,
+        0.6,
+        0.5,
+        0.5,
+        0.4,
+        0.3,
+        Some(-9.0),
+        Some(6.0),
+        800.0,
+        0.2,
+        1.5,
+        "pop",
+        "[\"warm\"]",
+        "[]",
+    )
+    .await
+    .unwrap()
+}
+
+async fn analysis_row(pool: &db::DbPool, track_id: i64) -> (String, i64, i64, Option<String>, Option<f64>) {
+    sqlx::query_as(
+        "SELECT status, version, attempts, next_attempt_at, bpm FROM track_analysis WHERE track_id = ?",
+    )
+    .bind(track_id)
+    .fetch_one(pool)
+    .await
+    .unwrap()
+}
+
+/// Two workers claim from the same queue: each track goes out exactly once,
+/// `attempts` is bumped by the claim, and an empty queue yields `None`.
+#[tokio::test]
+async fn claim_next_hands_each_track_out_once() {
+    let pool = pool().await;
+    let t1 = add_queued_track(&pool, "Один").await;
+    let t2 = add_queued_track(&pool, "Два").await;
+
+    let first = repo::analysis::claim_next(&pool, 1).await.unwrap().expect("t1");
+    assert_eq!(first.attempts, 1, "claim bumps attempts");
+    let second = repo::analysis::claim_next(&pool, 1).await.unwrap().expect("t2");
+    assert_ne!(second.track_id, first.track_id, "the same track went out twice");
+    assert!(repo::analysis::claim_next(&pool, 1).await.unwrap().is_none(), "queue must drain");
+
+    for id in [t1, t2] {
+        let (status, _, attempts, _, _) = analysis_row(&pool, id).await;
+        assert_eq!(status, "running");
+        assert_eq!(attempts, 1);
+    }
+}
+
+/// A worker whose claim was reset and re-claimed by someone else (cancel,
+/// restart) must not land its late result: `save_*` reports `false` and the
+/// row keeps the fresh claim's state.
+#[tokio::test]
+async fn stale_workers_cannot_write_results() {
+    let pool = pool().await;
+    let id = add_queued_track(&pool, "Трек").await;
+
+    // Worker A claims (attempts → 1)…
+    let claim_a = repo::analysis::claim_next(&pool, 1).await.unwrap().unwrap();
+    assert_eq!(claim_a.attempts, 1);
+
+    // …a cancel resets it to pending…
+    repo::analysis::reset_running_tracks(&pool).await.unwrap();
+    // …worker B re-claims (attempts → 2)…
+    let claim_b = repo::analysis::claim_next(&pool, 1).await.unwrap().unwrap();
+    assert_eq!(claim_b.attempts, 2);
+
+    // Worker A's late result is dropped…
+    assert!(!save_result_ok(&pool, id, claim_a.attempts, 1).await);
+    let (status, _, attempts, _, bpm) = analysis_row(&pool, id).await;
+    assert_eq!(status, "running", "stale save must not touch the row");
+    assert_eq!(attempts, 2);
+    assert!(bpm.is_none());
+    assert!(!repo::analysis::save_skipped(&pool, id, claim_a.attempts, 1, "codec").await.unwrap());
+    assert!(!repo::analysis::save_failed(&pool, id, claim_a.attempts, "boom").await.unwrap());
+
+    // The current claim lands fine.
+    assert!(save_result_ok(&pool, id, claim_b.attempts, 1).await);
+    let (status, version, _, _, bpm) = analysis_row(&pool, id).await;
+    assert_eq!(status, "done");
+    assert_eq!(version, 1);
+    assert_eq!(bpm, Some(120.0));
+
+    // A finished row accepts nothing more.
+    assert!(!repo::analysis::save_skipped(&pool, id, claim_b.attempts, 1, "codec").await.unwrap());
+    assert!(!repo::analysis::save_failed(&pool, id, claim_b.attempts, "boom").await.unwrap());
+}
+
+/// Failed attempts walk the ladder 1 min → 10 min → 1 h, then the track is
+/// terminally `failed` and never claimed again.
+#[tokio::test]
+async fn save_failed_walks_the_retry_ladder() {
+    let pool = pool().await;
+    let id = add_queued_track(&pool, "Трек").await;
+
+    let set_running = |attempts: i64| {
+        let pool = pool.clone();
+        async move {
+            sqlx::query(
+                "UPDATE track_analysis SET status = 'running', attempts = ?, next_attempt_at = NULL, error = NULL WHERE track_id = ?",
+            )
+            .bind(attempts)
+            .bind(id)
+            .execute(&pool)
+            .await
+            .unwrap();
+        }
+    };
+    let next_in_secs = || {
+        let pool = pool.clone();
+        async move {
+            let (_, _, _, next, _): (String, i64, i64, Option<String>, Option<f64>) =
+                analysis_row(&pool, id).await;
+            let next = next.expect("retry delay must be scheduled");
+            let dt = chrono::DateTime::parse_from_rfc3339(&next).unwrap();
+            (dt.timestamp() - chrono::Utc::now().timestamp()) as i64
+        }
+    };
+
+    // Attempt 1 → pending, +60 s.
+    set_running(1).await;
+    assert!(repo::analysis::save_failed(&pool, id, 1, "decode").await.unwrap());
+    let (status, _, _, _, _) = analysis_row(&pool, id).await;
+    assert_eq!(status, "pending");
+    let secs = next_in_secs().await;
+    assert!((55..=65).contains(&secs), "delay {secs}s, expected ~60s");
+
+    // Attempt 2 → +600 s.
+    set_running(2).await;
+    assert!(repo::analysis::save_failed(&pool, id, 2, "decode").await.unwrap());
+    let secs = next_in_secs().await;
+    assert!((595..=605).contains(&secs), "delay {secs}s, expected ~600s");
+
+    // Attempt 3 → terminal failure, no retry, never claimed again.
+    set_running(3).await;
+    assert!(repo::analysis::save_failed(&pool, id, 3, "decode").await.unwrap());
+    let (status, _, _, next, _) = analysis_row(&pool, id).await;
+    assert_eq!(status, "failed");
+    assert!(next.is_none());
+    assert!(repo::analysis::claim_next(&pool, 1).await.unwrap().is_none());
+
+    // A stale attempt number changes nothing.
+    set_running(1).await;
+    sqlx::query("UPDATE track_analysis SET error = 'keep' WHERE track_id = ?")
+        .bind(id)
+        .execute(&pool)
+        .await
+        .unwrap();
+    assert!(!repo::analysis::save_failed(&pool, id, 2, "clobber").await.unwrap());
+    let (_, _, _, _, error): (String, i64, i64, Option<String>, Option<String>) =
+        sqlx::query_as("SELECT status, version, attempts, next_attempt_at, error FROM track_analysis WHERE track_id = ?")
+            .bind(id)
+            .fetch_one(&pool)
+            .await
+            .unwrap();
+    let _ = error;
+    let err: (String,) = sqlx::query_as("SELECT error FROM track_analysis WHERE track_id = ?")
+        .bind(id)
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+    assert_eq!(err.0, "keep");
+}
+
+/// `claim_next` skips locked rows, rows whose retry delay has not elapsed and
+/// rows already at the target version; never-tried tracks go first.
+#[tokio::test]
+async fn claim_next_respects_locks_delays_and_version() {
+    let pool = pool().await;
+    let locked = add_queued_track(&pool, "Locked").await;
+    let delayed = add_queued_track(&pool, "Delayed").await;
+    let current = add_queued_track(&pool, "Current").await;
+    let fresh = add_queued_track(&pool, "Fresh").await;
+    let retried = add_queued_track(&pool, "Retried").await;
+
+    sqlx::query("UPDATE track_analysis SET locked = 1 WHERE track_id = ?")
+        .bind(locked)
+        .execute(&pool)
+        .await
+        .unwrap();
+    let future = (Utc::now() + chrono::Duration::hours(1))
+        .to_rfc3339_opts(chrono::SecondsFormat::Secs, true);
+    sqlx::query("UPDATE track_analysis SET next_attempt_at = ? WHERE track_id = ?")
+        .bind(future)
+        .bind(delayed)
+        .execute(&pool)
+        .await
+        .unwrap();
+    sqlx::query("UPDATE track_analysis SET version = 1 WHERE track_id = ?")
+        .bind(current)
+        .execute(&pool)
+        .await
+        .unwrap();
+    sqlx::query("UPDATE track_analysis SET attempts = 2 WHERE track_id = ?")
+        .bind(retried)
+        .execute(&pool)
+        .await
+        .unwrap();
+
+    // Never-tried `fresh` goes before the twice-retried `retried`.
+    assert_eq!(repo::analysis::claim_next(&pool, 1).await.unwrap().unwrap().track_id, fresh);
+    assert_eq!(repo::analysis::claim_next(&pool, 1).await.unwrap().unwrap().track_id, retried);
+    assert!(repo::analysis::claim_next(&pool, 1).await.unwrap().is_none());
+
+    // Locked / delayed / current-version rows stay untouched.
+    for id in [locked, delayed, current] {
+        let (status, _, _, _, _) = analysis_row(&pool, id).await;
+        assert_eq!(status, "pending", "track {id} must not be claimed");
+    }
+}
+
+/// `queue_tracks`: without `force` only outdated/failed tracks are re-queued,
+/// with `force` everything but `locked` rows is reset to version 0.
+#[tokio::test]
+async fn queue_tracks_force_semantics() {
+    let pool = pool().await;
+    let done = add_queued_track(&pool, "Done").await;
+    let locked = add_queued_track(&pool, "Locked").await;
+    let failed = add_queued_track(&pool, "Failed").await;
+    add_queued_track(&pool, "Outdated").await;
+
+    sqlx::query("UPDATE track_analysis SET status = 'done', version = 1 WHERE track_id IN (?, ?)")
+        .bind(done)
+        .bind(locked)
+        .execute(&pool)
+        .await
+        .unwrap();
+    sqlx::query("UPDATE track_analysis SET status = 'failed' WHERE track_id = ?")
+        .bind(failed)
+        .execute(&pool)
+        .await
+        .unwrap();
+    sqlx::query("UPDATE track_analysis SET locked = 1 WHERE track_id = ?")
+        .bind(locked)
+        .execute(&pool)
+        .await
+        .unwrap();
+
+    // No force: current-version `done` stays, `failed` comes back…
+    assert_eq!(repo::analysis::queue_tracks(&pool, &[done], false, 1).await.unwrap(), 0);
+    assert_eq!(repo::analysis::queue_tracks(&pool, &[failed], false, 1).await.unwrap(), 1);
+    // …and the whole-library sweep only touches outdated rows. `failed` also
+    // matches here: its version is still outdated (only `force` resets it).
+    assert_eq!(repo::analysis::queue_tracks(&pool, &[], false, 1).await.unwrap(), 2);
+
+    let (status, version, _, _, _) = analysis_row(&pool, done).await;
+    assert_eq!((status.as_str(), version), ("done", 1), "non-force must not reset done tracks");
+    let (status, _, attempts, _, _) = analysis_row(&pool, failed).await;
+    assert_eq!(status, "pending");
+    assert_eq!(attempts, 0);
+
+    // Force: resets version, but never locked rows.
+    assert_eq!(repo::analysis::queue_tracks(&pool, &[done, locked], true, 1).await.unwrap(), 1);
+    let (status, version, _, _, _) = analysis_row(&pool, done).await;
+    assert_eq!((status.as_str(), version), ("pending", 0));
+    let (status, version, _, _, _) = analysis_row(&pool, locked).await;
+    assert_eq!((status.as_str(), version), ("done", 1), "locked rows are never re-queued");
+}
+
+/// A canceled job is frozen: a worker finishing its in-flight track must not
+/// push the counters past the cancel point.
+#[tokio::test]
+async fn update_job_is_frozen_after_cancel() {
+    let pool = pool().await;
+    let job = repo::analysis::create_job(&pool, "manual", 10).await.unwrap();
+
+    repo::analysis::update_job(&pool, job.id, Some("Трек"), JobOutcome::Analyzed).await.unwrap();
+    repo::analysis::update_job(&pool, job.id, Some("Трек"), JobOutcome::Skipped).await.unwrap();
+    let job = repo::analysis::get_job(&pool, job.id).await.unwrap();
+    assert_eq!((job.processed, job.analyzed, job.skipped), (2, 1, 1));
+
+    repo::analysis::set_status(&pool, job.id, "canceled").await.unwrap();
+    repo::analysis::update_job(&pool, job.id, None, JobOutcome::Failed).await.unwrap();
+    let job = repo::analysis::get_job(&pool, job.id).await.unwrap();
+    assert_eq!(job.status, "canceled");
+    assert_eq!((job.processed, job.failed), (2, 0), "counters must stay frozen");
+}
+
+/// `mark_played` records the listener's local-time context and the shared
+/// `TimeBucket` boundaries (CODE_REVIEW №15).
+#[tokio::test]
+async fn mark_played_records_local_time_context() {
+    let pool = pool().await;
+    let id = add_queued_track(&pool, "Трек").await;
+
+    let ctx = model::repo::history::PlayContext {
+        smart_key: Some("focus".to_string()),
+        source: Some("smart".to_string()),
+        local_hour: Some(3),
+        local_weekday: Some(5),
+    };
+    repo::history::mark_played(&pool, id, None, &ctx).await.unwrap();
+    repo::history::mark_played(
+        &pool,
+        id,
+        None,
+        &model::repo::history::PlayContext {
+            smart_key: None,
+            source: Some("library".to_string()),
+            local_hour: Some(14),
+            local_weekday: Some(1),
+        },
+    )
+    .await
+    .unwrap();
+
+    let rows: Vec<(i64, Option<String>, Option<String>, Option<String>)> = sqlx::query_as(
+        "SELECT local_hour, time_bucket, smart_key, source FROM play_history ORDER BY id",
+    )
+    .fetch_all(&pool)
+    .await
+    .unwrap();
+    assert_eq!(rows.len(), 2);
+    // Hour 3 → night, hour 14 → day: the same mapping generation uses.
+    assert_eq!(rows[0], (3, Some("night".to_string()), Some("focus".to_string()), Some("smart".to_string())));
+    assert_eq!(rows[1], (14, Some("day".to_string()), None, Some("library".to_string())));
+    assert_eq!(model::smart::context::TimeBucket::from_hour(3), model::smart::context::TimeBucket::Night);
+
+    // The counter and timestamp on the track itself.
+    let (plays, last): (i64, Option<String>) =
+        sqlx::query_as("SELECT play_count, last_played_at FROM tracks WHERE id = ?")
+            .bind(id)
+            .fetch_one(&pool)
+            .await
+            .unwrap();
+    assert_eq!(plays, 2);
+    assert!(last.is_some());
+
+    // A missing track is a 404, not a panic.
+    let missing = model::repo::history::mark_played(
+        &pool,
+        999_999,
+        None,
+        &model::repo::history::PlayContext {
+            smart_key: None,
+            source: None,
+            local_hour: None,
+            local_weekday: None,
+        },
+    )
+    .await;
+    assert!(matches!(missing, Err(model::error::AppError::NotFound(_))));
+}
+
+/// The metadata fallback keeps the shared duration bounds: 30 s … 1 h.
+#[tokio::test]
+async fn fallback_candidates_enforce_duration_bounds() {
+    let pool = pool().await;
+    for (title, ms) in [
+        ("Слишком короткий", 29_999),
+        ("Нормальный низ", 30_000),
+        ("Нормальный верх", 3_600_000),
+        ("Слишком длинный", 3_600_001),
+    ] {
+        sqlx::query("INSERT OR IGNORE INTO artists (name) VALUES ('Артист')")
+            .execute(&pool)
+            .await
+            .unwrap();
+        let artist_id: (i64,) = sqlx::query_as("SELECT id FROM artists WHERE name = 'Артист'")
+            .fetch_one(&pool)
+            .await
+            .unwrap();
+        sqlx::query(
+            "INSERT INTO tracks (artist_id, title, duration_ms, path, file_hash, added_at) \
+             VALUES (?, ?, ?, ?, ?, ?)",
+        )
+        .bind(artist_id.0)
+        .bind(title)
+        .bind(ms)
+        .bind(format!("media/{title}.mp3"))
+        .bind(format!("hash-{title}"))
+        .bind(models::now_rfc3339())
+        .execute(&pool)
+        .await
+        .unwrap();
+    }
+
+    let candidates = repo::smart::fallback_candidates(&pool, "day").await.unwrap();
+    let titles: Vec<&str> = candidates.iter().map(|c| c.title.as_str()).collect();
+    assert_eq!(titles, vec!["Нормальный низ", "Нормальный верх"]);
+
+    // The capped COUNT twin agrees with the rows themselves.
+    let count = repo::smart::fallback_count(&pool, "day", 10).await.unwrap();
+    assert_eq!(count, 2);
+}

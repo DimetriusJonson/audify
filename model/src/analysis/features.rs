@@ -359,3 +359,145 @@ fn genre_prior_instrumental(family: &str) -> f64 {
         _ => 0.4,
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn audio(samples: Vec<f32>, sr: u32) -> DecodedAudio {
+        let duration_ms = samples.len() as i64 * 1000 / sr as i64;
+        DecodedAudio { samples, channels: 1, sample_rate: sr, duration_ms }
+    }
+
+    fn sine(freq: f64, n: usize, sr: u32, amp: f32) -> Vec<f32> {
+        (0..n)
+            .map(|i| (2.0 * std::f64::consts::PI * freq * i as f64 / sr as f64).sin() * f64::from(amp))
+            .map(|v| v as f32)
+            .collect()
+    }
+
+    /// Deterministic pseudo-random noise (LCG) so percussive bursts are
+    /// reproducible across runs.
+    fn noise_burst(n: usize, seed: &mut u64, amp: f32) -> Vec<f32> {
+        (0..n)
+            .map(|_| {
+                *seed = seed.wrapping_mul(6364136223846793005).wrapping_add(1442695040888963407);
+                let u = (*seed >> 33) as f64 / ((1u64 << 31) - 1) as f64;
+                ((u * 2.0 - 1.0) * f64::from(amp)) as f32
+            })
+            .collect()
+    }
+
+    /// A 120 BPM click train: decaying noise bursts every 0.5 s.
+    fn click_train(seconds: u32, sr: u32) -> Vec<f32> {
+        let mut samples = vec![0.0f32; seconds as usize * sr as usize];
+        let mut seed = 42u64;
+        let mut pos = 0usize;
+        while pos + sr as usize / 2 < samples.len() {
+            // 30 ms decaying burst.
+            let burst = 30 * sr as usize / 1000;
+            for (i, n) in noise_burst(burst, &mut seed, 0.9).into_iter().enumerate() {
+                let decay = (-6.0 * i as f32 / burst as f32).exp();
+                samples[pos + i] += n * decay;
+            }
+            pos += sr as usize / 2; // 0.5 s → 120 BPM
+        }
+        samples
+    }
+
+    #[test]
+    fn extract_on_silence_stays_quiet() {
+        let sr = 8000u32;
+        let f = extract(&audio(vec![0.0; 4 * sr as usize], sr), None);
+
+        assert!(f.energy < 0.05, "energy {}", f.energy);
+        assert_eq!(f.onset_rate, 0.0);
+        assert!(f.bpm.is_none(), "silence has no tempo: {:?}", f.bpm);
+        assert!(f.loudness_lufs.map_or(true, |l| l < -30.0));
+        // Every 0..1 feature stays in range, nothing is NaN.
+        for v in [f.energy, f.valence, f.danceability, f.acousticness, f.instrumentalness] {
+            assert!(v.is_finite() && (0.0..=1.0).contains(&v), "feature out of range: {v}");
+        }
+    }
+
+    #[test]
+    fn extract_finds_120_bpm_in_a_click_train() {
+        let sr = 22050u32;
+        let f = extract(&audio(click_train(24, sr), sr), None);
+        let bpm = f.bpm.expect("click train must yield a tempo");
+        assert!((bpm - 120.0).abs() <= 3.0, "bpm {bpm}, expected 120 ± 3");
+    }
+
+    #[test]
+    fn extract_on_sine_reports_tone_shape() {
+        let sr = 8000u32;
+        let f = extract(&audio(sine(440.0, 6 * sr as usize, sr, 0.8), sr), None);
+        // The centroid sits at the sine frequency, not somewhere generic.
+        assert!((f.spectral_centroid_hz - 440.0).abs() < 40.0, "centroid {}", f.spectral_centroid_hz);
+        // A pure tone is anything but noise-like.
+        assert!(f.spectral_flatness < 0.1, "flatness {}", f.spectral_flatness);
+    }
+
+    #[test]
+    fn extract_detects_major_and_minor_triads() {
+        let sr = 8000u32;
+        let n = 6 * sr as usize;
+        let chord = |freqs: &[f64]| -> Vec<f32> {
+            let mut out = vec![0.0f32; n];
+            for &fr in freqs {
+                for (i, s) in sine(fr, n, sr, 0.3).into_iter().enumerate() {
+                    out[i] += s;
+                }
+            }
+            out
+        };
+
+        // C major triad: C E G.
+        let maj = extract(&audio(chord(&[261.63, 329.63, 392.00]), sr), None);
+        assert_eq!(maj.musical_key, Some(0), "C major triad must land on key C");
+        assert_eq!(maj.musical_mode, Some(0), "major triad must be mode major");
+
+        // C minor triad: C E♭ G.
+        let min = extract(&audio(chord(&[261.63, 311.13, 392.00]), sr), None);
+        assert_eq!(min.musical_key, Some(0));
+        assert_eq!(min.musical_mode, Some(1), "minor triad must be mode minor");
+    }
+
+    /// CODE_REVIEW №7: the percussive ratio is a share of the total flux and
+    /// can never exceed 1.0 — for any input shape.
+    #[test]
+    fn percussive_ratio_is_bounded() {
+        let cases: Vec<Vec<f32>> = vec![
+            vec![],
+            vec![0.0; 64],
+            vec![1.0; 64],                    // constant flux
+            vec![0.0, 0.0, 9.0, 0.0, 0.0],    // isolated spikes
+            (0..200).map(|i| (i % 7) as f32).collect(), // periodic pattern
+            (0..200).map(|i| ((i * 37) % 251) as f32 / 251.0).collect(), // pseudo-random
+        ];
+        for flux in cases {
+            let r = percussive_ratio(&flux);
+            assert!(r.is_finite() && (0.0..=1.0).contains(&r), "ratio {r} out of [0,1]");
+        }
+    }
+
+    /// CODE_REVIEW №8: RMS percentiles are amplitudes (√energy), so a constant
+    /// 0.5 signal reads back as ~0.5 — not 0.25 (its energy).
+    #[test]
+    fn rms_percentiles_are_amplitudes() {
+        let sr = 22050u32;
+        let constant = vec![0.5f32; 4 * sr as usize];
+        let (p95, p10, mean) = rms_percentiles(&constant);
+        for v in [p95, p10, mean] {
+            assert!((v - 0.5).abs() < 0.02, "constant 0.5 read back as {v}");
+        }
+
+        // A sine of amplitude A has RMS A/√2 ≈ 0.354·A.
+        let tone = sine(440.0, 4 * sr as usize, sr, 0.5);
+        let (p95, _, _) = rms_percentiles(&tone);
+        assert!((p95 - 0.5 / std::f64::consts::SQRT_2).abs() < 0.02, "sine RMS {p95}");
+
+        // Empty input is all zeros.
+        assert_eq!(rms_percentiles(&[]), (0.0, 0.0, 0.0));
+    }
+}

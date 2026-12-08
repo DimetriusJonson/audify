@@ -1,0 +1,252 @@
+//! Integration tests for the JSON API router: real pool, real handlers,
+//! requests through `tower::ServiceExt::oneshot`.
+
+mod common;
+
+use axum::{
+    body::Body,
+    http::{Request, StatusCode},
+};
+use common::{add_track, body_bytes, body_json, env};
+use serde_json::json;
+use tower::ServiceExt;
+
+macro_rules! router {
+    ($state:expr) => {
+        server::app_router::api_router::build_api_router().with_state($state)
+    };
+}
+
+#[derive(Debug, serde::Deserialize)]
+struct Problem {
+    status: u16,
+    code: String,
+}
+
+async fn get(state: server::AppState, uri: &str) -> axum::response::Response {
+    router!(state)
+        .oneshot(Request::get(uri).body(Body::empty()).unwrap())
+        .await
+        .unwrap()
+}
+
+async fn post(state: server::AppState, uri: &str, body: serde_json::Value) -> axum::response::Response {
+    router!(state)
+        .oneshot(
+            Request::post(uri)
+                .header("content-type", "application/json")
+                .body(Body::from(body.to_string()))
+                .unwrap(),
+        )
+        .await
+        .unwrap()
+}
+
+async fn patch(state: server::AppState, uri: &str, body: serde_json::Value) -> axum::response::Response {
+    router!(state)
+        .oneshot(
+            Request::patch(uri)
+                .header("content-type", "application/json")
+                .body(Body::from(body.to_string()))
+                .unwrap(),
+        )
+        .await
+        .unwrap()
+}
+
+#[tokio::test]
+async fn health_is_ok() {
+    let (state, _dir) = env("health").await;
+    let resp = get(state, "/health").await;
+    assert_eq!(resp.status(), StatusCode::OK);
+    let body: serde_json::Value = serde_json::from_slice(&body_bytes(resp).await).unwrap();
+    assert_eq!(body["status"], "ok");
+}
+
+#[tokio::test]
+async fn unknown_track_is_404_with_problem_body() {
+    let (state, _dir) = env("missing").await;
+    let resp = get(state, "/tracks/999999").await;
+    assert_eq!(resp.status(), StatusCode::NOT_FOUND);
+    let problem: Problem = serde_json::from_slice(&body_bytes(resp).await).unwrap();
+    assert_eq!(problem.code, "not_found");
+    assert_eq!(problem.status, 404);
+}
+
+#[tokio::test]
+async fn playlist_create_get_update_delete_roundtrip() {
+    let (state, _dir) = env("playlist").await;
+
+    // Create → 201 with the summary.
+    let resp = post(state.clone(), "/playlists", json!({"title": "Мой микс"})).await;
+    assert_eq!(resp.status(), StatusCode::CREATED);
+    let created: serde_json::Value = body_json(resp).await;
+    let id = created["id"].as_i64().unwrap();
+
+    // Get → 200.
+    let resp = get(state.clone(), &format!("/playlists/{id}")).await;
+    assert_eq!(resp.status(), StatusCode::OK);
+    let detail: serde_json::Value = body_json(resp).await;
+    assert_eq!(detail["playlist"]["title"], "Мой микс");
+    assert_eq!(detail["tracks"].as_array().unwrap().len(), 0);
+
+    // Add a track, then reorder.
+    let track = add_track(&state.pool, "Трек", "media/x.mp3", false).await;
+    let resp = post(state.clone(), &format!("/playlists/{id}/tracks"), json!({"track_id": track})).await;
+    assert_eq!(resp.status(), StatusCode::NO_CONTENT);
+    let resp = post(
+        state.clone(),
+        &format!("/playlists/{id}/reorder"),
+        json!({"track_ids": [track]}),
+    )
+    .await;
+    assert_eq!(resp.status(), StatusCode::OK);
+    let detail: serde_json::Value = body_json(resp).await;
+    assert_eq!(detail["playlist"]["track_count"], 1);
+
+    // Update the title.
+    let resp = patch(state.clone(), &format!("/playlists/{id}"), json!({"title": "Новый титул"})).await;
+    assert_eq!(resp.status(), StatusCode::OK);
+    let updated: serde_json::Value = body_json(resp).await;
+    assert_eq!(updated["title"], "Новый титул");
+
+    // Delete → 204, then the playlist is gone.
+    let req = router!(state.clone())
+        .clone()
+        .oneshot(
+            Request::delete(&format!("/playlists/{id}")).body(Body::empty()).unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(req.status(), StatusCode::NO_CONTENT);
+    let resp = get(state, &format!("/playlists/{id}")).await;
+    assert_eq!(resp.status(), StatusCode::NOT_FOUND);
+}
+
+#[tokio::test]
+async fn mark_played_records_context_and_bumps_counters() {
+    let (state, _dir) = env("played").await;
+    let track = add_track(&state.pool, "Трек", "media/x.mp3", false).await;
+
+    let resp = post(
+        state.clone(),
+        &format!("/tracks/{track}/played?smart_key=focus&source=smart&local_hour=3&local_weekday=1"),
+        json!({}),
+    )
+    .await;
+    assert_eq!(resp.status(), StatusCode::NO_CONTENT);
+
+    let row: (i64, Option<String>, Option<String>, Option<i64>) =
+        sqlx::query_as(
+            "SELECT time_bucket = 'night', smart_key, source, play_count FROM tracks t \
+             JOIN play_history h ON h.track_id = t.id WHERE t.id = ?",
+        )
+        .bind(track)
+        .fetch_one(&state.pool)
+        .await
+        .unwrap();
+    assert_eq!(row, (1, Some("focus".into()), Some("smart".into()), Some(1)));
+}
+
+#[tokio::test]
+async fn tracks_listing_respects_limit_and_offset() {
+    let (state, _dir) = env("listing").await;
+    for i in 0..5 {
+        add_track(&state.pool, &format!("Трек {i}"), &format!("media/{i}.mp3"), false).await;
+    }
+    let resp = get(state.clone(), "/tracks?limit=2&offset=1").await;
+    assert_eq!(resp.status(), StatusCode::OK);
+    let page: serde_json::Value = body_json(resp).await;
+    assert_eq!(page["tracks"].as_array().unwrap().len(), 2);
+    assert_eq!(page["total"], 5);
+
+    // The search limit clamp (CODE_REVIEW №12) keeps huge limits sane.
+    let resp = get(state, "/search?q=Трек&limit=100000").await;
+    assert_eq!(resp.status(), StatusCode::OK);
+}
+
+#[tokio::test]
+async fn features_patch_then_get_roundtrips() {
+    let (state, _dir) = env("features").await;
+    let track = add_track(&state.pool, "Трек", "media/x.mp3", true).await;
+
+    let resp = patch(
+        state.clone(),
+        &format!("/tracks/{track}/features"),
+        json!({"bpm": 128.0, "energy": 0.9, "locked": true}),
+    )
+    .await;
+    assert_eq!(resp.status(), StatusCode::OK);
+    let features: serde_json::Value = body_json(resp).await;
+    assert_eq!(features["bpm"], 128.0);
+    assert_eq!(features["energy"], 0.9);
+    assert_eq!(features["locked"], true);
+
+    // A locked row survives a plain (non-forced) analysis re-queue untouched.
+    model::repo::analysis::queue_tracks(&state.pool, &[track], false, 1).await.unwrap();
+    let resp = get(state, &format!("/tracks/{track}/features")).await;
+    let features: serde_json::Value = body_json(resp).await;
+    assert_eq!(features["locked"], true, "manual edit must survive re-queue");
+}
+
+#[tokio::test]
+async fn analysis_run_and_cancel() {
+    let (state, _dir) = env("analysis").await;
+    add_track(&state.pool, "Трек", "media/x.mp3", true).await;
+
+    let resp = post(state.clone(), "/analysis/run", json!({"track_ids": [], "force": false})).await;
+    assert_eq!(resp.status(), StatusCode::ACCEPTED);
+    let job: serde_json::Value = body_json(resp).await;
+    let id = job["id"].as_i64().unwrap();
+    assert_eq!(job["trigger"], "manual");
+
+    // Cancel is idempotent: 204 for an active job and for a finished one.
+    let resp = post(state.clone(), &format!("/analysis/{id}/cancel"), json!({})).await;
+    assert_eq!(resp.status(), StatusCode::NO_CONTENT);
+    let resp = post(state.clone(), &format!("/analysis/{id}/cancel"), json!({})).await;
+    assert_eq!(resp.status(), StatusCode::NO_CONTENT);
+
+    let resp = get(state, "/analysis/status").await;
+    assert_eq!(resp.status(), StatusCode::OK);
+    let status: serde_json::Value = body_json(resp).await;
+    assert!(status["total"].as_i64().unwrap() >= 1);
+}
+
+#[tokio::test]
+async fn smart_index_and_generate() {
+    let (state, _dir) = env("smart").await;
+    for i in 0..25 {
+        add_track(&state.pool, &format!("Трек {i}"), &format!("media/{i}.mp3"), i < 20).await;
+    }
+
+    let resp = get(state.clone(), "/smart-playlists").await;
+    assert_eq!(resp.status(), StatusCode::OK);
+    let index: serde_json::Value = body_json(resp).await;
+    assert!(!index["presets"].as_array().unwrap().is_empty());
+
+    // Every preset generates without error.
+    for card in index["presets"].as_array().unwrap() {
+        let key = card["key"].as_str().unwrap();
+        let resp = get(state.clone(), &format!("/smart-playlists/{key}?seed=42&limit=20")).await;
+        assert_eq!(resp.status(), StatusCode::OK, "preset {key}");
+    }
+
+    // An unknown preset is a 404, not a 500.
+    let resp = get(state, "/smart-playlists/nope?seed=42").await;
+    assert_eq!(resp.status(), StatusCode::NOT_FOUND);
+}
+
+#[tokio::test]
+async fn settings_roundtrip() {
+    let (state, _dir) = env("settings").await;
+    let req = axum::http::Request::put("/settings")
+        .header("content-type", "application/json")
+        .body(Body::from(json!({"player.volume": "0.25"}).to_string()))
+        .unwrap();
+    let resp = router!(state.clone()).oneshot(req).await.unwrap();
+    assert_eq!(resp.status(), StatusCode::NO_CONTENT);
+
+    let resp = get(state, "/settings").await;
+    let values: serde_json::Value = body_json(resp).await;
+    assert_eq!(values["player.volume"], "0.25");
+}
