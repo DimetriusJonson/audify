@@ -74,14 +74,14 @@ pub fn PlaylistPage(player: Arc<PlayerState>, toasts: Arc<ToastStore>) -> impl I
                         };
 
                         // Shuffle trigger: restart the playlist in random order
-                        // (toggling shuffle off restores the plain order).
+                        // (play_context shuffles when the flag is on).
                         let on_shuffle: Arc<dyn Fn() + Send + Sync> = {
                             let player = player.clone();
                             let tracks = detail.tracks.clone();
                             let playlist_id = playlist.id;
                             Arc::new(move || {
+                                player.set_shuffle_on();
                                 player.play_context(tracks.clone(), 0, true, QueueSource::Playlist(playlist_id));
-                                player.toggle_shuffle();
                             })
                         };
 

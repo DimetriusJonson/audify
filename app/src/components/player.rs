@@ -187,7 +187,11 @@ fn Seekbar(player: Arc<PlayerState>) -> impl IntoView {
             return;
         };
         if let Ok(value) = input.value().parse::<f64>() {
-            player.seek(value as u64);
+            // The slider is 0..1000 (per-mille); seek() expects milliseconds.
+            let dur = duration.get();
+            if dur > 0 {
+                player.seek((value / 1000.0 * dur as f64) as u64);
+            }
         }
     };
 

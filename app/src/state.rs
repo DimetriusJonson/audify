@@ -386,7 +386,9 @@ impl PlayerState {
             if self.shuffle.get() { "1" } else { "0" }.to_string(),
         );
         map.insert("player.repeat".to_string(), self.repeat.get().stored().to_string());
-        let _ = map;
+        wasm_bindgen_futures::spawn_local(async move {
+            let _ = api::put_settings(&map).await;
+        });
     }
 
     // -- signals -------------------------------------------------------------
@@ -453,7 +455,9 @@ impl PlayerState {
     // -- controls --------------------------------------------------------------
 
     /// Sets the queue and starts (or stops) at `start`. `source` names where the
-    /// queue came from, so listens can be attributed to it.
+    /// queue came from, so listens can be attributed to it. When shuffle is on
+    /// the queue is shuffled here (single source of truth), so callers never
+    /// have to shuffle it themselves.
     pub fn play_context(
         &self,
         tracks: Vec<TrackView>,
@@ -464,9 +468,18 @@ impl PlayerState {
         if tracks.is_empty() {
             return;
         }
-        let start = start.min(tracks.len() - 1);
-        self.original_queue.set(tracks.clone());
-        self.queue.set(tracks);
+        let original = tracks;
+        let mut start = start.min(original.len() - 1);
+        let mut queue = original.clone();
+        if self.shuffle.get() {
+            // Shuffle, but keep the requested track first.
+            let first = queue.swap_remove(start);
+            shuffle_in_place(&mut queue);
+            queue.insert(0, first);
+            start = 0;
+        }
+        self.original_queue.set(original);
+        self.queue.set(queue);
         self.context_source.set(source);
         self.index.set(Some(start));
         self.position_ms.set(0);
@@ -552,6 +565,15 @@ impl PlayerState {
         self.persist();
     }
 
+    /// Enables shuffle mode (idempotent) and persists it — for the «Случайно»
+    /// buttons that then call `play_context`, which shuffles the queue itself.
+    pub fn set_shuffle_on(&self) {
+        if !self.shuffle.get() {
+            self.shuffle.set(true);
+            self.persist();
+        }
+    }
+
     /// Fisher–Yates shuffle keeping the current track first; toggling off restores
     /// the original order.
     pub fn toggle_shuffle(&self) {
@@ -567,14 +589,7 @@ impl PlayerState {
                 .filter(|(i, _)| Some(*i) != current)
                 .map(|(_, t)| t.clone())
                 .collect();
-
-            // Fisher–Yates with a JS-entropy seed.
-            let mut seed = js_random_seed();
-            for i in (1..rest.len()).rev() {
-                seed = seed.wrapping_mul(6364136223846793005).wrapping_add(1442695040888963407);
-                let j = (seed >> 33) as usize % (i + 1);
-                rest.swap(i, j);
-            }
+            shuffle_in_place(&mut rest);
 
             let mut shuffled = match current {
                 Some(i) => vec![queue[i].clone()],
@@ -742,6 +757,16 @@ fn apply_volume(state: &PlayerState) {
 
 fn js_random_seed() -> u64 {
     js_sys::Math::random().to_bits() as u64
+}
+
+/// Fisher–Yates shuffle with a JS-entropy seed.
+fn shuffle_in_place<T>(items: &mut [T]) {
+    let mut seed = js_random_seed();
+    for i in (1..items.len()).rev() {
+        seed = seed.wrapping_mul(6364136223846793005).wrapping_add(1442695040888963407);
+        let j = (seed >> 33) as usize % (i + 1);
+        items.swap(i, j);
+    }
 }
 
 // ---------------------------------------------------------------------------

@@ -655,8 +655,7 @@ pub async fn save_smart(key: &str, track_ids: &[i64]) -> Result<i64, ApiError> {
 pub async fn put_settings(
     values: &std::collections::HashMap<String, String>,
 ) -> Result<(), ApiError> {
-    send_json::<serde_json::Value>("PUT", "/settings", values).await?;
-    Ok(())
+    send_json_no_content("PUT", "/settings", values).await
 }
 
 // ---------------------------------------------------------------------------

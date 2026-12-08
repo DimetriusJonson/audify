@@ -50,7 +50,8 @@ const MIN_DURATION_MS: i64 = 30_000;
 const MAX_DURATION_MS: i64 = 60 * 60_000;
 
 /// How much of the preset's filter set is applied (degradation ladder,
-/// plan §7.8): strict → drop BPM → drop energy/valence → metadata fallback.
+/// plan §7.8): strict → drop BPM → drop energy/valence/genres → metadata
+/// fallback. Each level is a superset of the previous one.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum FilterLevel {
     Strict,
@@ -74,10 +75,12 @@ pub async fn candidates(
         conditions.push("(? IS NULL OR ta.danceability >= ?)");
         conditions.push("(? IS NULL OR ta.danceability <= ?)");
     }
-    if level != FilterLevel::NoMood {
-        // BPM
+    if level == FilterLevel::Strict {
+        // BPM is dropped at the NoBpm level — the whole point of the ladder.
         conditions.push("(? IS NULL OR ta.bpm >= ?)");
         conditions.push("(? IS NULL OR ta.bpm <= ?)");
+    }
+    if level != FilterLevel::NoMood {
         // Energy
         conditions.push("(? IS NULL OR ta.energy >= ?)");
         conditions.push("(? IS NULL OR ta.energy <= ?)");
@@ -151,13 +154,17 @@ pub async fn candidates(
         .bind(MIN_DURATION_MS)
         .bind(MAX_DURATION_MS);
 
-    // Filter order in the WHERE clause:
-    // danceability, [bpm, energy, valence], acousticness, instrumentalness,
+    // Filter order in the WHERE clause (must mirror the conditions above):
+    // [danceability], [bpm, energy, valence], acousticness, instrumentalness,
     // loudness, play_count, added_at, last_played, exclude genres, include genres.
-    query = query.bind(f.danceability.min).bind(f.danceability.min);
-    query = query.bind(f.danceability.max).bind(f.danceability.max);
-    if level != FilterLevel::NoMood {
+    if level == FilterLevel::Strict || level == FilterLevel::NoMood {
+        query = query.bind(f.danceability.min).bind(f.danceability.min);
+        query = query.bind(f.danceability.max).bind(f.danceability.max);
+    }
+    if level == FilterLevel::Strict {
         query = query.bind(f.bpm.min).bind(f.bpm.min).bind(f.bpm.max).bind(f.bpm.max);
+    }
+    if level != FilterLevel::NoMood {
         query = query.bind(f.energy.min).bind(f.energy.min).bind(f.energy.max).bind(f.energy.max);
         query =
             query.bind(f.valence.min).bind(f.valence.min).bind(f.valence.max).bind(f.valence.max);

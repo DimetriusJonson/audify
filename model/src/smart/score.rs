@@ -1,6 +1,6 @@
 //! Candidate scoring (plan §7.4).
 //!
-//! `score = feature_fit + w.personal*personal + w.bucket*bucket_affinity
+//! `score = w.feature_fit*feature_fit + w.personal*personal + w.bucket*bucket_affinity
 //!          + w.novelty*novelty + w.recent*jitter - w.recent*recent_penalty`
 //!
 //! Missing features are neutral (0.5 for fit terms, 0 for history terms) so
@@ -120,7 +120,7 @@ fn score_one(c: &Candidate, preset: &Preset, ctx: &SmartContext) -> Scored {
     // --- deterministic jitter -------------------------------------------------
     let jitter = jitter(ctx.seed, c.id) * 0.06 - 0.03;
 
-    let score = feature_fit
+    let score = w.feature_fit * feature_fit
         + w.personal * personal
         + w.bucket * bucket_signal.max(0.0)
         + w.novelty * novelty
