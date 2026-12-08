@@ -30,9 +30,18 @@ pub async fn start_axum_server(addr: Option<SocketAddr>) -> anyhow::Result<()> {
     let pool = db::create_pool(&paths).await.context("open library db")?;
     let analysis = Arc::new(model::analysis::AnalysisManager::new(pool.clone(), paths.clone()));
     analysis.resume().await.context("resume background analysis")?;
-    let importer = ImportManager::new(pool.clone(), paths.clone(), analysis.clone());
+    let identification =
+        Arc::new(model::identification::IdentificationManager::new(pool.clone(), paths.clone()));
+    identification
+        .resume()
+        .await
+        .context("resume metadata identification")?;
+    let importer =
+        ImportManager::new(pool.clone(), paths.clone(), analysis.clone(), identification.clone());
 
-    let app = build_app_router(pool, paths, importer, analysis, conf.leptos_options).await;
+    let app =
+        build_app_router(pool, paths, importer, analysis, identification, conf.leptos_options)
+            .await;
 
     info!("Audify listening on http://{addr}");
     let listener = tokio::net::TcpListener::bind(addr).await?;

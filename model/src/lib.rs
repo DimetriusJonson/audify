@@ -1,7 +1,9 @@
 pub mod analysis;
+pub mod audio;
 pub mod config;
 pub mod db;
 pub mod error;
+pub mod identification;
 pub mod importer;
 pub mod models;
 pub mod repo;

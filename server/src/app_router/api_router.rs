@@ -95,6 +95,15 @@ pub fn build_api_router() -> Router<AppState> {
         .route("/analysis/status", get(analysis_status))
         .route("/analysis/run", post(run_analysis))
         .route("/analysis/{id}/cancel", post(cancel_analysis))
+        .route("/metadata/status", get(metadata_status))
+        .route("/metadata/run", post(run_metadata))
+        .route("/metadata/review", get(metadata_review))
+        .route("/metadata/jobs/{id}/cancel", post(cancel_metadata_job))
+        .route("/metadata/cache/clear", post(clear_metadata_cache))
+        .route("/tracks/{id}/identification", get(get_identification))
+        .route("/tracks/{id}/identification/apply", post(apply_identification))
+        .route("/tracks/{id}/identification/reject", post(reject_identification))
+        .route("/tracks/{id}/identification/lock", post(lock_identification))
         .route("/smart-playlists", get(smart_index))
         .route("/smart-playlists/{key}", get(smart_generate))
         .route("/smart-playlists/{key}/save", post(save_smart_playlist))
@@ -205,6 +214,112 @@ async fn cancel_analysis(
     Path(id): Path<i64>,
 ) -> Result<StatusCode, ApiError> {
     state.analysis.cancel(id).await?;
+    Ok(StatusCode::NO_CONTENT)
+}
+
+// ---------------------------------------------------------------------------
+// Metadata identification (plan §10)
+// ---------------------------------------------------------------------------
+
+async fn metadata_status(
+    State(state): State<AppState>,
+) -> Result<Json<models::IdentificationStatus>, ApiError> {
+    let settings = state.identification.settings().await;
+    Ok(Json(
+        repo::identification::status_counts(
+            &state.pool,
+            model::identification::IDENTIFICATION_VERSION,
+            &settings,
+        )
+        .await?,
+    ))
+}
+
+async fn run_metadata(
+    State(state): State<AppState>,
+    Json(body): Json<models::MetadataRunRequest>,
+) -> Result<(StatusCode, Json<models::IdentificationJob>), ApiError> {
+    let options = model::identification::manager::StartOptions {
+        force: body.force,
+        retry_no_match: body.retry_no_match,
+        retry_failed: body.retry_failed,
+    };
+    let job = state
+        .identification
+        .start("manual", &body.track_ids, options)
+        .await?;
+    Ok((StatusCode::ACCEPTED, Json(job)))
+}
+
+async fn metadata_review(
+    State(state): State<AppState>,
+) -> Result<Json<Vec<models::TrackIdentification>>, ApiError> {
+    Ok(Json(repo::identification::review_list(&state.pool, 100).await?))
+}
+
+async fn cancel_metadata_job(
+    State(state): State<AppState>,
+    Path(id): Path<i64>,
+) -> Result<StatusCode, ApiError> {
+    state.identification.cancel(id).await?;
+    Ok(StatusCode::NO_CONTENT)
+}
+
+/// Wipes every cached provider response (plan §11.2 "Очистить кэш").
+async fn clear_metadata_cache(
+    State(state): State<AppState>,
+) -> Result<StatusCode, ApiError> {
+    repo::identification::clear_cache(&state.pool).await?;
+    Ok(StatusCode::NO_CONTENT)
+}
+
+async fn get_identification(
+    State(state): State<AppState>,
+    Path(id): Path<i64>,
+) -> Result<Json<models::TrackIdentification>, ApiError> {
+    repo::identification::get_identification(&state.pool, id)
+        .await?
+        .map(Json)
+        .ok_or_else(|| ApiError::from(AppError::not_found(format!("трек {id} не найден"))))
+}
+
+/// Applies the stored candidate (optionally a subset of fields) and returns the
+/// refreshed track + identification rows (plan §10.4).
+async fn apply_identification(
+    State(state): State<AppState>,
+    Path(id): Path<i64>,
+    Json(body): Json<models::IdentificationApplyRequest>,
+) -> Result<Json<serde_json::Value>, ApiError> {
+    let fields: Vec<model::identification::merge::MissingField> = body
+        .fields
+        .iter()
+        .map(|s| {
+            model::identification::merge::MissingField::parse(s)
+                .ok_or_else(|| ApiError::from(AppError::InvalidInput(format!("поле: {s}"))))
+        })
+        .collect::<Result<_, _>>()?;
+
+    state.identification.manual_apply(id, &fields).await?;
+
+    let track = repo::library::get_track(&state.pool, id).await?;
+    let ident = repo::identification::get_identification(&state.pool, id).await?;
+    Ok(Json(serde_json::json!({ "track": track, "identification": ident })))
+}
+
+async fn reject_identification(
+    State(state): State<AppState>,
+    Path(id): Path<i64>,
+) -> Result<StatusCode, ApiError> {
+    state.identification.reject(id).await?;
+    Ok(StatusCode::NO_CONTENT)
+}
+
+async fn lock_identification(
+    State(state): State<AppState>,
+    Path(id): Path<i64>,
+    Json(body): Json<models::IdentificationLockRequest>,
+) -> Result<StatusCode, ApiError> {
+    state.identification.set_locked(id, body.locked).await?;
     Ok(StatusCode::NO_CONTENT)
 }
 
@@ -442,8 +557,8 @@ async fn cancel_import(
     Ok(StatusCode::NO_CONTENT)
 }
 
-/// SSE stream of import and analysis progress; one frame per job update.
-/// Both managers fan out over the same connection as named events.
+/// SSE stream of import, analysis and identification progress; one frame per
+/// job update. All managers fan out over the same connection as named events.
 async fn events(
     State(state): State<AppState>,
 ) -> axum::response::Sse<
@@ -453,6 +568,7 @@ async fn events(
 > {
     let mut import_rx = state.importer.events().subscribe();
     let mut analysis_rx = state.analysis.events().subscribe();
+    let mut metadata_rx = state.identification.events().subscribe();
 
     let stream = async_stream::stream! {
         loop {
@@ -477,6 +593,16 @@ async fn events(
                         Err(tokio::sync::broadcast::error::RecvError::Closed) => break,
                     }
                 }
+                received = metadata_rx.recv() => {
+                    match received {
+                        Ok(event) => yield Ok(axum::response::sse::Event::default()
+                            .event("metadata")
+                            .json_data(&event)
+                            .unwrap_or_else(|_| axum::response::sse::Event::default().data("{}"))),
+                        Err(tokio::sync::broadcast::error::RecvError::Lagged(_)) => continue,
+                        Err(tokio::sync::broadcast::error::RecvError::Closed) => break,
+                    }
+                }
             }
         }
     };
@@ -488,16 +614,60 @@ async fn events(
     )
 }
 
+const ACOUSTID_KEY: &str = "metadata.acoustid_key";
+
+/// Keys whose change may make the pipeline available again (plan §7.6/§16).
+const GATE_KEYS: &[&str] = &["metadata.enabled", ACOUSTID_KEY, "metadata.consent_at"];
+
 async fn get_settings(
     State(state): State<AppState>,
 ) -> Result<Json<HashMap<String, String>>, ApiError> {
-    Ok(Json(repo::settings::all(&state.pool).await?))
+    let mut values = repo::settings::all(&state.pool).await?;
+    // The key is a secret: never sent back in the clear (plan §16).
+    if let Some(key) = values.get(ACOUSTID_KEY) {
+        let masked = mask_key(key);
+        if masked.is_empty() {
+            values.remove(ACOUSTID_KEY);
+        } else {
+            values.insert(ACOUSTID_KEY.to_string(), masked);
+        }
+    }
+    Ok(Json(values))
+}
+
+/// `***last4`, or empty for short/empty keys (then the field is omitted).
+fn mask_key(key: &str) -> String {
+    let tail: String = key.chars().rev().take(4).collect::<String>().chars().rev().collect();
+    if key.is_empty() {
+        String::new()
+    } else {
+        format!("***{tail}")
+    }
 }
 
 async fn put_settings(
     State(state): State<AppState>,
     Json(values): Json<HashMap<String, String>>,
 ) -> Result<StatusCode, ApiError> {
+    // A masked key coming back from the UI is not a real key — ignore it.
+    let values: HashMap<String, String> = values
+        .into_iter()
+        .filter(|(k, v)| !(k == ACOUSTID_KEY && v.starts_with("***")))
+        .collect();
+
+    let touches_gate = GATE_KEYS.iter().any(|k| values.contains_key(*k));
     repo::settings::set_many(&state.pool, &values).await?;
+
+    // Enabled/key/consent changed: re-queue the `disabled`/`no_key`/`no_consent`
+    // skips and wake the workers (plan §7.6, §9.4).
+    if touches_gate {
+        // The settings cache may hold the pre-change snapshot for up to 5 s.
+        state.identification.invalidate_settings().await;
+        let settings = state.identification.settings().await;
+        if settings.disabled_reason().is_none() {
+            repo::identification::requeue_unavailable(&state.pool).await?;
+        }
+        state.identification.kick();
+    }
     Ok(StatusCode::NO_CONTENT)
 }

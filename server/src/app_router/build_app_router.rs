@@ -30,9 +30,17 @@ pub async fn build_app_router(
     paths: model::config::AppPaths,
     importer: model::importer::ImportManager,
     analysis: Arc<model::analysis::AnalysisManager>,
+    identification: Arc<model::identification::IdentificationManager>,
     leptos_options: LeptosOptions,
 ) -> Router {
-    let state = AppState { pool, paths, importer, analysis, leptos_options };
+    let state = AppState {
+        pool,
+        paths,
+        importer,
+        analysis,
+        identification,
+        leptos_options,
+    };
 
     let api = build_api_router()
         .route("/media/tracks/{id}", axum::routing::get(media_router::stream_track))

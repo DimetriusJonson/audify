@@ -17,7 +17,8 @@ use wasm_bindgen::closure::Closure;
 use web_sys::{EventSource, HtmlAudioElement};
 
 use crate::api::{
-    self, AnalysisEvent, AnalysisJob, AnalysisStatus, ImportEvent, ImportJob, TrackView,
+    self, AnalysisEvent, AnalysisJob, AnalysisStatus, ImportEvent, ImportJob, IdentificationJob,
+    MetadataEvent, MetadataStatus, TrackView,
 };
 
 // ---------------------------------------------------------------------------
@@ -1191,6 +1192,187 @@ impl AnalysisStore {
 }
 
 impl Default for AnalysisStore {
+    fn default() -> Self {
+        Self::new(Arc::new(SharedEvents::new()))
+    }
+}
+
+// ---------------------------------------------------------------------------
+// Metadata identification progress
+// ---------------------------------------------------------------------------
+
+/// Owns the SSE subscription to the `metadata` channel and the library-wide
+/// identification counters; mirrors [`AnalysisStore`].
+pub struct MetadataStore {
+    jobs: RwSignal<Vec<IdentificationJob>>,
+    /// The job started from this session; pinned until it finishes.
+    pinned: RwSignal<Option<IdentificationJob>>,
+    status: RwSignal<Option<MetadataStatus>>,
+    last_error: RwSignal<Option<String>>,
+    events: Arc<SharedEvents>,
+    refresh_seq: std::sync::atomic::AtomicU64,
+    applied_seq: std::sync::atomic::AtomicU64,
+    /// Bumped when a job settles or an identification is applied/rejected, so
+    /// the review list and track badges can resync themselves.
+    changed: RwSignal<u64>,
+}
+
+impl MetadataStore {
+    pub fn new(events: Arc<SharedEvents>) -> Self {
+        MetadataStore {
+            jobs: RwSignal::new(Vec::new()),
+            pinned: RwSignal::new(None),
+            status: RwSignal::new(None),
+            last_error: RwSignal::new(None),
+            events,
+            refresh_seq: std::sync::atomic::AtomicU64::new(0),
+            applied_seq: std::sync::atomic::AtomicU64::new(0),
+            changed: RwSignal::new(0),
+        }
+    }
+
+    pub fn jobs(&self) -> RwSignal<Vec<IdentificationJob>> {
+        self.jobs
+    }
+
+    /// The job the progress card shows: the one started from this session,
+    /// refreshed from the latest SSE frame.
+    pub fn panel(&self) -> Memo<Option<IdentificationJob>> {
+        let jobs = self.jobs;
+        let pinned = self.pinned;
+        Memo::new(move |_| {
+            let pinned = pinned.get()?;
+            Some(jobs.get().into_iter().find(|job| job.id == pinned.id).unwrap_or(pinned))
+        })
+    }
+
+    pub fn status(&self) -> RwSignal<Option<MetadataStatus>> {
+        self.status
+    }
+
+    /// The newest network/server problem (bad key, offline provider, …).
+    pub fn last_error(&self) -> RwSignal<Option<String>> {
+        self.last_error
+    }
+
+    /// Bumped when identification state changes — resync trigger for the
+    /// review list and per-track badges.
+    pub fn changed(&self) -> RwSignal<u64> {
+        self.changed
+    }
+
+    /// Fetches the library-wide counters (fire and forget on failure). Same
+    /// monotonic request-stamp scheme as [`AnalysisStore::refresh_status`].
+    pub fn refresh_status(self: &Arc<Self>) {
+        use std::sync::atomic::Ordering::Relaxed;
+        let me = Arc::clone(self);
+        let status = me.status;
+        let last_error = me.last_error;
+        let seq = me.refresh_seq.fetch_add(1, Relaxed) + 1;
+        wasm_bindgen_futures::spawn_local(async move {
+            match api::metadata_status().await {
+                Ok(counts) => {
+                    if seq >= me.applied_seq.load(Relaxed) {
+                        me.applied_seq.store(seq, Relaxed);
+                        status.set(Some(counts));
+                    }
+                }
+                Err(e) => last_error.set(Some(e.message())),
+            }
+        });
+    }
+
+    /// Subscribes to the SSE stream; frames replace the job row by id and
+    /// refresh the counters when the job settles.
+    pub fn connect(self: &Arc<Self>, toasts: Arc<ToastStore>) {
+        let jobs = self.jobs;
+        let pinned = self.pinned;
+        let me = Arc::clone(self);
+        let events = Arc::clone(&self.events);
+        events.on("metadata", move |e: web_sys::MessageEvent| {
+            let Some(data) = e.data().as_string() else {
+                return;
+            };
+            let Ok(event) = serde_json::from_str::<MetadataEvent>(&data) else {
+                return;
+            };
+
+            let job = event.job;
+            let finished = !job.is_active();
+            jobs.update(|list| {
+                match list.iter().position(|j| j.id == job.id) {
+                    Some(i) => list[i] = job.clone(),
+                    None => list.push(job.clone()),
+                }
+                if list.len() > 10 {
+                    let excess = list.len() - 10;
+                    list.drain(..excess);
+                }
+            });
+
+            if finished {
+                match job.status.as_str() {
+                    "done" => toasts.push(
+                        ToastKind::Info,
+                        format!(
+                            "Метаданные определены: {} треков, {} на проверку, {} не найдено",
+                            job.identified, job.review, job.no_match
+                        ),
+                    ),
+                    "failed" => toasts.push(
+                        ToastKind::Error,
+                        format!(
+                            "Определение метаданных не удалось: {}",
+                            job.error.clone().unwrap_or_default()
+                        ),
+                    ),
+                    "canceled" => toasts.push(ToastKind::Info, "Определение метаданных отменено".to_string()),
+                    _ => {}
+                }
+                me.refresh_status();
+                me.changed.update(|g| *g += 1);
+                if pinned.get_untracked().is_some_and(|p| p.id == job.id) {
+                    let job_id = job.id;
+                    wasm_bindgen_futures::spawn_local(async move {
+                        gloo_timers::future::TimeoutFuture::new(5_000).await;
+                        if pinned.get_untracked().is_some_and(|p| p.id == job_id) {
+                            pinned.set(None);
+                        }
+                    });
+                }
+            } else if job.is_active() {
+                me.refresh_status();
+            }
+        });
+        self.refresh_status();
+    }
+
+    /// Queues an identification run and pins the progress card to the job.
+    pub async fn run(
+        &self,
+        track_ids: &[i64],
+        force: bool,
+        retry_no_match: bool,
+        retry_failed: bool,
+    ) -> Result<IdentificationJob, String> {
+        let job = api::run_metadata(track_ids, force, retry_no_match, retry_failed)
+            .await
+            .map_err(|e| e.message())?;
+        let id = job.id;
+        self.jobs.update(|list| {
+            list.retain(|j| j.id != id);
+            list.push(job.clone());
+        });
+        self.pinned.set(Some(job.clone()));
+        Ok(job)
+    }
+
+    pub async fn cancel(&self, job_id: i64) -> Result<(), String> {
+        api::cancel_metadata(job_id).await.map_err(|e| e.message())
+    }
+}
+
+impl Default for MetadataStore {
     fn default() -> Self {
         Self::new(Arc::new(SharedEvents::new()))
     }

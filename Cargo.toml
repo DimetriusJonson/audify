@@ -8,9 +8,11 @@ edition = "2024"
 
 [workspace.dependencies]
 anyhow = "1"
+async-trait = "0.1"
 axum = { version = "0.8", features = ["macros"] }
 async-stream = "0.3"
 blake3 = "1"
+base64 = "0.22"
 bytes = "1"
 chrono = { version = "0.4", default-features = false, features = ["clock", "std"] }
 console_error_panic_hook = "0.1"
@@ -22,8 +24,13 @@ gloo-storage = "0.4"
 gloo-timers = { version = "0.3", features = ["futures"] }
 http = "1"
 http-body = "1"
+# reqwest 0.13: в lock-файле workspace уже есть только 0.13.x (тянется через
+# tauri); feature `rustls-tls-native-roots` в 0.13 нет — вместо неё `rustls`
+# (platform-verifier) + `json` + `gzip`.
+reqwest = { version = "0.13", default-features = false, features = ["json", "form", "query", "rustls", "gzip"] }
 rubato = "5"
 rustfft = "6"
+rusty-chromaprint = "0.3"
 imagesize = { version = "0.15", default-features = false, features = ["bmp", "gif", "jpeg", "png", "tiff", "webp"] }
 js-sys = "0.3"
 leptos = { version = "0.8", default-features = false }

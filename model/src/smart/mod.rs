@@ -261,5 +261,6 @@ fn track_view(c: &Candidate) -> TrackView {
         disc_no: c.disc_no,
         play_count: c.play_count,
         added_at: c.added_at.clone(),
+        metadata_status: None,
     }
 }

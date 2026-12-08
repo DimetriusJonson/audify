@@ -134,6 +134,9 @@ pub fn TrackMenu(toasts: Arc<ToastStore>, track: TrackView) -> impl IntoView {
     let (pos, set_pos) = signal((0.0f64, 0.0f64));
     let (sub_open, set_sub_open) = signal(false);
     let (playlists, set_playlists) = signal(Option::<Vec<PlaylistSummary>>::None);
+    // Per-track identification modal (plan §11.4, "Метаданные").
+    let (dialog_open, set_dialog_open) = signal(false);
+    let metadata = crate::app::stores().metadata;
 
     // Fetch the playlist list lazily, once per menu instance.
     let load = {
@@ -197,6 +200,9 @@ pub fn TrackMenu(toasts: Arc<ToastStore>, track: TrackView) -> impl IntoView {
         }
     };
 
+    // Extracted before the view: the menu's reactive closure moves `track`.
+    let track_id_dialog = track.id;
+
     view! {
         <button
             class="inline-flex h-7 w-7 items-center justify-center rounded-full text-ink-muted transition-colors hover:bg-surface-alt hover:text-ink"
@@ -213,6 +219,7 @@ pub fn TrackMenu(toasts: Arc<ToastStore>, track: TrackView) -> impl IntoView {
         {
             // Each reactive block below needs its own handle of the shared store.
             let toasts_menu = toasts.clone();
+            let metadata_menu = metadata.clone();
             move || {
             if !open.get() {
                 return Option::<AnyView>::None;
@@ -320,10 +327,66 @@ pub fn TrackMenu(toasts: Arc<ToastStore>, track: TrackView) -> impl IntoView {
                                 .into_any())
                             }}
                         </div>
+                        <div class="my-1 border-t border-line"></div>
+                        {
+                            // "Найти метаданные": queue identification for this one
+                            // track (plan §11.4).
+                            let (metadata, toasts) = (metadata_menu.clone(), toasts_menu.clone());
+                            let track_id = track.id;
+                            view! {
+                                <button
+                                    class="block w-full px-3 py-2 text-left text-sm text-ink transition-colors hover:bg-surface-alt"
+                                    on:click=move |e| {
+                                        e.stop_propagation();
+                                        close();
+                                        let (metadata, toasts) = (metadata.clone(), toasts.clone());
+                                        wasm_bindgen_futures::spawn_local(async move {
+                                            match metadata.run(&[track_id], false, false, false).await {
+                                                Ok(_) => toasts.info("Поиск метаданных запущен"),
+                                                Err(err) => toasts.error(err),
+                                            }
+                                        });
+                                    }
+                                >
+                                    "Найти метаданные"
+                                </button>
+                            }
+                        }
+                        <button
+                            class="block w-full px-3 py-2 text-left text-sm text-ink transition-colors hover:bg-surface-alt"
+                            on:click=move |e| {
+                                e.stop_propagation();
+                                close();
+                                set_dialog_open.set(true);
+                            }
+                        >
+                            "Метаданные"
+                        </button>
                     </div>
                 </>
             }
             .into_any())
         }}
+        {
+            // The identification modal lives at the component root (not inside
+            // the menu's reactive closure, which must stay `FnMut`).
+            let (metadata_dialog, toasts_dialog) = (metadata.clone(), toasts.clone());
+            move || {
+                if !dialog_open.get() {
+                    return Option::<AnyView>::None;
+                }
+                let on_close: Arc<dyn Fn() + Send + Sync> =
+                    Arc::new(move || set_dialog_open.set(false));
+                Some(view! {
+                    <crate::components::metadata::IdentificationDialog
+                        track_id=track_id_dialog
+                        metadata=metadata_dialog.clone()
+                        toasts=toasts_dialog.clone()
+                        on_close=on_close
+                    />
+                }
+                .into_any())
+            }
+        }
     }
 }

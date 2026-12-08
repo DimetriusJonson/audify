@@ -8,7 +8,7 @@ use leptos_router::components::A;
 use crate::api::{SearchResults, TrackView};
 use crate::state::{ImportStore, QueueSource, ThemeMode, ThemeStore, ToastStore};
 
-use crate::components::icons::{IconClose, IconImport, IconMoon, IconSearch, IconTheme};
+use crate::components::icons::{IconClose, IconImport, IconMoon, IconSearch, IconSettings, IconTheme};
 use crate::components::import::{is_desktop, pick_and_start_import};
 
 /// Header height from the design system.
@@ -61,6 +61,15 @@ pub fn Header(
                     <span class="hidden sm:inline">"Импорт треков"</span>
                 </button>
             })}
+
+            <A
+                href="/settings"
+                attr:class="inline-flex h-9 w-9 items-center justify-center rounded-lg text-nav-ink transition-opacity hover:opacity-80"
+                attr:aria-label="Настройки"
+                attr:title="Настройки"
+            >
+                <IconSettings class="h-5 w-5"/>
+            </A>
 
             <ThemeToggle theme=theme />
         </header>

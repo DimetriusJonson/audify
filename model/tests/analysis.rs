@@ -50,8 +50,16 @@ async fn imported_track_gets_analyzed() {
     let pool = db::create_pool(&paths).await.unwrap();
     let analysis =
         std::sync::Arc::new(model::analysis::AnalysisManager::new(pool.clone(), paths.clone()));
-    let importer =
-        model::importer::ImportManager::new(pool.clone(), paths.clone(), analysis.clone());
+    let identification = std::sync::Arc::new(model::identification::IdentificationManager::new(
+        pool.clone(),
+        paths.clone(),
+    ));
+    let importer = model::importer::ImportManager::new(
+        pool.clone(),
+        paths.clone(),
+        analysis.clone(),
+        identification,
+    );
     let job = importer.start(&source.display().to_string()).await.unwrap();
 
     // Wait for the import to finish.
@@ -108,8 +116,16 @@ async fn forced_reanalysis_job_reaches_done() {
     let pool = db::create_pool(&paths).await.unwrap();
     let analysis =
         std::sync::Arc::new(model::analysis::AnalysisManager::new(pool.clone(), paths.clone()));
-    let importer =
-        model::importer::ImportManager::new(pool.clone(), paths.clone(), analysis.clone());
+    let identification = std::sync::Arc::new(model::identification::IdentificationManager::new(
+        pool.clone(),
+        paths.clone(),
+    ));
+    let importer = model::importer::ImportManager::new(
+        pool.clone(),
+        paths.clone(),
+        analysis.clone(),
+        identification,
+    );
     let job = importer.start(&source.display().to_string()).await.unwrap();
 
     for _ in 0..400 {

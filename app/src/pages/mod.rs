@@ -3,6 +3,7 @@ pub mod artist;
 pub mod home;
 pub mod library;
 pub mod playlist;
+pub mod settings;
 pub mod smart;
 
 use std::sync::Arc;

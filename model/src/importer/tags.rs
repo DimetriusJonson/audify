@@ -1,6 +1,8 @@
 use lofty::file::{AudioFile, FileType, TaggedFileExt};
 use lofty::tag::Accessor;
 
+use crate::identification::merge::{ExistingTags, MissingField};
+
 /// Everything the importer needs from one audio file, already sanitized into plain
 /// Rust types (no lofty types escape this module).
 #[derive(Debug, Clone, Default)]
@@ -65,6 +67,50 @@ pub fn read_audio_meta(bytes: &[u8]) -> Result<AudioMeta, lofty::error::FilePars
     meta.codec = Some(codec_name(tagged.file_type()));
 
     Ok(meta)
+}
+
+impl AudioMeta {
+    /// The fields the file lacks (or carries only as a known placeholder),
+    /// plan §5.1. Call **before** the importer substitutes fallback names.
+    pub fn missing_fields(&self, file_stem: &str) -> Vec<MissingField> {
+        let existing = ExistingTags {
+            title: self.title.clone(),
+            artist: self.artist.clone(),
+            album: self.album.clone(),
+            year: self.year.map(i32::from),
+            genre: self.genre.clone(),
+            track_no: self.track_no.map(|t| t as i32),
+            disc_no: self.disc_no.map(|d| d as i32),
+            cover_path: None,
+        };
+
+        let mut out = Vec::new();
+        if existing.title_missing(file_stem) {
+            out.push(MissingField::Title);
+        }
+        if existing.artist_missing() {
+            out.push(MissingField::Artist);
+        }
+        if existing.album_missing() {
+            out.push(MissingField::Album);
+        }
+        if existing.year_missing() {
+            out.push(MissingField::Year);
+        }
+        if existing.genre_missing() {
+            out.push(MissingField::Genre);
+        }
+        if existing.track_no_missing() {
+            out.push(MissingField::TrackNo);
+        }
+        if existing.disc_no_missing() {
+            out.push(MissingField::DiscNo);
+        }
+        if self.picture.is_none() {
+            out.push(MissingField::Cover);
+        }
+        out
+    }
 }
 
 fn is_plausible_year(year: &u16) -> bool {

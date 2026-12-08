@@ -44,6 +44,7 @@ pub struct ImportManager {
     events: ImportEvents,
     cancels: Arc<Mutex<HashMap<i64, Arc<AtomicBool>>>>,
     analysis: Arc<crate::analysis::AnalysisManager>,
+    identification: Arc<crate::identification::IdentificationManager>,
 }
 
 impl ImportManager {
@@ -51,6 +52,7 @@ impl ImportManager {
         pool: DbPool,
         paths: AppPaths,
         analysis: Arc<crate::analysis::AnalysisManager>,
+        identification: Arc<crate::identification::IdentificationManager>,
     ) -> Self {
         Self {
             pool,
@@ -58,6 +60,7 @@ impl ImportManager {
             events: ImportEvents::new(),
             cancels: Arc::new(Mutex::new(HashMap::new())),
             analysis,
+            identification,
         }
     }
 
@@ -125,6 +128,14 @@ impl ImportManager {
                 // `start` is a no-op when a job is already in flight.
                 if let Err(e) = self.analysis.start("import", &[], false).await {
                     warn!("analysis start after import failed: {e}");
+                }
+                // Plan §9.3: kick identification without waiting for it.
+                if let Err(e) = self
+                    .identification
+                    .start("import", &[], crate::identification::manager::StartOptions::default())
+                    .await
+                {
+                    warn!("identification start after import failed: {e}");
                 }
             }
             Err(message) => {
@@ -290,6 +301,13 @@ impl ImportManager {
 
         let size_bytes = dest.metadata().ok().map(|m| m.len());
 
+        // Plan §5.1: which fields the file lacks (before fallback names kick in).
+        let file_stem = source
+            .file_stem()
+            .and_then(|s| s.to_str())
+            .unwrap_or_default();
+        let missing = meta.missing_fields(file_stem);
+
         let inserted = self
             .upsert_track(
                 &meta,
@@ -301,6 +319,7 @@ impl ImportManager {
                 &track_title,
                 cover_rel,
                 &gallery,
+                &missing,
             )
             .await?;
 
@@ -369,19 +388,12 @@ impl ImportManager {
     /// Stores cover bytes under `covers/albums/<name>.<ext>`, returns the path
     /// relative to the data dir. Hash-based naming lets a re-import reuse the file.
     fn store_cover(&self, name: &str, ext: Option<&str>, data: &[u8]) -> Option<String> {
-        let ext = ext.filter(|e| !e.is_empty() && e.len() <= 5).unwrap_or("img");
-        let dir = self.paths.covers_dir.join("albums");
-        std::fs::create_dir_all(&dir).ok()?;
-        let file_name = format!("{name}.{ext}");
-        let path = dir.join(&file_name);
-        if !path.exists() {
-            std::fs::write(&path, data).ok()?;
-        }
-        Some(format!("covers/albums/{file_name}"))
+        covers::store_cover_bytes(&self.paths.covers_dir, name, ext, data)
     }
 
     /// artist → album → track → gallery images in one transaction; `None` when the
-    /// track already exists, otherwise the new track id (queued for analysis).
+    /// track already exists, otherwise the new track id (queued for analysis and
+    /// identification).
     #[allow(clippy::too_many_arguments)]
     async fn upsert_track(
         &self,
@@ -394,6 +406,7 @@ impl ImportManager {
         track_title: &str,
         cover_rel: Option<String>,
         gallery: &[String],
+        missing: &[crate::identification::merge::MissingField],
     ) -> Result<Option<i64>, AppError> {
         let mut tx = self.pool.begin().await?;
 
@@ -475,6 +488,16 @@ impl ImportManager {
             "INSERT INTO track_analysis (track_id, status, version) VALUES (?, 'pending', 0)",
         )
         .bind(track_id)
+        .execute(&mut *tx)
+        .await?;
+
+        // Plan §9.3: queue for identification with the detected missing fields.
+        sqlx::query(
+            "INSERT INTO track_identification (track_id, status, version, missing_fields) \
+             VALUES (?, 'pending', 0, ?)",
+        )
+        .bind(track_id)
+        .bind(crate::identification::merge::missing_to_json(missing))
         .execute(&mut *tx)
         .await?;
 

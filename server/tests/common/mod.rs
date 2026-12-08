@@ -22,10 +22,26 @@ pub async fn env(tag: &str) -> (AppState, std::path::PathBuf) {
     let pool = db::create_pool(&paths).await.expect("test pool");
 
     let analysis = Arc::new(model::analysis::AnalysisManager::new(pool.clone(), paths.clone()));
-    let importer = model::importer::ImportManager::new(pool.clone(), paths.clone(), analysis.clone());
+    let identification = Arc::new(model::identification::IdentificationManager::new(
+        pool.clone(),
+        paths.clone(),
+    ));
+    let importer = model::importer::ImportManager::new(
+        pool.clone(),
+        paths.clone(),
+        analysis.clone(),
+        identification.clone(),
+    );
     let leptos_options = LeptosOptions::builder().output_name("test").build();
 
-    let state = AppState { pool, paths, importer, analysis, leptos_options };
+    let state = AppState {
+        pool,
+        paths,
+        importer,
+        analysis,
+        identification,
+        leptos_options,
+    };
     (state, dir)
 }
 

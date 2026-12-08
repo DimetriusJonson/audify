@@ -19,6 +19,12 @@ pub enum AppError {
     #[error("анализ аудио: {0}")]
     Analysis(String),
 
+    #[error("сеть: {0}")]
+    Network(String),
+
+    #[error("провайдер метаданных: {0}")]
+    Provider(String),
+
     #[error("не найдено: {0}")]
     NotFound(String),
 
@@ -33,6 +39,8 @@ impl AppError {
             AppError::InvalidInput(_) => 400,
             AppError::Media(_) | AppError::Analysis(_) => 422,
             AppError::Db(_) | AppError::Io(_) | AppError::Migrate(_) => 500,
+            // Provider/network problems are infrastructure, not the client's fault.
+            AppError::Network(_) | AppError::Provider(_) => 502,
         }
     }
 
@@ -44,6 +52,8 @@ impl AppError {
             AppError::Db(_) => "database_error",
             AppError::Migrate(_) => "database_error",
             AppError::Io(_) => "io_error",
+            AppError::Network(_) => "network_error",
+            AppError::Provider(_) => "provider_error",
         }
     }
 

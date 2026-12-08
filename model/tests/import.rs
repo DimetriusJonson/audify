@@ -45,7 +45,11 @@ async fn run_import(paths: &AppPaths, source: &Path) -> model::models::ImportJob
     let pool = db::create_pool(paths).await.unwrap();
     let analysis =
         std::sync::Arc::new(model::analysis::AnalysisManager::new(pool.clone(), paths.clone()));
-    let manager = ImportManager::new(pool.clone(), paths.clone(), analysis);
+    let identification = std::sync::Arc::new(model::identification::IdentificationManager::new(
+        pool.clone(),
+        paths.clone(),
+    ));
+    let manager = ImportManager::new(pool.clone(), paths.clone(), analysis, identification);
     let job = manager.start(&source.display().to_string()).await.unwrap();
 
     // Poll until the job finishes (the importer runs on a spawned task).
@@ -377,7 +381,11 @@ async fn start_rejects_missing_folder() {
     let pool = db::create_pool(&paths).await.unwrap();
     let analysis =
         std::sync::Arc::new(model::analysis::AnalysisManager::new(pool.clone(), paths.clone()));
-    let manager = ImportManager::new(pool, paths.clone(), analysis);
+    let identification = std::sync::Arc::new(model::identification::IdentificationManager::new(
+        pool.clone(),
+        paths.clone(),
+    ));
+    let manager = ImportManager::new(pool, paths.clone(), analysis, identification);
     let missing = paths.data_dir.join("nope");
     let err = manager.start(&missing.display().to_string()).await.unwrap_err();
     assert!(matches!(err, model::error::AppError::InvalidInput(_)));

@@ -106,13 +106,18 @@ pub struct TrackView {
     pub disc_no: Option<i32>,
     pub play_count: i64,
     pub added_at: String,
+    /// The track's identification status (`pending|running|done|review|
+    /// no_match|failed|skipped`), null when the row does not exist yet.
+    #[serde(default)]
+    pub metadata_status: Option<String>,
 }
 
 /// Columns shared by every track-view query; kept here so joins cannot drift apart.
 pub const TRACK_VIEW_COLUMNS: &str = "t.id AS id, t.title AS title, t.artist_id AS artist_id, \
      ar.name AS artist_name, t.album_id AS album_id, al.title AS album_title, \
      t.duration_ms AS duration_ms, t.track_no AS track_no, t.disc_no AS disc_no, \
-     t.play_count AS play_count, t.added_at AS added_at";
+     t.play_count AS play_count, t.added_at AS added_at, \
+     (SELECT ti.status FROM track_identification ti WHERE ti.track_id = t.id) AS metadata_status";
 
 pub const TRACK_VIEW_FROM: &str = "FROM tracks t \
      JOIN artists ar ON ar.id = t.artist_id \
@@ -338,6 +343,151 @@ pub struct AnalysisRunRequest {
     #[serde(default)]
     pub force: bool,
 }
+
+// ---------------------------------------------------------------------------
+// Metadata identification
+// ---------------------------------------------------------------------------
+
+/// One background identification job row (mirrors [`AnalysisJob`]).
+#[derive(Debug, Clone, Serialize, Deserialize, FromRow)]
+pub struct IdentificationJob {
+    pub id: i64,
+    /// `import|backfill|manual|version` — why the job exists.
+    pub trigger: String,
+    /// `queued|running|done|failed|canceled`.
+    pub status: String,
+    pub total: i64,
+    pub processed: i64,
+    pub identified: i64,
+    pub review: i64,
+    pub no_match: i64,
+    pub skipped: i64,
+    pub failed: i64,
+    pub current_track: Option<String>,
+    pub error: Option<String>,
+    pub started_at: Option<String>,
+    pub finished_at: Option<String>,
+}
+
+impl IdentificationJob {
+    pub fn is_active(&self) -> bool {
+        self.status == "queued" || self.status == "running"
+    }
+}
+
+/// One SSE frame on the `metadata` channel.
+#[derive(Debug, Clone, Serialize)]
+pub struct IdentificationEvent {
+    pub job: IdentificationJob,
+}
+
+/// The merge candidate found by the providers (plan §7.1), stored as JSON in
+/// `track_identification.candidate` and returned by the API for review.
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+pub struct MetadataCandidate {
+    pub title: Option<String>,
+    pub artist: Option<String>,
+    pub album: Option<String>,
+    pub album_artist: Option<String>,
+    pub year: Option<i32>,
+    pub genre: Option<String>,
+    pub track_no: Option<i32>,
+    pub disc_no: Option<i32>,
+    pub acoustid_id: Option<String>,
+    pub recording_mbid: Option<String>,
+    pub release_mbid: Option<String>,
+    pub release_group_mbid: Option<String>,
+    pub artist_mbid: Option<String>,
+    /// True when a Cover Art Archive image is available for the release.
+    #[serde(default)]
+    pub cover_available: bool,
+}
+
+/// Library-wide identification counters (`GET /api/metadata/status`).
+#[derive(Debug, Clone, Serialize)]
+pub struct IdentificationStatus {
+    /// `idle|running` — driven by the active job, if any.
+    pub status: String,
+    pub total: i64,
+    pub done: i64,
+    pub review: i64,
+    pub no_match: i64,
+    /// Queue the worker can actually claim (`locked` rows excluded).
+    pub pending: i64,
+    pub failed: i64,
+    pub skipped: i64,
+    /// Locked rows with `pending`/`running` status: manually managed.
+    pub locked: i64,
+    pub version: i64,
+    pub enabled: bool,
+    pub write_tags: bool,
+    pub auto_apply_score: f64,
+    pub review_score: f64,
+    /// `no_key|disabled|no_consent|None`.
+    pub disabled_reason: Option<String>,
+    /// The queued/running job, if any.
+    pub job: Option<IdentificationJob>,
+}
+
+/// The `track_identification` row of one track (`GET /api/tracks/:id/identification`).
+#[derive(Debug, Clone, Serialize)]
+pub struct TrackIdentification {
+    pub track_id: i64,
+    /// Track/artist names for the review UI; null only if the track was deleted.
+    #[serde(default)]
+    pub title: Option<String>,
+    #[serde(default)]
+    pub artist_name: Option<String>,
+    pub status: String,
+    pub score: Option<f64>,
+    pub source: Option<String>,
+    pub missing_fields: Vec<String>,
+    pub applied_fields: Vec<String>,
+    pub locked: bool,
+    pub candidate: Option<MetadataCandidate>,
+    pub links: IdentificationLinks,
+    pub error: Option<String>,
+    pub tags_written_at: Option<String>,
+    pub tag_error: Option<String>,
+}
+
+/// MusicBrainz links for the review UI.
+#[derive(Debug, Clone, Default, Serialize)]
+pub struct IdentificationLinks {
+    pub recording: Option<String>,
+    pub release: Option<String>,
+    pub release_group: Option<String>,
+}
+
+/// `POST /api/metadata/run` body (plan §10.2).
+#[derive(Debug, Clone, Deserialize)]
+pub struct MetadataRunRequest {
+    /// Empty/absent means "the whole library".
+    #[serde(default)]
+    pub track_ids: Vec<i64>,
+    /// Reset done/review/no_match so identified tracks are re-identified (never `locked`).
+    #[serde(default)]
+    pub force: bool,
+    #[serde(default)]
+    pub retry_no_match: bool,
+    #[serde(default)]
+    pub retry_failed: bool,
+}
+
+/// `POST /api/tracks/:id/identification/apply` body (plan §10.4).
+#[derive(Debug, Clone, Deserialize)]
+pub struct IdentificationApplyRequest {
+    /// Absent/empty means "everything the candidate has".
+    #[serde(default)]
+    pub fields: Vec<String>,
+}
+
+/// `POST /api/tracks/:id/identification/lock` body (plan §10.5).
+#[derive(Debug, Clone, Deserialize)]
+pub struct IdentificationLockRequest {
+    pub locked: bool,
+}
+
 
 // ---------------------------------------------------------------------------
 // Smart playlists

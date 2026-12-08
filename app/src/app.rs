@@ -18,8 +18,11 @@ use crate::pages::artist::ArtistPage;
 use crate::pages::home::HomePage;
 use crate::pages::library::LibraryPage;
 use crate::pages::playlist::PlaylistPage;
+use crate::pages::settings::SettingsPage;
 use crate::pages::smart::{SmartIndexPage, SmartPlaylistPage};
-use crate::state::{AnalysisStore, ImportStore, PlayerState, SharedEvents, ThemeStore, ToastStore};
+use crate::state::{
+    AnalysisStore, ImportStore, MetadataStore, PlayerState, SharedEvents, ThemeStore, ToastStore,
+};
 
 #[component]
 pub fn App() -> impl IntoView {
@@ -31,13 +34,15 @@ pub fn App() -> impl IntoView {
     // One SSE connection shared by both progress stores (CODE_REVIEW №25).
     let events = Arc::new(SharedEvents::new());
     let imports = Arc::new(ImportStore::new(events.clone()));
-    let analysis = Arc::new(AnalysisStore::new(events));
+    let analysis = Arc::new(AnalysisStore::new(events.clone()));
+    let metadata = Arc::new(MetadataStore::new(events));
     let dialog = Arc::new(CreatePlaylistStore::new());
 
     // One-time wiring: ticker, shortcuts, settings mirror, SSE subscriptions.
     player.clone().install(toasts.clone());
     imports.connect(toasts.clone());
     analysis.connect(toasts.clone());
+    metadata.connect(toasts.clone());
     // Route views are plain `fn` items (they must be `Send + Clone`), so the
     // shared stores travel through a thread-local instead of reactive context.
     STORES.with(|cell| {
@@ -47,6 +52,7 @@ pub fn App() -> impl IntoView {
             dialog: dialog.clone(),
             analysis: analysis.clone(),
             imports: imports.clone(),
+            metadata: metadata.clone(),
         })
     });
 
@@ -77,6 +83,7 @@ pub fn App() -> impl IntoView {
                                 <Route path=path!(":key") view=SmartPlaylistPageView />
                             </ParentRoute>
                             <Route path=path!("/tracks") view=LibraryPageView />
+                            <Route path=path!("/settings") view=SettingsPageView />
                         </Routes>
                     </div>
                 </main>
@@ -110,6 +117,7 @@ pub struct Stores {
     pub dialog: Arc<CreatePlaylistStore>,
     pub analysis: Arc<AnalysisStore>,
     pub imports: Arc<ImportStore>,
+    pub metadata: Arc<MetadataStore>,
 }
 
 #[component]
@@ -140,6 +148,12 @@ fn PlaylistPageView() -> impl IntoView {
 fn LibraryPageView() -> impl IntoView {
     let s = stores();
     view! { <LibraryPage player=s.player toasts=s.toasts /> }
+}
+
+#[component]
+fn SettingsPageView() -> impl IntoView {
+    let s = stores();
+    view! { <SettingsPage toasts=s.toasts metadata=s.metadata analysis=s.analysis /> }
 }
 
 #[component]

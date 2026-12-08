@@ -63,6 +63,9 @@ pub struct TrackView {
     pub disc_no: Option<i32>,
     pub play_count: i64,
     pub added_at: String,
+    /// Identification status (`pending|review|failed|…`); null pre-identification.
+    #[serde(default)]
+    pub metadata_status: Option<String>,
 }
 
 #[derive(Debug, Clone, Deserialize)]
@@ -215,6 +218,189 @@ pub struct AnalysisStatus {
     /// The queued/running job, if any — present even when the job was not
     /// started from this session (import, startup backfill).
     pub active: Option<AnalysisJob>,
+}
+
+// ---------------------------------------------------------------------------
+// Metadata identification
+// ---------------------------------------------------------------------------
+
+/// One background identification job row; the whole row travels over SSE.
+#[derive(Debug, Clone, Deserialize, PartialEq)]
+pub struct IdentificationJob {
+    pub id: i64,
+    /// `import|backfill|manual|version` — why the job exists.
+    pub trigger: String,
+    /// `queued|running|done|failed|canceled`.
+    pub status: String,
+    pub total: i64,
+    pub processed: i64,
+    pub identified: i64,
+    pub review: i64,
+    pub no_match: i64,
+    pub skipped: i64,
+    pub failed: i64,
+    pub current_track: Option<String>,
+    pub error: Option<String>,
+    pub started_at: Option<String>,
+    pub finished_at: Option<String>,
+}
+
+impl IdentificationJob {
+    pub fn is_active(&self) -> bool {
+        self.status == "queued" || self.status == "running"
+    }
+}
+
+/// One SSE frame on the `metadata` channel.
+#[derive(Debug, Clone, Deserialize)]
+pub struct MetadataEvent {
+    pub job: IdentificationJob,
+}
+
+/// Library-wide identification counters (`GET /api/metadata/status`).
+#[derive(Debug, Clone, Deserialize)]
+pub struct MetadataStatus {
+    /// `idle|running` — driven by the active job, if any.
+    pub status: String,
+    pub total: i64,
+    pub done: i64,
+    pub review: i64,
+    pub no_match: i64,
+    pub pending: i64,
+    pub failed: i64,
+    pub skipped: i64,
+    pub locked: i64,
+    pub version: i64,
+    pub enabled: bool,
+    pub write_tags: bool,
+    pub auto_apply_score: f64,
+    pub review_score: f64,
+    /// `no_key|disabled|no_consent` or `None` when the pipeline is available.
+    pub disabled_reason: Option<String>,
+    /// The queued/running job, if any.
+    pub job: Option<IdentificationJob>,
+}
+
+/// The AcoustID/MB candidate stored for a track (review UI).
+#[derive(Debug, Clone, Default, Deserialize)]
+pub struct MetadataCandidate {
+    pub title: Option<String>,
+    pub artist: Option<String>,
+    pub album: Option<String>,
+    pub album_artist: Option<String>,
+    pub year: Option<i32>,
+    pub genre: Option<String>,
+    pub track_no: Option<i32>,
+    pub disc_no: Option<i32>,
+    pub acoustid_id: Option<String>,
+    #[serde(default)]
+    pub cover_available: bool,
+}
+
+/// MusicBrainz links to the track's MB pages.
+#[derive(Debug, Clone, Deserialize)]
+pub struct IdentificationLinks {
+    pub recording: Option<String>,
+    pub release: Option<String>,
+    pub release_group: Option<String>,
+}
+
+/// `GET /api/tracks/:id/identification` row (plan §10.3).
+#[derive(Debug, Clone, Deserialize)]
+pub struct TrackIdentification {
+    pub track_id: i64,
+    #[serde(default)]
+    pub title: Option<String>,
+    #[serde(default)]
+    pub artist_name: Option<String>,
+    pub status: String,
+    pub score: Option<f64>,
+    pub source: Option<String>,
+    pub missing_fields: Vec<String>,
+    pub applied_fields: Vec<String>,
+    pub locked: bool,
+    pub candidate: Option<MetadataCandidate>,
+    pub links: IdentificationLinks,
+    pub error: Option<String>,
+    pub tags_written_at: Option<String>,
+    pub tag_error: Option<String>,
+}
+
+#[derive(Serialize)]
+struct MetadataRunBody {
+    track_ids: Vec<i64>,
+    force: bool,
+    retry_no_match: bool,
+    retry_failed: bool,
+}
+
+#[derive(Serialize)]
+struct MetadataApplyBody {
+    fields: Vec<String>,
+}
+
+#[derive(Serialize)]
+struct MetadataLockBody {
+    locked: bool,
+}
+
+pub async fn metadata_status() -> Result<MetadataStatus, ApiError> {
+    get_json("/metadata/status").await
+}
+
+/// Queues an identification run. Empty `track_ids` means the whole library.
+pub async fn run_metadata(
+    track_ids: &[i64],
+    force: bool,
+    retry_no_match: bool,
+    retry_failed: bool,
+) -> Result<IdentificationJob, ApiError> {
+    let body = MetadataRunBody {
+        track_ids: track_ids.to_vec(),
+        force,
+        retry_no_match,
+        retry_failed,
+    };
+    send_json("POST", "/metadata/run", &body).await
+}
+
+pub async fn metadata_review() -> Result<Vec<TrackIdentification>, ApiError> {
+    get_json("/metadata/review").await
+}
+
+pub async fn cancel_metadata(job_id: i64) -> Result<(), ApiError> {
+    send_empty("POST", &format!("/metadata/jobs/{job_id}/cancel")).await
+}
+
+/// Wipes the provider response cache (plan §11.2).
+pub async fn clear_metadata_cache() -> Result<(), ApiError> {
+    send_empty("POST", "/metadata/cache/clear").await
+}
+
+pub async fn get_identification(track_id: i64) -> Result<TrackIdentification, ApiError> {
+    get_json(&format!("/tracks/{track_id}/identification")).await
+}
+
+/// Applies the stored candidate; empty `fields` = everything applicable.
+pub async fn apply_identification(track_id: i64, fields: &[String]) -> Result<(), ApiError> {
+    let body = MetadataApplyBody { fields: fields.to_vec() };
+    send_json::<serde_json::Value>(
+        "POST",
+        &format!("/tracks/{track_id}/identification/apply"),
+        &body,
+    )
+    .await?;
+    Ok(())
+}
+
+pub async fn reject_identification(track_id: i64) -> Result<(), ApiError> {
+    send_empty("POST", &format!("/tracks/{track_id}/identification/reject")).await
+}
+
+pub async fn lock_identification(track_id: i64, locked: bool) -> Result<(), ApiError> {
+    let body = MetadataLockBody { locked };
+    send_json_no_content("POST", &format!("/tracks/{track_id}/identification/lock"), &body)
+        .await
 }
 
 // ---------------------------------------------------------------------------

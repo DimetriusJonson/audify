@@ -112,7 +112,18 @@ fn TrackRow(
                 </span>
             </td>
             <td class="max-w-0 px-3 py-2">
-                <span class="block truncate font-medium text-ink">{track.title.clone()}</span>
+                <span class="flex items-center gap-1.5">
+                    <span class="block truncate font-medium text-ink">{track.title.clone()}</span>
+                    {crate::components::metadata::needs_attention(track.metadata_status.as_deref())
+                        .then(|| view! {
+                            <span
+                                class="shrink-0 rounded-full border border-line px-1.5 text-xs text-ink-muted"
+                                title="Метаданные не определены"
+                            >
+                                "?"
+                            </span>
+                        })}
+                </span>
             </td>
             <td class="hidden px-3 py-2 md:table-cell">
                 <a

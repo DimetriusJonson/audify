@@ -74,6 +74,9 @@ pub async fn pick_image() -> Option<String> {
 #[component]
 pub fn ImportProgress(imports: Arc<ImportStore>) -> impl IntoView {
     let panel = imports.panel();
+    // Identification state, shown under the finished-import line (plan §11.5).
+    let metadata = crate::app::stores().metadata;
+    let metadata_status = metadata.status();
 
     view! {
         {move || panel.get().map(|job| {
@@ -130,6 +133,23 @@ pub fn ImportProgress(imports: Arc<ImportStore>) -> impl IntoView {
                     </div>
                     {job.current_file.as_ref().map(|file| view! {
                         <p class="mt-1 truncate text-xs text-ink-faint" title=file.clone()>{file.clone()}</p>
+                    })}
+                    {(!active).then(|| view! {
+                        // Plan §11.5: after the import finishes, tell the user
+                        // whether identification will run or needs to be enabled.
+                        {move || match metadata_status.get() {
+                            Some(s) if s.enabled && s.disabled_reason.is_none() => view! {
+                                <p class="mt-1 text-xs text-ink-muted">"Определяем метаданные…"</p>
+                            }
+                            .into_any(),
+                            _ => view! {
+                                <p class="mt-1 text-xs text-ink-muted">
+                                    "Включите определение метаданных в "
+                                    <a href="/settings" class="text-accent hover:underline">"настройках"</a>
+                                </p>
+                            }
+                            .into_any(),
+                        }}
                     })}
                 </div>
             }

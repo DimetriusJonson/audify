@@ -76,6 +76,22 @@ fn strip_brackets(s: &str) -> String {
     out
 }
 
+/// Stores cover bytes under `<covers_dir>/albums/<name>.<ext>` and returns the
+/// path relative to the data dir, or `None` on I/O failure. Shared by the
+/// importer (embedded pictures) and identification (Cover Art Archive, plan §7.4):
+/// hash-based naming lets a re-import reuse the file.
+pub fn store_cover_bytes(covers_dir: &Path, name: &str, ext: Option<&str>, data: &[u8]) -> Option<String> {
+    let ext = ext.filter(|e| !e.is_empty() && e.len() <= 5).unwrap_or("img");
+    let dir = covers_dir.join("albums");
+    std::fs::create_dir_all(&dir).ok()?;
+    let file_name = format!("{name}.{ext}");
+    let path = dir.join(&file_name);
+    if !path.exists() {
+        std::fs::write(&path, data).ok()?;
+    }
+    Some(format!("covers/albums/{file_name}"))
+}
+
 /// Picks the main cover out of the image files found inside one folder.
 ///
 /// Priority:

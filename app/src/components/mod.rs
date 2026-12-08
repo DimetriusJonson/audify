@@ -7,6 +7,7 @@ pub mod icons;
 pub mod import;
 pub mod layout;
 pub mod menu;
+pub mod metadata;
 pub mod player;
 pub mod smart;
 pub mod table;

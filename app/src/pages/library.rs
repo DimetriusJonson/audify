@@ -5,6 +5,7 @@ use std::sync::Arc;
 use leptos::prelude::*;
 
 use crate::api::{self, TrackView};
+use crate::components::metadata::MetadataBanner;
 use crate::components::table::{PlayShuffleBar, TrackTable};
 use crate::components::ui::{EmptyState, Spinner};
 use crate::state::{PlayerState, ToastStore};
@@ -79,6 +80,7 @@ pub fn LibraryPage(player: Arc<PlayerState>, toasts: Arc<ToastStore>) -> impl In
                 .into_any(),
                 Some(list) => view! {
                     <>
+                        <MetadataBanner metadata=crate::app::stores().metadata toasts=toasts.clone() />
                         <PlayShuffleBar player=player.clone() tracks=list.clone() />
                         <TrackTable player=player.clone() toasts=toasts.clone() tracks=list show_album=true />
                         {has_more().then(|| view! {

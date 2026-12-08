@@ -10,5 +10,6 @@ pub struct AppState {
     pub paths: AppPaths,
     pub importer: ImportManager,
     pub analysis: Arc<model::analysis::AnalysisManager>,
+    pub identification: Arc<model::identification::IdentificationManager>,
     pub leptos_options: LeptosOptions,
 }
