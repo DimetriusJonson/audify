@@ -17,7 +17,6 @@ pub fn AlbumGallery(images: Vec<AlbumImage>) -> impl IntoView {
 
     view! {
         <div class="flex flex-col gap-2">
-            <p class="text-xs font-semibold uppercase tracking-wide text-ink-muted">"Другие фото"</p>
             <div class="flex items-center gap-2">
                 {(pages > 1).then(|| view! {
                     <button
