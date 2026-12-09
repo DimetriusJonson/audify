@@ -286,6 +286,16 @@ input[type="range"].audify-range {
   cursor: pointer;
 }
 
+/* Vertical variant for the equalizer sliders: the native rendering (and the
+   `accent-color` from `.audify-range`) stays, only the writing mode flips.
+   `direction: rtl` keeps max at the top in both Chrome and Firefox. */
+input[type="range"].audify-range-vertical {
+  writing-mode: vertical-lr;
+  direction: rtl;
+  width: 22px;
+  height: 150px;
+}
+
 /****************** Description clamp *********************/
 
 .clamp-3 {

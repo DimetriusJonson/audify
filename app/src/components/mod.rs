@@ -2,6 +2,7 @@ pub mod cards;
 pub mod clamp;
 pub mod cover;
 pub mod create_playlist;
+pub mod equalizer;
 pub mod gallery;
 pub mod icons;
 pub mod import;

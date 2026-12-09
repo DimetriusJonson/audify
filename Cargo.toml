@@ -86,6 +86,16 @@ web-sys = { version = "0.3", features = [
   "DomTokenList",
   "History",
   "ResizeObserver",
+  "HtmlSelectElement",
+  "AudioContext",
+  "AudioNode",
+  "AudioParam",
+  "AudioDestinationNode",
+  "MediaElementAudioSourceNode",
+  "BiquadFilterNode",
+  "BiquadFilterType",
+  "GainNode",
+  "HtmlMediaElement",
 ]}
 
 [[workspace.metadata.leptos]]

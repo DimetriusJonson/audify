@@ -261,6 +261,123 @@ const REPEAT_KEY: &str = "audify.player.repeat";
 const PANEL_POS_KEY: &str = "audify.player.panel";
 const PANEL_VISIBLE_KEY: &str = "audify.player.panelVisible";
 
+// ---------------------------------------------------------------------------
+// Equalizer
+// ---------------------------------------------------------------------------
+
+const EQ_EXPANDED_KEY: &str = "audify.player.eq.expanded";
+const EQ_ENABLED_KEY: &str = "audify.player.eq.enabled";
+const EQ_PRESET_KEY: &str = "audify.player.eq.preset";
+const EQ_PREAMP_KEY: &str = "audify.player.eq.preamp";
+const EQ_BANDS_KEY: &str = "audify.player.eq.bands";
+
+/// The ten equalizer band frequencies (Hz), Winamp-style.
+pub const EQ_BANDS_HZ: [u32; 10] = [60, 170, 310, 600, 1000, 3000, 6000, 12000, 14000, 16000];
+
+/// Slider range for every band and the preamp, in dB.
+pub const EQ_MIN_DB: f64 = -12.0;
+pub const EQ_MAX_DB: f64 = 12.0;
+
+/// A named collection of band gains + preamp. `custom` is not a preset: the
+/// UI selects it when the user edits a slider by hand.
+pub struct EqPreset {
+    pub id: &'static str,
+    pub name: &'static str,
+    pub gains_db: [f64; 10],
+    pub preamp_db: f64,
+}
+
+pub const EQ_PRESETS: &[EqPreset] = &[
+    EqPreset { id: "flat", name: "Flat", gains_db: [0.0; 10], preamp_db: 0.0 },
+    EqPreset {
+        id: "rock",
+        name: "Rock",
+        gains_db: [5.0, 3.0, 0.0, -2.0, -2.0, 0.0, 3.0, 4.0, 4.0, 4.0],
+        preamp_db: 0.0,
+    },
+    EqPreset {
+        id: "pop",
+        name: "Pop",
+        gains_db: [-1.0, 2.0, 4.0, 5.0, 3.0, 0.0, -1.0, 1.0, 2.0, 2.0],
+        preamp_db: 0.0,
+    },
+    EqPreset {
+        id: "jazz",
+        name: "Jazz",
+        gains_db: [2.0, 1.0, 0.0, 1.0, -1.0, 0.0, 1.0, 2.0, 3.0, 3.0],
+        preamp_db: 0.0,
+    },
+    EqPreset {
+        id: "classical",
+        name: "Classical",
+        gains_db: [3.0, 3.0, 2.0, 0.0, -1.0, 0.0, 2.0, 3.0, 3.0, 3.0],
+        preamp_db: 0.0,
+    },
+    EqPreset {
+        id: "dance",
+        name: "Dance",
+        gains_db: [6.0, 4.0, 1.0, 0.0, -1.0, 1.0, 2.0, 3.0, 4.0, 4.0],
+        preamp_db: 0.0,
+    },
+    EqPreset {
+        id: "electronic",
+        name: "Electronic",
+        gains_db: [4.0, 3.0, 0.0, 1.0, -2.0, 0.0, 3.0, 4.0, 4.0, 4.0],
+        preamp_db: 0.0,
+    },
+    EqPreset {
+        id: "hip-hop",
+        name: "Hip-Hop",
+        gains_db: [6.0, 5.0, 1.0, 0.0, 0.0, -2.0, -2.0, 0.0, 1.0, 2.0],
+        preamp_db: 0.0,
+    },
+    EqPreset {
+        id: "metal",
+        name: "Metal",
+        gains_db: [5.0, 3.0, -2.0, -3.0, -1.0, 2.0, 4.0, 5.0, 4.0, 4.0],
+        preamp_db: -1.0,
+    },
+    EqPreset {
+        id: "acoustic",
+        name: "Acoustic",
+        gains_db: [3.0, 2.0, 1.0, 1.0, 0.0, 1.0, 2.0, 3.0, 4.0, 4.0],
+        preamp_db: 0.0,
+    },
+    EqPreset {
+        id: "bass-boost",
+        name: "Bass Boost",
+        gains_db: [7.0, 5.0, 2.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0],
+        preamp_db: -2.0,
+    },
+    EqPreset {
+        id: "treble-boost",
+        name: "Treble Boost",
+        gains_db: [0.0, 0.0, 0.0, 0.0, 1.0, 3.0, 5.0, 6.0, 6.0, 6.0],
+        preamp_db: -1.0,
+    },
+    EqPreset {
+        id: "vocal",
+        name: "Vocal",
+        gains_db: [-1.0, -1.0, 0.0, 3.0, 4.0, 3.0, 1.0, 0.0, 0.0, 0.0],
+        preamp_db: 0.0,
+    },
+];
+
+/// The id the UI selects after a manual slider edit.
+pub const EQ_CUSTOM_ID: &str = "custom";
+
+fn clamp_eq_db(db: f64) -> f64 {
+    db.clamp(EQ_MIN_DB, EQ_MAX_DB)
+}
+
+fn eq_preset_known(id: &str) -> bool {
+    id == EQ_CUSTOM_ID || EQ_PRESETS.iter().any(|p| p.id == id)
+}
+
+fn db_to_linear(db: f64) -> f64 {
+    10f64.powf(db / 20.0)
+}
+
 pub struct PlayerState {
     pub queue: RwSignal<Vec<TrackView>>,
     /// The queue in its natural order, kept so shuffle can be turned off again.
@@ -279,6 +396,19 @@ pub struct PlayerState {
     pub panel_visible: RwSignal<bool>,
     pub panel_x: RwSignal<i32>,
     pub panel_y: RwSignal<i32>,
+    /// The extended player mode shows the equalizer block.
+    pub eq_expanded: RwSignal<bool>,
+    pub eq_enabled: RwSignal<bool>,
+    pub eq_preset: RwSignal<String>,
+    pub eq_preamp_db: RwSignal<f64>,
+    pub eq_gains_db: RwSignal<[f64; 10]>,
+    /// The Web Audio graph, built lazily exactly once (a
+    /// `MediaElementAudioSourceNode` can only be created per element). All
+    /// `None` when Web Audio is unavailable — the element then plays directly.
+    audio_ctx: OnceLock<SendWrapper<web_sys::AudioContext>>,
+    eq_source: OnceLock<SendWrapper<web_sys::MediaElementAudioSourceNode>>,
+    eq_preamp: OnceLock<SendWrapper<web_sys::GainNode>>,
+    eq_filters: OnceLock<SendWrapper<Vec<web_sys::BiquadFilterNode>>>,
     /// Bumped every time a `played` report reaches the server, so pages showing
     /// play-history-derived data (e.g. the home «Недавние» shelf) can refresh
     /// without a manual reload.
@@ -309,6 +439,17 @@ impl PlayerState {
         // Offsets from the right/bottom edges, so the default lands in the
         // bottom-right corner of the viewport.
         let (panel_x, panel_y): (i32, i32) = LocalStorage::get(PANEL_POS_KEY).unwrap_or((24, 24));
+        // Equalizer settings, validated: gains are clamped into the slider range.
+        let eq_expanded: bool = LocalStorage::get(EQ_EXPANDED_KEY).unwrap_or(false);
+        let eq_enabled: bool = LocalStorage::get(EQ_ENABLED_KEY).unwrap_or(false);
+        let eq_preset: String = LocalStorage::get::<String>(EQ_PRESET_KEY)
+            .ok()
+            .filter(|id| eq_preset_known(id))
+            .unwrap_or_else(|| "flat".to_string());
+        let eq_preamp_db: f64 =
+            LocalStorage::get(EQ_PREAMP_KEY).map(clamp_eq_db).unwrap_or(0.0);
+        let eq_gains_db: [f64; 10] =
+            LocalStorage::get(EQ_BANDS_KEY).unwrap_or([0.0; 10]).map(clamp_eq_db);
 
         PlayerState {
             queue: RwSignal::new(Vec::new()),
@@ -325,6 +466,15 @@ impl PlayerState {
             panel_visible: RwSignal::new(false),
             panel_x: RwSignal::new(panel_x),
             panel_y: RwSignal::new(panel_y),
+            eq_expanded: RwSignal::new(eq_expanded),
+            eq_enabled: RwSignal::new(eq_enabled),
+            eq_preset: RwSignal::new(eq_preset),
+            eq_preamp_db: RwSignal::new(eq_preamp_db),
+            eq_gains_db: RwSignal::new(eq_gains_db),
+            audio_ctx: OnceLock::new(),
+            eq_source: OnceLock::new(),
+            eq_preamp: OnceLock::new(),
+            eq_filters: OnceLock::new(),
             history_version: RwSignal::new(0),
             audio: OnceLock::new(),
             reported: Mutex::new(std::collections::HashSet::new()),
@@ -404,6 +554,29 @@ impl PlayerState {
                         _ => RepeatMode::Off,
                     });
                 }
+                // Equalizer mirror: applied over the localStorage values; a
+                // missing key simply keeps what the last session stored.
+                if map.get("player.eq.enabled").map(String::as_str) == Some("1") {
+                    st.eq_enabled.set(true);
+                }
+                if let Some(id) =
+                    map.get("player.eq.preset").filter(|id| eq_preset_known(id))
+                {
+                    st.eq_preset.set(id.clone());
+                }
+                if let Some(v) = map.get("player.eq.preamp").and_then(|v| v.parse::<f64>().ok()) {
+                    st.eq_preamp_db.set(clamp_eq_db(v));
+                }
+                if let Some(bands) = map
+                    .get("player.eq.bands")
+                    .and_then(|b| serde_json::from_str::<Vec<f64>>(b).ok())
+                    .filter(|b| b.len() == EQ_BANDS_HZ.len())
+                {
+                    let mut parsed = [0.0f64; 10];
+                    parsed.copy_from_slice(&bands);
+                    st.eq_gains_db.set(parsed.map(clamp_eq_db));
+                }
+                st.apply_eq();
             }
         });
     }
@@ -414,6 +587,11 @@ impl PlayerState {
         let _ = LocalStorage::set(REPEAT_KEY, self.repeat.get().stored());
         let _ = LocalStorage::set(PANEL_POS_KEY, (self.panel_x.get(), self.panel_y.get()));
         let _ = LocalStorage::set(PANEL_VISIBLE_KEY, self.panel_visible.get());
+        let _ = LocalStorage::set(EQ_EXPANDED_KEY, self.eq_expanded.get());
+        let _ = LocalStorage::set(EQ_ENABLED_KEY, self.eq_enabled.get());
+        let _ = LocalStorage::set(EQ_PRESET_KEY, self.eq_preset.get());
+        let _ = LocalStorage::set(EQ_PREAMP_KEY, self.eq_preamp_db.get());
+        let _ = LocalStorage::set(EQ_BANDS_KEY, self.eq_gains_db.get());
 
         let mut map = HashMap::new();
         map.insert("player.volume".to_string(), format!("{}", self.volume.get()));
@@ -422,6 +600,16 @@ impl PlayerState {
             if self.shuffle.get() { "1" } else { "0" }.to_string(),
         );
         map.insert("player.repeat".to_string(), self.repeat.get().stored().to_string());
+        map.insert(
+            "player.eq.enabled".to_string(),
+            if self.eq_enabled.get() { "1" } else { "0" }.to_string(),
+        );
+        map.insert("player.eq.preset".to_string(), self.eq_preset.get());
+        map.insert("player.eq.preamp".to_string(), format!("{}", self.eq_preamp_db.get()));
+        map.insert(
+            "player.eq.bands".to_string(),
+            serde_json::to_string(&self.eq_gains_db.get()).unwrap_or_else(|_| "[]".to_string()),
+        );
         wasm_bindgen_futures::spawn_local(async move {
             let _ = api::put_settings(&map).await;
         });
@@ -550,6 +738,8 @@ impl PlayerState {
                 self.panel_visible.set(true);
                 let _ = LocalStorage::set(PANEL_VISIBLE_KEY, true);
             }
+            // The AudioContext may be suspended until a user gesture.
+            self.resume_audio_ctx();
             self.play_promise(audio.play());
         }
     }
@@ -684,6 +874,147 @@ impl PlayerState {
         self.is_playing.set(false);
     }
 
+    // -- equalizer --------------------------------------------------------------
+
+    /// Shows/hides the extended player mode with the equalizer block.
+    pub fn toggle_eq_expanded(&self) {
+        let on = !self.eq_expanded.get();
+        self.eq_expanded.set(on);
+        let _ = LocalStorage::set(EQ_EXPANDED_KEY, on);
+    }
+
+    pub fn toggle_eq_enabled(&self) {
+        let on = !self.eq_enabled.get();
+        self.eq_enabled.set(on);
+        if on {
+            self.ensure_eq_graph();
+            self.resume_audio_ctx();
+        }
+        self.apply_eq();
+        self.persist();
+    }
+
+    /// Applies a named preset. `custom` only marks the current values as
+    /// user-edited and keeps the gains untouched.
+    pub fn set_eq_preset(&self, id: &str) {
+        let Some(preset) = EQ_PRESETS.iter().find(|p| p.id == id) else {
+            if id == EQ_CUSTOM_ID {
+                self.eq_preset.set(EQ_CUSTOM_ID.to_string());
+                self.persist();
+            }
+            return;
+        };
+        self.eq_gains_db.set(preset.gains_db);
+        self.eq_preamp_db.set(preset.preamp_db);
+        self.eq_preset.set(preset.id.to_string());
+        self.apply_eq();
+        self.persist();
+    }
+
+    pub fn set_eq_band(&self, index: usize, db: f64) {
+        self.eq_gains_db.update(|gains| {
+            if let Some(slot) = gains.get_mut(index) {
+                *slot = clamp_eq_db(db);
+            }
+        });
+        self.eq_preset.set(EQ_CUSTOM_ID.to_string());
+        self.apply_eq();
+        self.persist();
+    }
+
+    pub fn set_eq_preamp(&self, db: f64) {
+        self.eq_preamp_db.set(clamp_eq_db(db));
+        self.eq_preset.set(EQ_CUSTOM_ID.to_string());
+        self.apply_eq();
+        self.persist();
+    }
+
+    pub fn reset_eq(&self) {
+        self.set_eq_preset("flat");
+    }
+
+    /// Builds the Web Audio graph exactly once: `source -> preamp -> band
+    /// filters -> speakers`. Without Web Audio (or if any node fails) the
+    /// element keeps playing directly, exactly as before the EQ existed.
+    fn ensure_eq_graph(&self) {
+        if self.audio_ctx.get().is_some() {
+            return;
+        }
+        let Some(audio) = self.audio.get() else {
+            return;
+        };
+        let Ok(ctx) = web_sys::AudioContext::new() else {
+            return;
+        };
+        // A `MediaElementAudioSourceNode` may be created only once per element;
+        // the `audio_ctx` guard above is what keeps that promise.
+        let Some(media) = audio.dyn_ref::<web_sys::HtmlMediaElement>() else {
+            return;
+        };
+        let Ok(source) = ctx.create_media_element_source(media) else {
+            return;
+        };
+        let Ok(preamp) = ctx.create_gain() else {
+            return;
+        };
+        let mut filters: Vec<web_sys::BiquadFilterNode> = Vec::with_capacity(EQ_BANDS_HZ.len());
+        for hz in EQ_BANDS_HZ {
+            let Ok(filter) = ctx.create_biquad_filter() else {
+                return;
+            };
+            filter.set_type(web_sys::BiquadFilterType::Peaking);
+            filter.frequency().set_value(hz as f32);
+            filter.q().set_value(1.0);
+            filter.gain().set_value(0.0);
+            filters.push(filter);
+        }
+
+        let _ = source.unchecked_ref::<web_sys::AudioNode>().connect_with_audio_node(
+            preamp.unchecked_ref::<web_sys::AudioNode>(),
+        );
+        let mut prev: &web_sys::AudioNode = preamp.unchecked_ref();
+        for filter in &filters {
+            let node: &web_sys::AudioNode = filter.unchecked_ref();
+            let _ = prev.connect_with_audio_node(node);
+            prev = node;
+        }
+        let _ = prev.connect_with_audio_node(ctx.destination().unchecked_ref());
+
+        let _ = self.eq_source.set(SendWrapper::new(source));
+        let _ = self.eq_preamp.set(SendWrapper::new(preamp));
+        let _ = self.eq_filters.set(SendWrapper::new(filters));
+        let _ = self.audio_ctx.set(SendWrapper::new(ctx));
+        self.apply_eq();
+    }
+
+    /// Pushes the current signals into the graph. Disabled EQ (or a missing
+    /// graph) means neutral values: preamp 1.0 and every band at 0 dB.
+    fn apply_eq(&self) {
+        let Some(preamp) = self.eq_preamp.get() else {
+            return;
+        };
+        let Some(filters) = self.eq_filters.get() else {
+            return;
+        };
+        let enabled = self.eq_enabled.get_untracked();
+        preamp
+            .gain()
+            .set_value(if enabled { db_to_linear(self.eq_preamp_db.get_untracked()) as f32 } else { 1.0 });
+        let gains = self.eq_gains_db.get_untracked();
+        for (filter, db) in filters.iter().zip(gains) {
+            filter.gain().set_value(if enabled { db as f32 } else { 0.0 });
+        }
+    }
+
+    /// Browsers suspend the `AudioContext` until a user gesture; resume it
+    /// before starting playback. Failures are ignored — the play promise
+    /// handling is untouched.
+    fn resume_audio_ctx(&self) {
+        if let Some(ctx) = self.audio_ctx.get() {
+            let _ = ctx.resume();
+        }
+    }
+
     // -- audio element -----------------------------------------------------------
 
     fn load_and_play(&self) {
@@ -704,6 +1035,8 @@ impl PlayerState {
         let id = track.id;
         let source = self.context_source.get_untracked();
         let me = self.me.get().expect("install before use").clone();
+        // The AudioContext may be suspended until a user gesture.
+        self.resume_audio_ctx();
         self.play_promise_with(audio.play(), move || {
             // Report exactly once per track per session, attributed to the
             // queue's source (playlist / smart / plain).
@@ -795,6 +1128,11 @@ impl PlayerState {
         // fresh element would play at the default volume of 1.0.
         let _ = self.audio.set(SendWrapper::new(audio.clone()));
         apply_volume(self);
+        // Wire the equalizer graph (no-op unless EQ was enabled in a previous
+        // session; the element then keeps playing directly).
+        if self.eq_enabled.get_untracked() {
+            self.ensure_eq_graph();
+        }
         SendWrapper::new(audio.clone())
     }
 

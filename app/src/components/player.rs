@@ -8,9 +8,10 @@ use leptos::prelude::*;
 use wasm_bindgen::JsCast;
 
 use crate::api::TrackView;
+use crate::components::equalizer::EqualizerPanel;
 use crate::components::icons::{
-    IconClose, IconMusic, IconNext, IconPause, IconPlay, IconPrev, IconRepeat, IconRepeatOne,
-    IconShuffle, IconVolume, IconVolumeMute,
+    IconClose, IconEq, IconMusic, IconNext, IconPause, IconPlay, IconPrev, IconRepeat,
+    IconRepeatOne, IconShuffle, IconVolume, IconVolumeMute,
 };
 use crate::components::ui::IconButton;
 use crate::state::{PlayerState, RepeatMode};
@@ -87,6 +88,9 @@ pub fn PlayerPanel(player: Arc<PlayerState>) -> impl IntoView {
     let drag_up = on_drag.clone();
     let drag_cancel = on_drag.clone();
 
+    let eq_expanded = player.eq_expanded;
+    let eq_panel_player = player.clone();
+
     let style_player = player.clone();
     let close_player = player.clone();
     let prev_player = player.clone();
@@ -96,7 +100,8 @@ pub fn PlayerPanel(player: Arc<PlayerState>) -> impl IntoView {
     let panel = view! {
         <div
             class=move || format!(
-                "fixed z-50 w-[min(92vw,380px)] rounded-2xl border border-line bg-surface p-4 shadow-panel {}",
+                "fixed z-50 rounded-2xl border border-line bg-surface p-4 shadow-panel {} {}",
+                if eq_expanded.get() { "w-[min(96vw,760px)]" } else { "w-[min(92vw,380px)]" },
                 if visible.get() { "fade-in" } else { "hidden" }
             )
             style=move || format!(
@@ -149,12 +154,40 @@ pub fn PlayerPanel(player: Arc<PlayerState>) -> impl IntoView {
                     </IconButton>
                     <RepeatToggle player=player.clone() />
                 </div>
-                <VolumeControl player=player.clone() />
+                <div class="flex items-center gap-1">
+                    <EqToggle player=player.clone() />
+                    <VolumeControl player=player.clone() />
+                </div>
             </div>
+
+            // Extended mode: the equalizer block.
+            {move || eq_expanded.get().then(|| view! { <EqualizerPanel player=eq_panel_player.clone() /> })}
         </div>
     };
 
     panel
+}
+
+#[component]
+fn EqToggle(player: Arc<PlayerState>) -> impl IntoView {
+    let eq_expanded = player.eq_expanded;
+    let class = move || {
+        if eq_expanded.get() {
+            "inline-flex h-9 w-9 items-center justify-center rounded-full bg-primary text-primary-ink transition-colors hover:bg-primary-hover"
+        } else {
+            "inline-flex h-9 w-9 items-center justify-center rounded-full text-ink-muted transition-colors hover:bg-surface-alt hover:text-ink"
+        }
+    };
+    view! {
+        <button
+            class=class
+            title="Эквалайзер"
+            aria-label="Эквалайзер"
+            on:click=move |_| player.toggle_eq_expanded()
+        >
+            <IconEq class="h-4 w-4"/>
+        </button>
+    }
 }
 
 #[component]
