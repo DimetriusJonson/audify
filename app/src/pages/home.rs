@@ -7,12 +7,16 @@ use send_wrapper::SendWrapper;
 use leptos::prelude::*;
 
 use crate::api::{self, ArtistWithCounts, PlaylistSummary, RecentPlayed, SmartIndex};
-use crate::components::cards::{AlbumCard, ArtistCard, PagedShelf, PlaylistCard, Section};
+use crate::components::cards::{
+    AlbumCard, ArtistCard, PagedShelf, PlaylistCard, Section, cols_for_width, observe_width,
+};
 use crate::components::smart::{PresetCard, play_smart, preset_icon, stored_activity};
 use crate::components::ui::{EmptyState, Spinner};
 use crate::state::{ImportStore, PlayerState, ToastStore};
 
-/// The home-page shelf: the "right now" suggestion plus a few preset cards.
+/// The home-page shelf: the "right now" suggestion plus preset cards filling
+/// one row — the same number of cards as the «Недавние» grid has per row, so
+/// the block depends on the window width like the other shelves do.
 /// Hidden entirely when the smart index cannot be fetched (empty library).
 #[component]
 fn SmartShelf(player: Arc<PlayerState>, toasts: Arc<ToastStore>) -> impl IntoView {
@@ -29,18 +33,39 @@ fn SmartShelf(player: Arc<PlayerState>, toasts: Arc<ToastStore>) -> impl IntoVie
         });
     });
 
+    // Columns of the shelf row: measured from the rendered width, exactly the
+    // number of cards «Недавние» fits into one row. Provisional until the
+    // first measurement corrects it.
+    let (cols, set_cols) = signal(4usize);
+    let shelf_ref = NodeRef::<leptos::html::Div>::new();
+    observe_width(shelf_ref, move |width| {
+        let n = cols_for_width(width, 176);
+        if cols.get_untracked() != n {
+            set_cols.set(n);
+        }
+    });
+
+    // The header row is fitted to the cards actually rendered.
+    let fit_cards = Signal::derive(move || {
+        let slots = cols.get().saturating_sub(1);
+        1 + index
+            .get()
+            .map(|index| index.presets.len().min(slots))
+            .unwrap_or(0)
+    });
+
     view! {
         {move || index.get().map(|index| {
-            // "Сейчас" + up to three popular presets.
-            let mut picks: Vec<_> = index.presets.iter()
-                .filter(|p| matches!(p.key.as_str(), "focus" | "workout" | "evening"))
-                .cloned()
-                .collect();
+            // "Сейчас" + preset cards filling the rest of the row. Time-of-day
+            // relevant presets come first, the rest keep their server order.
+            let mut picks: Vec<_> = index.presets.to_vec();
             picks.sort_by_key(|p| match p.key.as_str() {
                 "focus" => 0,
                 "workout" => 1,
-                _ => 2,
+                "evening" => 2,
+                _ => 3,
             });
+            picks.truncate(cols.get().saturating_sub(1));
             let suggestion = index.suggestion.clone();
             let shelf_player = player.clone();
             let shelf_toasts = toasts.clone();
@@ -57,12 +82,9 @@ fn SmartShelf(player: Arc<PlayerState>, toasts: Arc<ToastStore>) -> impl IntoVie
                     provisional=preset.provisional
                 />
             }.into_any()).collect();
-            // The «Сейчас» tile plus the preset cards: the section header is
-            // fitted to exactly this many cards.
-            let card_count = 1 + cards.len();
 
             view! {
-                <Section title="Умные плейлисты" title_href="/smart" href="/smart" fit_cards=card_count>
+                <Section title="Умные плейлисты" title_href="/smart" href="/smart" fit_cards=fit_cards shelf_ref=shelf_ref>
                     // Карточка «Сейчас» — первой, с кнопкой мгновенного запуска.
                     <div class="flex w-44 shrink-0 snap-start flex-col gap-1 rounded-xl border border-line bg-surface p-4">
                         <span class="text-primary">{preset_icon("sparkles", "h-7 w-7")}</span>
@@ -228,10 +250,9 @@ pub fn HomePage(
                             }
                         }),
                     );
-                    // The arrows line up with the right edge of the 4th card —
-                    // the widest row on the home page (the smart shelf ends there
-                    // with its "Показать все").
-                    view! { <PagedShelf title="Недавние" total item card_width=176 fit_cards=4 /> }.into_any()
+                    // The arrows line up with the right edge of the last card
+                    // in the rendered grid, which depends on the window width.
+                    view! { <PagedShelf title="Недавние" total item card_width=176 /> }.into_any()
                 }
             }}
 
@@ -251,7 +272,7 @@ pub fn HomePage(
                             .into_any()
                         }),
                     );
-                    view! { <PagedShelf title="Артисты" total item card_width=176 fit_cards=4 /> }
+                    view! { <PagedShelf title="Артисты" total item card_width=176 /> }
                 })
             })}
 
@@ -286,7 +307,7 @@ pub fn HomePage(
                         }
                     }),
                 );
-                Some(view! { <PagedShelf title="Плейлисты" total item card_width=176 fit_cards=4 /> })
+                Some(view! { <PagedShelf title="Плейлисты" total item card_width=176 /> })
             }}
         </div>
     }

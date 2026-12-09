@@ -200,14 +200,18 @@ pub fn CardShelf(
     /// Lay cards out in wrapped rows instead of a horizontal scroller.
     #[prop(optional)]
     wrap: bool,
+    /// Ref of the card container, for callers that measure its width.
+    #[prop(optional)]
+    shelf_ref: Option<NodeRef<leptos::html::Div>>,
 ) -> impl IntoView {
+    let shelf_ref = shelf_ref.unwrap_or_default();
     let class = if wrap {
         "flex flex-wrap gap-4"
     } else {
         "-mx-1 flex snap-x gap-4 overflow-x-auto px-1 pb-2"
     };
     view! {
-        <div class=class>
+        <div class=class node_ref=shelf_ref>
             {children()}
         </div>
     }
@@ -227,13 +231,22 @@ pub fn Section(
     /// right-hand controls sit exactly above the last card's right edge
     /// instead of floating past the end of the card grid.
     #[prop(optional)]
-    fit_cards: Option<usize>,
+    fit_cards: Option<Signal<usize>>,
+    /// Ref of the shelf's card container, for callers that measure its width.
+    #[prop(optional)]
+    shelf_ref: Option<NodeRef<leptos::html::Div>>,
     children: Children,
 ) -> impl IntoView {
+    let shelf_ref = shelf_ref.unwrap_or_default();
     let header_style = move || match fit_cards {
-        Some(n) if n > 0 => {
-            let width = n as f64 * CARD_W_PX + (n as f64 - 1.0) * SHELF_GAP_PX;
-            format!("max-width: {width:.0}px")
+        Some(cards) => {
+            let n = cards.get();
+            if n > 0 {
+                let width = n as f64 * CARD_W_PX + (n as f64 - 1.0) * SHELF_GAP_PX;
+                format!("max-width: {width:.0}px")
+            } else {
+                String::new()
+            }
         }
         _ => String::new(),
     };
@@ -253,7 +266,7 @@ pub fn Section(
                     </A>
                 })}
             </div>
-            <CardShelf>{children()}</CardShelf>
+            <CardShelf shelf_ref=shelf_ref>{children()}</CardShelf>
         </section>
     }
 }
@@ -263,6 +276,55 @@ const SHELF_GAP_PX: f64 = 16.0;
 
 /// Width of one card (`w-44`), in CSS pixels.
 const CARD_W_PX: f64 = 176.0;
+
+/// How many `card_width`-wide cards (plus `gap-4` gaps) fit into `width`
+/// pixels — at least one, even on a narrower-than-card shelf.
+pub fn cols_for_width(width: f64, card_width: u32) -> usize {
+    let cols = ((width + SHELF_GAP_PX) / (card_width as f64 + SHELF_GAP_PX))
+        .floor()
+        .max(1.0);
+    cols as usize
+}
+
+/// Calls `on_width` with the target element's client width right away, on
+/// every resize afterwards, and disconnects the observer when the component
+/// being built is cleaned up. The observer lives in a slot so `on_cleanup`
+/// can reach it (the JS callback stays alive through the observer's own
+/// reference).
+pub fn observe_width(
+    target: NodeRef<leptos::html::Div>,
+    on_width: impl Fn(f64) + 'static,
+) {
+    let on_width = Arc::new(on_width);
+    let observer_slot: Arc<std::sync::Mutex<Option<web_sys::ResizeObserver>>> =
+        Arc::new(std::sync::Mutex::new(None));
+    let slot_for_effect = Arc::clone(&observer_slot);
+
+    Effect::new(move |_| {
+        let Some(el) = target.get() else { return };
+        on_width(el.client_width() as f64);
+        let cb_on_width = Arc::clone(&on_width);
+        let cb = Closure::wrap(Box::new(move |_entries: js_sys::Array| {
+            if let Some(el) = target.get() {
+                cb_on_width(el.client_width() as f64);
+            }
+        }) as Box<dyn FnMut(js_sys::Array)>);
+        let Ok(function) = cb.into_js_value().dyn_into::<js_sys::Function>() else {
+            return;
+        };
+        if let Ok(observer) = web_sys::ResizeObserver::new(&function) {
+            let _ = observer.observe(&el);
+            *slot_for_effect.lock().unwrap_or_else(|e| e.into_inner()) = Some(observer);
+        }
+    });
+
+    let slot_for_cleanup = Arc::clone(&observer_slot);
+    on_cleanup(move || {
+        if let Some(observer) = slot_for_cleanup.lock().unwrap_or_else(|e| e.into_inner()).take() {
+            observer.disconnect();
+        }
+    });
+}
 
 /// A shelf limited to two rows of cards, with "‹" / "›" paging buttons at the
 /// right of the title. The page capacity is derived from the shelf's rendered
@@ -279,11 +341,6 @@ pub fn PagedShelf(
     /// Width of one card in CSS pixels (`w-44` = 176, `w-36` = 144).
     #[prop(optional)]
     card_width: u32,
-    /// Caps the title row to this many cards wide, so the paging arrows line
-    /// up with the right edge of that card — the same edge the other home
-    /// sections end at ("Показать все"). Never wider than the measured grid.
-    #[prop(optional)]
-    fit_cards: Option<usize>,
 ) -> impl IntoView {
     let card_width = if card_width == 0 { 176 } else { card_width };
     let (page, set_page) = signal(0usize);
@@ -295,20 +352,16 @@ pub fn PagedShelf(
     let shelf = NodeRef::<leptos::html::Div>::new();
 
     // How many cards fit into two rows at the shelf's current width.
-    let measure = move || {
-        let Some(el) = shelf.get() else { return };
-        let width = el.client_width() as f64;
+    observe_width(shelf, move |width| {
         if width <= 0.0 {
             return;
         }
-        let cols = ((width + SHELF_GAP_PX) / (card_width as f64 + SHELF_GAP_PX))
-            .floor()
-            .max(1.0);
-        let capacity = (cols * 2.0) as usize;
+        let cols = cols_for_width(width, card_width);
+        let capacity = cols * 2;
         if per_page.get_untracked() != capacity {
             set_per_page.set(capacity);
         }
-        let measured_w = cols * (card_width as f64 + SHELF_GAP_PX) - SHELF_GAP_PX;
+        let measured_w = cols as f64 * (card_width as f64 + SHELF_GAP_PX) - SHELF_GAP_PX;
         if grid_w.get_untracked() != measured_w {
             set_grid_w.set(measured_w);
         }
@@ -316,35 +369,6 @@ pub fn PagedShelf(
         let pages = total.div_ceil(capacity).max(1);
         if page.get_untracked() >= pages {
             set_page.set(pages - 1);
-        }
-    };
-
-    // The observer lives in a slot so `on_cleanup` below can disconnect it
-    // when this shelf is destroyed (the JS callback stays alive through the
-    // observer's own reference).
-    let observer_slot: Arc<std::sync::Mutex<Option<web_sys::ResizeObserver>>> =
-        Arc::new(std::sync::Mutex::new(None));
-    let slot_for_effect = Arc::clone(&observer_slot);
-
-    Effect::new(move |_| {
-        let Some(el) = shelf.get() else { return };
-        measure();
-        let cb = Closure::wrap(Box::new(move |_entries: js_sys::Array| {
-            measure();
-        }) as Box<dyn FnMut(js_sys::Array)>);
-        let Ok(function) = cb.into_js_value().dyn_into::<js_sys::Function>() else {
-            return;
-        };
-        if let Ok(observer) = web_sys::ResizeObserver::new(&function) {
-            let _ = observer.observe(&el);
-            *slot_for_effect.lock().unwrap_or_else(|e| e.into_inner()) = Some(observer);
-        }
-    });
-
-    let slot_for_cleanup = Arc::clone(&observer_slot);
-    on_cleanup(move || {
-        if let Some(observer) = slot_for_cleanup.lock().unwrap_or_else(|e| e.into_inner()).take() {
-            observer.disconnect();
         }
     });
 
@@ -362,12 +386,9 @@ pub fn PagedShelf(
             <div
                 class="mb-3 flex items-center justify-between"
                 style=move || {
-                    // Cap to the measured grid, and never past `fit_cards`.
-                    let mut w = grid_w.get();
-                    if let Some(n) = fit_cards {
-                        let fit = n as f64 * CARD_W_PX + (n as f64 - 1.0) * SHELF_GAP_PX;
-                        w = if w > 0.0 { w.min(fit) } else { fit };
-                    }
+                    // Cap to the measured grid width, so the arrows sit exactly
+                    // above the last card's right edge at any window width.
+                    let w = grid_w.get();
                     if w > 0.0 {
                         format!("max-width: {w:.0}px")
                     } else {
