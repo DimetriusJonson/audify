@@ -701,8 +701,7 @@ impl IdentificationManager {
         // Cover availability check (only when a cover is missing).
         if let Some(r) = result.as_mut() {
             if request.missing.contains(&MissingField::Cover) && settings.download_covers {
-                r.cover_available = r.candidate.release_group_mbid.is_some()
-                    || r.candidate.release_mbid.is_some();
+                r.cover_available = r.candidate.release_group_mbid.is_some();
             }
         }
 
@@ -816,8 +815,7 @@ impl IdentificationManager {
                 r#"
                 UPDATE track_identification
                 SET status = 'done', version = ?, source = ?, acoustid_id = ?,
-                    recording_mbid = ?, release_mbid = ?, release_group_mbid = ?,
-                    artist_mbid = ?, match_score = ?, candidate = ?,
+                    release_group_mbid = ?, match_score = ?, candidate = ?,
                     applied_fields = '[]', identified_at = ?, applied_at = ?, updated_at = ?
                 WHERE track_id = ?
                 "#,
@@ -825,10 +823,7 @@ impl IdentificationManager {
             .bind(IDENTIFICATION_VERSION)
             .bind(result.source.clone())
             .bind(&candidate.acoustid_id)
-            .bind(&candidate.recording_mbid)
-            .bind(&candidate.release_mbid)
             .bind(&candidate.release_group_mbid)
-            .bind(&candidate.artist_mbid)
             .bind(result.score)
             .bind(&candidate_json)
             .bind(&now)
@@ -904,10 +899,7 @@ impl IdentificationManager {
         if fields.contains(&MissingField::Cover) && settings.download_covers {
             match self
                 .cover_art
-                .fetch_cover(
-                    candidate.release_mbid.as_deref(),
-                    candidate.release_group_mbid.as_deref(),
-                )
+                .fetch_cover(candidate.release_group_mbid.as_deref())
                 .await
             {
                 Ok(Some(bytes)) => {
@@ -1001,7 +993,7 @@ impl IdentificationManager {
             }
         }
 
-        // 7. track_identification: done + applied_fields + MBID/score.
+        // 7. track_identification: done + applied_fields + release-group/score.
         let applied = missing_to_json(&fields);
         let candidate_json =
             serde_json::to_string(candidate).map_err(|e| format!("кандидат: {e}"))?;
@@ -1009,8 +1001,7 @@ impl IdentificationManager {
             r#"
             UPDATE track_identification
             SET status = 'done', version = ?, source = ?, acoustid_id = ?,
-                recording_mbid = ?, release_mbid = ?, release_group_mbid = ?,
-                artist_mbid = ?, match_score = ?, candidate = ?,
+                release_group_mbid = ?, match_score = ?, candidate = ?,
                 applied_fields = ?, identified_at = ?, applied_at = ?, updated_at = ?
             WHERE track_id = ?
             "#,
@@ -1018,10 +1009,7 @@ impl IdentificationManager {
         .bind(IDENTIFICATION_VERSION)
         .bind(result.source.clone())
         .bind(&candidate.acoustid_id)
-        .bind(&candidate.recording_mbid)
-        .bind(&candidate.release_mbid)
         .bind(&candidate.release_group_mbid)
-        .bind(&candidate.artist_mbid)
         .bind(result.score)
         .bind(&candidate_json)
         .bind(&applied)

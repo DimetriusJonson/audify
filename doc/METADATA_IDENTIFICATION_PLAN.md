@@ -207,10 +207,7 @@ CREATE TABLE track_identification (
 
     source              TEXT,          -- acoustid|manual (musicbrainz — только исторические строки)
     acoustid_id         TEXT,
-    recording_mbid      TEXT,
-    release_mbid        TEXT,          -- legacy: MusicBrainz MBID старых строк
-    release_group_mbid  TEXT,
-    artist_mbid         TEXT,
+    release_group_mbid  TEXT,          -- ключ поиска обложек в Cover Art Archive
     match_score         REAL,
     candidate           TEXT,          -- JSON MetadataCandidate для review
 
@@ -726,9 +723,8 @@ meta=recordings
 GET https://coverartarchive.org/release-group/{rg_mbid}/front-500
 ```
 
-Основной путь — release-group MBID из AcoustID. Сначала проверяется
-`https://coverartarchive.org/release/{release_mbid}/front-500` — это
-fallback для исторических строк, где сохранился MusicBrainz release MBID.
+Ключ поиска — release-group MBID из AcoustID (fallback по release MBID
+удалён вместе с колонками MusicBrainz, миграция `0012`).
 Правила:
 
 - таймаут 20 секунд, максимум 5 МБ;
@@ -1174,10 +1170,7 @@ event("metadata").json_data(IdentificationEvent { job })
     "track_no": null,
     "disc_no": null,
     "acoustid_id": "…",
-    "recording_mbid": "…",
-    "release_mbid": null,
     "release_group_mbid": "…",
-    "artist_mbid": "…",
     "cover_available": true
   },
   "error": null,

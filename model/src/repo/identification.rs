@@ -158,9 +158,8 @@ pub async fn save_result(
         r#"
         UPDATE track_identification
         SET status = ?, version = ?, error = NULL, next_attempt_at = NULL,
-            source = ?, acoustid_id = ?, recording_mbid = ?, release_mbid = ?,
-            release_group_mbid = ?, artist_mbid = ?, match_score = ?, candidate = ?,
-            identified_at = ?, updated_at = ?
+            source = ?, acoustid_id = ?, release_group_mbid = ?, match_score = ?,
+            candidate = ?, identified_at = ?, updated_at = ?
         WHERE track_id = ? AND locked = 0 AND status = 'running' AND attempts = ?
         "#,
     )
@@ -168,10 +167,7 @@ pub async fn save_result(
     .bind(version)
     .bind(result.source.clone())
     .bind(&result.candidate.acoustid_id)
-    .bind(&result.candidate.recording_mbid)
-    .bind(&result.candidate.release_mbid)
     .bind(&result.candidate.release_group_mbid)
-    .bind(&result.candidate.artist_mbid)
     .bind(result.score)
     .bind(&candidate)
     .bind(&now)
@@ -281,8 +277,7 @@ pub async fn save_done_empty(pool: &DbPool, track_id: i64, attempts: i64, versio
 // ---------------------------------------------------------------------------
 
 /// The `track_identification` row of one track (API `GET /api/tracks/:id/identification`).
-/// MBID columns are not selected: they are historical/diagnostic data kept in
-/// the DB, the UI works with the candidate JSON instead.
+/// The UI works with the candidate JSON instead of the MBID columns.
 pub async fn get_identification(
     pool: &DbPool,
     track_id: i64,

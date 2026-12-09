@@ -383,8 +383,8 @@ pub struct IdentificationEvent {
 
 /// The merge candidate found by AcoustID (plan §7.1), stored as JSON in
 /// `track_identification.candidate` and returned by the API for review.
-/// MBID fields are AcoustID identifiers of provenance; `release_mbid` is a
-/// legacy field that new results no longer fill.
+/// `release_group_mbid` is the Cover Art Archive lookup key — MBIDs here are
+/// AcoustID identifiers, the MusicBrainz web API is not contacted.
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
 pub struct MetadataCandidate {
     pub title: Option<String>,
@@ -396,15 +396,8 @@ pub struct MetadataCandidate {
     pub track_no: Option<i32>,
     pub disc_no: Option<i32>,
     pub acoustid_id: Option<String>,
-    /// AcoustID recording MBID.
-    pub recording_mbid: Option<String>,
-    /// Legacy: MusicBrainz release MBID from historical rows; AcoustID does
-    /// not provide it. Kept as a Cover Art Archive fallback for old covers.
-    pub release_mbid: Option<String>,
-    /// AcoustID release-group MBID; the main Cover Art Archive lookup key.
+    /// AcoustID release-group identifier; the Cover Art Archive lookup key.
     pub release_group_mbid: Option<String>,
-    /// AcoustID artist MBID.
-    pub artist_mbid: Option<String>,
     /// True when a Cover Art Archive image is available for the release.
     #[serde(default)]
     pub cover_available: bool,

@@ -24,14 +24,9 @@ impl CoverArtArchiveClient {
     }
 
     /// Checks Cover Art Archive for the cover. A 404 is not an error — just
-    /// no cover (plan §7.4). Order: release MBID first (legacy rows), then
-    /// release-group MBID (main path for new AcoustID results).
-    pub async fn fetch_cover(
-        &self,
-        release_mbid: Option<&str>,
-        rg_mbid: Option<&str>,
-    ) -> Result<Option<Vec<u8>>, ProviderError> {
-        for url in cover_urls(release_mbid, rg_mbid) {
+    /// no cover (plan §7.4). Lookup key: release-group MBID (AcoustID result).
+    pub async fn fetch_cover(&self, rg_mbid: Option<&str>) -> Result<Option<Vec<u8>>, ProviderError> {
+        for url in cover_urls(rg_mbid) {
             self.limiter.wait().await;
             // Request logging for debugging (plan §7.4; no personal data).
             tracing::info!(url = %url, "caa: запрос");
@@ -127,16 +122,12 @@ impl CoverArtArchiveClient {
     }
 }
 
-/// Candidate URLs in priority order: release MBID first (legacy rows carry
-/// it), then release-group MBID (the main path for AcoustID results).
-fn cover_urls(release_mbid: Option<&str>, rg_mbid: Option<&str>) -> Vec<String> {
-    [
-        release_mbid.map(|m| format!("{CAA_BASE}/release/{m}/front-500")),
-        rg_mbid.map(|m| format!("{CAA_BASE}/release-group/{m}/front-500")),
-    ]
-    .into_iter()
-    .flatten()
-    .collect()
+/// Candidate URLs: release-group front cover (the main path for AcoustID
+/// results).
+fn cover_urls(rg_mbid: Option<&str>) -> Vec<String> {
+    rg_mbid
+        .map(|m| vec![format!("{CAA_BASE}/release-group/{m}/front-500")])
+        .unwrap_or_default()
 }
 
 #[cfg(test)]
@@ -144,25 +135,13 @@ mod tests {
     use super::*;
 
     #[test]
-    fn cover_url_prefers_release_then_release_group() {
-        let urls = cover_urls(Some("rel-1"), Some("rg-1"));
-        assert_eq!(
-            urls,
-            vec![
-                format!("{CAA_BASE}/release/rel-1/front-500"),
-                format!("{CAA_BASE}/release-group/rg-1/front-500"),
-            ]
-        );
-    }
-
-    #[test]
-    fn cover_url_release_group_only() {
-        let urls = cover_urls(None, Some("rg-1"));
+    fn cover_url_uses_release_group() {
+        let urls = cover_urls(Some("rg-1"));
         assert_eq!(urls, vec![format!("{CAA_BASE}/release-group/rg-1/front-500")]);
     }
 
     #[test]
-    fn cover_url_without_any_mbid_is_empty() {
-        assert!(cover_urls(None, None).is_empty());
+    fn cover_url_without_mbid_is_empty() {
+        assert!(cover_urls(None).is_empty());
     }
 }

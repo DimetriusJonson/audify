@@ -56,7 +56,6 @@ struct AcoustIdResult {
 
 #[derive(Debug, Deserialize)]
 struct AcoustIdRecording {
-    id: String,
     #[serde(default)]
     title: Option<String>,
     #[serde(default)]
@@ -65,7 +64,6 @@ struct AcoustIdRecording {
 
 #[derive(Debug, Deserialize)]
 struct AcoustIdArtist {
-    id: Option<String>,
     name: Option<String>,
 }
 
@@ -209,10 +207,7 @@ fn combine(
             track_no: None,
             disc_no: None,
             acoustid_id: Some(best.id.clone()),
-            recording_mbid: Some(rec.id.clone()),
-            release_mbid: None,
             release_group_mbid: group.and_then(|g| g.id.clone()),
-            artist_mbid: artist.and_then(|a| a.id.clone()),
             cover_available: false,
         },
         acoustid_id: Some(best.id.clone()),
@@ -311,9 +306,7 @@ mod tests {
         assert_eq!(result.candidate.artist.as_deref(), Some("Megaherz"));
         assert_eq!(result.candidate.album.as_deref(), Some("Herzwerk"));
         assert_eq!(result.candidate.album_artist.as_deref(), Some("Megaherz"));
-        assert_eq!(result.candidate.recording_mbid.as_deref(), Some("0be4399f-d292-47c3-afbd-e1bfa3d4d356"));
         assert_eq!(result.candidate.release_group_mbid.as_deref(), Some("9c6b33b8-a76e-380b-ba42-f05789924846"));
-        assert_eq!(result.candidate.artist_mbid.as_deref(), Some("9aa69733-db92-44b2-b1dc-76cc68b462cc"));
         assert_eq!(result.candidate.acoustid_id.as_deref(), Some("b5d2637c-aab4-44df-ae18-e846c9af1a3d"));
         assert_eq!(result.acoustid_id.as_deref(), Some("b5d2637c-aab4-44df-ae18-e846c9af1a3d"));
         assert_eq!(result.score, Some(0.96640956));
@@ -321,7 +314,6 @@ mod tests {
 
         // Fields AcoustID does not provide must stay empty — this guards
         // against MusicBrainz enrichment sneaking back in.
-        assert_eq!(result.candidate.release_mbid, None);
         assert_eq!(result.candidate.year, None);
         assert_eq!(result.candidate.genre, None);
         assert_eq!(result.candidate.track_no, None);
