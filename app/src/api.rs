@@ -284,7 +284,7 @@ pub struct MetadataStatus {
     pub job: Option<IdentificationJob>,
 }
 
-/// The AcoustID/MB candidate stored for a track (review UI).
+/// The AcoustID candidate stored for a track (review UI).
 #[derive(Debug, Clone, Default, Deserialize)]
 pub struct MetadataCandidate {
     pub title: Option<String>,
@@ -298,14 +298,6 @@ pub struct MetadataCandidate {
     pub acoustid_id: Option<String>,
     #[serde(default)]
     pub cover_available: bool,
-}
-
-/// MusicBrainz links to the track's MB pages.
-#[derive(Debug, Clone, Deserialize)]
-pub struct IdentificationLinks {
-    pub recording: Option<String>,
-    pub release: Option<String>,
-    pub release_group: Option<String>,
 }
 
 /// `GET /api/tracks/:id/identification` row (plan §10.3).
@@ -323,7 +315,6 @@ pub struct TrackIdentification {
     pub applied_fields: Vec<String>,
     pub locked: bool,
     pub candidate: Option<MetadataCandidate>,
-    pub links: IdentificationLinks,
     pub error: Option<String>,
     pub tags_written_at: Option<String>,
     pub tag_error: Option<String>,

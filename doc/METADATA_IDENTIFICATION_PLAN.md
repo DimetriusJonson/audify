@@ -6,15 +6,18 @@
 Axum API в `server/`, Leptos CSR в `app/`.
 
 Документ описывает полный путь: обнаружение отсутствующих полей → аудиофингерпринт →
-AcoustID → MusicBrainz → Cover Art Archive → слияние с существующими тегами →
+AcoustID → Cover Art Archive → слияние с существующими тегами →
 запись тегов обратно в файл → API, UI, тесты и поставка.
+
+> Историческая справка: MusicBrainz как источник метаданных удалён
+> (`doc/MUSICBRAINZ_REMOVAL_PLAN.md`). Метаданные приходят только из AcoustID,
+> обложки — только из Cover Art Archive.
 
 Референсы:
 
 - Chromaprint: <https://acoustid.org/chromaprint>
 - Rust-порт Chromaprint: <https://crates.io/crates/rusty-chromaprint>
 - AcoustID API: <https://acoustid.org/webservice>
-- MusicBrainz API: <https://musicbrainz.org/doc/MusicBrainz_API>
 - Cover Art Archive: <https://coverartarchive.org/>
 - `lofty`: <https://docs.rs/lofty>
 
@@ -28,8 +31,9 @@ AcoustID → MusicBrainz → Cover Art Archive → слияние с сущес�
 
 1. Вычислить звуковой отпечаток локально, без отправки аудио.
 2. Найти запись в AcoustID по отпечатку и длительности.
-3. Получить из MusicBrainz название, исполнителя, альбом, год, жанр, номер трека и диска.
-4. При наличии — скачать обложку из Cover Art Archive.
+3. Получить из AcoustID (`meta=recordings` + `meta=releasegroups`) название,
+   исполнителя и альбом; год, жанр, номер трека и диска AcoustID не отдаёт.
+4. При наличии — скачать обложку из Cover Art Archive по release-group MBID.
 5. Заполнить **только отсутствующие** поля, не затирая нормальные теги и ручные правки.
 6. Обновить БД (artist/album/track/FTS), при необходимости перепривязать трек к найденному
    альбому и очистить временные заглушки «Неизвестный артист» / «Синглы».
@@ -46,8 +50,7 @@ AcoustID → MusicBrainz → Cover Art Archive → слияние с сущес�
 - определение отсутствующих полей на этапе импорта;
 - фоновый `IdentificationManager` с очередью в SQLite;
 - полное декодирование файла и Chromaprint-отпечаток;
-- AcoustID lookup с API-ключом приложения;
-- MusicBrainz lookup по `recording_mbid`, выбор релиза;
+- AcoustID lookup с API-ключом приложения (два POST: `recordings` + `releasegroups`);
 - скачивание обложки в `covers/albums/` через общий helper;
 - слияние по правилу «заполняем только пустое»;
 - запись тегов в медиафайл через `lofty`;
@@ -60,12 +63,12 @@ AcoustID → MusicBrainz → Cover Art Archive → слияние с сущес�
 Не входит в MVP (отдельные фазы):
 
 - распознавание по текстовому поиску без отпечатка (ручной поиск «артист + название»);
-- загрузка отпечатков и метаданных обратно в AcoustID/MusicBrainz;
+- загрузка отпечатков и метаданных обратно в AcoustID;
 - Discogs, Spotify, Last.fm и другие провайдеры;
 - автоматическое переименование/перемещение файлов;
 - дедупликация одинаковых треков по отпечатку;
 - определение обложки для артиста;
-- редактирование текста песни, BPM и других полей, которых нет в MusicBrainz;
+- редактирование текста песни, BPM и других полей, которых нет у AcoustID;
 - ML-валидация соответствия найденной записи.
 
 ### 1.3. Принципиальные решения
@@ -76,8 +79,8 @@ AcoustID → MusicBrainz → Cover Art Archive → слияние с сущес�
 | Что считать «нет метаданных» | Поля `None` в `AudioMeta` + известные заглушки (`Unknown Artist`, `Синглы`, имя файла вместо названия). |
 | Чем считать отпечаток | `rusty-chromaprint` (чистый Rust), конфигурация TEST2 (default, совместима с `fpcalc`), 11025 Гц, моно. |
 | Чем декодировать | `symphonia`, полное декодирование файла, а не 120-секундный фрагмент анализа. |
-| Где искать | AcoustID → MusicBrainz → Cover Art Archive. |
-| HTTP-клиент | `reqwest` с `rustls`, единый клиент для AcoustID/MusicBrainz/CAA. |
+| Где искать | AcoustID (метаданные) → Cover Art Archive (обложки). |
+| HTTP-клиент | `reqwest` с `rustls`, единый клиент для AcoustID/CAA. |
 | Ключ AcoustID | Ключ приложения: build-time `AUDIFY_ACOUSTID_KEY` или runtime override в настройках. |
 | Приватность | По умолчанию выключено; наружу уходит только отпечаток и длительность, не аудио и не имена файлов. |
 | Перезапись тегов | Только пустые/заглушечные поля; нормальные теги и `locked` не трогаем. |
@@ -98,7 +101,7 @@ AcoustID → MusicBrainz → Cover Art Archive → слияние с сущес�
   → в той же транзакции создаётся track_identification(missing_fields = [...], status = pending)
   → импорт завершён, UI показывает «Определяем метаданные: 0 из 120»
   → воркер декодирует трек, считает отпечаток
-  → AcoustID находит запись, MusicBrainz отдаёт альбом/год/жанр/номер
+  → AcoustID находит запись и отдаёт название, исполнителя и альбом
   → при score ≥ 0.85 метаданные применяются автоматически
   → трек переезжает в настоящий альбом, заглушки удаляются
   → теги пишутся в файл, обложка появляется в библиотеке
@@ -143,12 +146,10 @@ AcoustID → MusicBrainz → Cover Art Archive → слияние с сущес�
 │        │ decode full → mono 11025 Hz → Chromaprint → base64               │
 │        ▼                                                                   │
 │  AcoustID lookup (fingerprint + duration)                                 │
-│        │ recording_mbid + score                                           │
+│        │ recordings: title, artist, recording_mbid, score                 │
+│        │ releasegroups: album, album_artist, release_group_mbid           │
 │        ▼                                                                   │
-│  MusicBrainz recording/release lookup                                     │
-│        │ title, artist, album, year, genre, track/disc, cover flag        │
-│        ▼                                                                   │
-│  Cover Art Archive (если обложки нет)                                     │
+│  Cover Art Archive (если обложки нет, по release-group MBID)              │
 │        │                                                                   │
 │        ▼                                                                   │
 │  MergePolicy: только missing_fields, score ≥ auto_apply                   │
@@ -204,10 +205,10 @@ CREATE TABLE track_identification (
     fingerprint_algo    INTEGER,
     duration_s          INTEGER,
 
-    source              TEXT,          -- acoustid|musicbrainz|manual
+    source              TEXT,          -- acoustid|manual (musicbrainz — только исторические строки)
     acoustid_id         TEXT,
     recording_mbid      TEXT,
-    release_mbid        TEXT,
+    release_mbid        TEXT,          -- legacy: MusicBrainz MBID старых строк
     release_group_mbid  TEXT,
     artist_mbid         TEXT,
     match_score         REAL,
@@ -291,8 +292,9 @@ CREATE TABLE metadata_cache (
 );
 ```
 
-TTL: AcoustID/MusicBrainz — 30 дней; отрицательные ответы — 7 дней.
-Кэш можно очистить из настроек.
+TTL: AcoustID — 30 дней; отрицательные ответы — 7 дней.
+Кэш можно очистить из настроек. Строки провайдера `musicbrainz` удалены
+миграцией `0011_remove_musicbrainz.sql`.
 
 ### 4.4. Миграция `0010_fts_track_identity.sql`
 
@@ -496,9 +498,9 @@ base64.workspace = true
 Windows/Linux/macOS. Сетевые вызовы живут в Rust-процессе, поэтому CSP и
 capabilities Tauri менять не нужно.
 
-`acoustid` и `musicbrainz_rs` не берём в MVP: оба добавляют собственные
-HTTP/rate-limit стеки, а `musicbrainz_rs` по умолчанию использует блокирующий
-`ureq`. Единый `reqwest` + собственный лимитер проще тестировать и
+Готовые крейты-клиенты (`acoustid`, `musicbrainz_rs`) не берём: оба добавляют
+собственные HTTP/rate-limit стеки, а `musicbrainz_rs` по умолчанию использует
+блокирующий `ureq`. Единый `reqwest` + собственный лимитер проще тестировать и
 контролировать. При желании провайдеры можно заменить, не меняя остальной код:
 они спрятаны за trait.
 
@@ -632,7 +634,9 @@ pub trait MetadataProvider: Send + Sync {
 
 ### 7.2. AcoustID
 
-Запрос:
+Один lookup — два POST-а: сервис отдаёт `recordings` и `releasegroups`
+в *разных* ответах, поэтому клиент делает два запроса и объединяет их
+по `results[].id`:
 
 ```text
 POST https://api.acoustid.org/v2/lookup
@@ -641,12 +645,14 @@ Content-Type: application/x-www-form-urlencoded
 client=<APP_KEY>
 duration=245
 fingerprint=<base64>
-meta=recordings+releasegroups
+meta=recordings
 ```
+
+и второй запрос с тем же телом, но `meta=releasegroups`.
 
 `POST`, а не `GET`: base64-отпечаток длинный и не помещается в URL.
 
-Ответ:
+Ответ `meta=recordings`:
 
 ```json
 {
@@ -654,13 +660,35 @@ meta=recordings+releasegroups
   "results": [
     {
       "id": "acoustid-uuid",
-      "score": 0.98,
+      "score": 0.96640956,
       "recordings": [
         {
           "id": "recording-mbid",
           "title": "Song",
           "artists": [{ "id": "artist-mbid", "name": "Artist" }],
-          "releasegroups": [{ "id": "rg-mbid", "type": "Album", "title": "Album" }]
+          "duration": 274.6
+        }
+      ]
+    }
+  ]
+}
+```
+
+Ответ `meta=releasegroups` (тот же `results[].id`, что и у recordings):
+
+```json
+{
+  "status": "ok",
+  "results": [
+    {
+      "id": "acoustid-uuid",
+      "score": 0.96640956,
+      "releasegroups": [
+        {
+          "id": "rg-mbid",
+          "title": "Album",
+          "type": "Album",
+          "artists": [{ "id": "artist-mbid", "name": "Artist" }]
         }
       ]
     }
@@ -671,6 +699,10 @@ meta=recordings+releasegroups
 Правила:
 
 - берём результат с максимальным `score`;
+- релиз-группу берём из ответа с тем же `id`; из нескольких preferring
+  `type: "Album"`, затем `EP`, затем `Single`;
+- `album_artist` — первый артист выбранной релиз-группы; если у неё нет
+  артистов, при применении используется artist трека (fallback);
 - `score < review_score (0.65)` → `no_match`;
 - `score ≥ auto_apply_score (0.85)` → кандидат на автоприменение;
 - между порогами → `review`;
@@ -680,68 +712,23 @@ meta=recordings+releasegroups
 - `429` → ждём `Retry-After`, повторяем, не считаем попытку;
 - `5xx`/таймаут → retry с backoff.
 
-Лимит: не более 3 запросов/с, на практике 2.5 (400 мс между запросами).
+Год, жанр, номер трека и диска AcoustID не предоставляет — эти поля
+заполняются вручную или analysis-конвейером; автоматика их не трогает.
 
-### 7.3. MusicBrainz
+Лимит: не более 3 запросов/с, на практике 2.5 (400 мс между запросами);
+каждый lookup — два запроса.
 
-По `recording_mbid`:
-
-```text
-GET https://musicbrainz.org/ws/2/recording/{mbid}
-    ?inc=artist-credits+releases+release-groups+genres+tags
-    &fmt=json
-User-Agent: Audify/0.1.0 ( https://github.com/<owner>/audify )
-```
-
-Обязательно:
-
-- осмысленный `User-Agent` с версией и контактом;
-- не более 1 запроса/с;
-- таймаут 15 секунд;
-- не более 3 retry на 5xx/429.
-
-Ответ содержит `artist-credit`, `releases[]`. У релиза берём:
-
-- `title` → альбом;
-- `date` → год (первые 4 цифры);
-- `artist-credit` → album artist (для сборников это может быть `Various Artists`);
-- `release-group.primary-type` (`Album`, `EP`, `Single`, …);
-- `status` (`Official`, `Promotion`, `Bootleg`);
-- `media[].position` → disc_no;
-- `media[].track[].position`/`number` → track_no;
-- `media[].track[].length` → длительность для проверки;
-- `genres`/`tags` → жанр.
-
-Выбор релиза (MVP):
-
-```text
-score = 0
-+ 3, если status == Official
-+ 2, если primary-type == Album
-+ 1, если primary-type == EP
-+ 1, если date известна
-+ 2, если |track.length/1000 - duration_s| ≤ 3
-+ 1, если release-country совпадает с настройкой (опционально)
-- 2, если primary-type == Compilation и трек — не Various Artists
-при равенстве — более ранняя дата, затем более короткое название
-```
-
-Если `releases` пуст — `review` с тем, что есть из AcoustID (title/artist),
-альбом не подставляем.
-
-Жанр: `genres[0].name` релиз-группы → релиза → записи → тегов; нормализуем в
-существующий `genre` (свободный текст); `genre_family` для умных плейлистов
-посчитает анализ.
-
-### 7.4. Cover Art Archive
+### 7.3. Cover Art Archive
 
 Если `cover` в missing и у выбранного альбома нет `cover_path`:
 
 ```text
-GET https://coverartarchive.org/release/{release_mbid}/front-500
+GET https://coverartarchive.org/release-group/{rg_mbid}/front-500
 ```
 
-Fallback: `https://coverartarchive.org/release-group/{rg_mbid}/front-500`.
+Основной путь — release-group MBID из AcoustID. Сначала проверяется
+`https://coverartarchive.org/release/{release_mbid}/front-500` — это
+fallback для исторических строк, где сохранился MusicBrainz release MBID.
 Правила:
 
 - таймаут 20 секунд, максимум 5 МБ;
@@ -752,7 +739,7 @@ Fallback: `https://coverartarchive.org/release-group/{rg_mbid}/front-500`.
 - 404 — не ошибка, просто нет обложки;
 - ошибка скачивания не мешает применить остальные поля.
 
-### 7.5. Лимиты, таймауты, ретраи
+### 7.4. Лимиты, таймауты, ретраи
 
 ```rust
 struct RateLimiter {
@@ -766,7 +753,6 @@ impl RateLimiter {
 ```
 
 - AcoustID: 400 мс между запросами.
-- MusicBrainz: 1000 мс.
 - CAA: 1000 мс.
 - Один общий `reqwest::Client` с пулом соединений.
 - Таймауты: connect 5 с, request 15 с, cover 20 с.
@@ -774,7 +760,7 @@ impl RateLimiter {
 - Ошибки не логируем с отпечатком; только `track_id`, `fingerprint_hash`,
   провайдер и статус.
 
-### 7.6. Ключ AcoustID и согласие
+### 7.5. Ключ AcoustID и согласие
 
 Ключ — это идентификатор приложения, а не пользователя. Варианты:
 
@@ -814,17 +800,17 @@ WHERE status = 'skipped'
 
 | Поле | Когда применяем | Источник |
 |---|---|---|
-| `title` | missing или placeholder или равен имени файла | MusicBrainz recording |
-| `artist` | missing/placeholder | recording artist-credit |
-| `album` | missing/placeholder | выбранный release |
-| album artist | missing/placeholder | release artist-credit |
-| `year` | `NULL` | release date |
-| `genre` | пусто у трека и альбома/артиста | release group/release/recording genres |
-| `track_no` | `NULL` | выбранный medium/track |
-| `disc_no` | `NULL` | media.position |
+| `title` | missing или placeholder или равен имени файла | AcoustID recording |
+| `artist` | missing/placeholder | AcoustID recording artist |
+| `album` | missing/placeholder | AcoustID release group (`type: "Album"`, затем `EP`/`Single`) |
+| album artist | missing/placeholder | artist релиз-группы, fallback — artist трека |
+| `year` | `NULL` | не заполняется автоматически (нет у AcoustID) |
+| `genre` | пусто у трека и альбома/артиста | не заполняется автоматически (нет у AcoustID) |
+| `track_no` | `NULL` | не заполняется автоматически (нет у AcoustID) |
+| `disc_no` | `NULL` | не заполняется автоматически (нет у AcoustID) |
 | `cover` | `albums.cover_path IS NULL` | CAA |
 | `acoustid_id` | всегда | AcoustID |
-| MBID-поля | всегда | AcoustID/MusicBrainz |
+| MBID-поля | всегда | AcoustID |
 
 Если пользователь заполнил поле вручную — оно не пустое, поэтому автоматика
 его не тронет. Для полного запрета автоматики на треке — `locked=1`.
@@ -834,7 +820,7 @@ WHERE status = 'skipped'
 - `done` — применено автоматически, `applied_fields` заполнен.
 - `review` — кандидат сохранён в `candidate`, трек не изменён.
 - UI показывает список review-треков: текущие значения, найденные значения,
-  score, ссылки на MusicBrainz.
+  score.
 - Кнопка «Применить» → `POST /api/tracks/:id/identification/apply`.
   Можно выбрать подмножество полей.
 - Кнопка «Это не тот трек» → `POST /api/tracks/:id/identification/reject`
@@ -929,8 +915,8 @@ FTS обновится новым триггером `tracks_au` (раздел 4
 mod.rs          — публичные типы, IDENTIFICATION_VERSION
 fingerprint.rs  — полное декодирование + Chromaprint
 providers.rs    — trait MetadataProvider, ProviderError
-acoustid.rs     — AcoustID client
-musicbrainz.rs  — MusicBrainz + CAA client
+acoustid.rs     — AcoustID client (два POST + combine)
+coverart.rs     — Cover Art Archive client
 merge.rs        — MissingField, MergePolicy, MetadataCandidate
 manager.rs      — очередь, воркеры, retry, SSE
 event_bus.rs    — IdentificationEvents
@@ -1183,19 +1169,16 @@ event("metadata").json_data(IdentificationEvent { job })
     "title": "Weightless",
     "artist": "Marconi Union",
     "album": "Ambient Transmissions",
-    "year": 2012,
-    "genre": "Ambient",
-    "track_no": 1,
-    "disc_no": 1,
+    "year": null,
+    "genre": null,
+    "track_no": null,
+    "disc_no": null,
+    "acoustid_id": "…",
     "recording_mbid": "…",
-    "release_mbid": "…",
+    "release_mbid": null,
     "release_group_mbid": "…",
     "artist_mbid": "…",
     "cover_available": true
-  },
-  "links": {
-    "recording": "https://musicbrainz.org/recording/…",
-    "release": "https://musicbrainz.org/release/…"
   },
   "error": null,
   "tags_written_at": null
@@ -1264,7 +1247,7 @@ impl MetadataStore {
 - кнопки «Запустить», «Остановить», «Повторить неудачные»,
   «Очистить кэш»;
 - прогресс-бар и счётчики (как у анализа);
-- объяснение приватности и ссылка на AcoustID/MusicBrainz.
+- объяснение приватности и ссылка на AcoustID/Cover Art Archive.
 
 ### 11.3. Статус в библиотеке
 
@@ -1307,12 +1290,13 @@ migrations/0007_track_identification.sql
 migrations/0008_identification_jobs.sql
 migrations/0009_identification_cache.sql
 migrations/0010_fts_track_identity.sql
+migrations/0011_remove_musicbrainz.sql
 
 model/src/identification/mod.rs
 model/src/identification/fingerprint.rs
 model/src/identification/providers.rs
 model/src/identification/acoustid.rs
-model/src/identification/musicbrainz.rs
+model/src/identification/coverart.rs
 model/src/identification/merge.rs
 model/src/identification/cache.rs
 model/src/identification/manager.rs
@@ -1364,8 +1348,8 @@ app/src/pages/mod.rs                        # settings
 | Integration (DB) | Транзакция применения: artist/album/track, очистка заглушек, FTS-триггер, `file_hash` не меняется. |
 | Integration (importer) | Трек без тегов создаёт `track_identification`; трек с полными тегами — пустой missing. |
 | Integration (API) | `/metadata/status`, `/run`, `/identification`, `/apply`, `/lock`, `review`; 404/400. |
-| Provider tests | Mock AcoustID/MB/CAA: score, no_match, 429, 5xx, invalid key, битый JSON. |
-| Network (`#[ignore]`) | Реальный AcoustID/MB по ключу из env; запуск вручную. |
+| Provider tests | Mock AcoustID/CAA: score, no_match, 429, 5xx, invalid key, битый JSON. |
+| Network (`#[ignore]`) | Реальный AcoustID по ключу из env; запуск вручную. |
 | Frontend | `MetadataStore` обрабатывает SSE, настройки сохраняются, review-модалка применяет поля. |
 | E2E (ручной) | Папка без тегов → метаданные появились, файл тегирован, обложка на месте; папка с тегами не изменилась; выключенная функция ничего не отправляет; повторный запуск не дублирует. |
 
@@ -1373,7 +1357,7 @@ app/src/pages/mod.rs                        # settings
 
 - WAV, сгенерированный в тесте (тон/шум), для декодирования и отпечатка;
 - WAV/FLAC с тегами и без;
-- JSON-ответы AcoustID/MusicBrainz в `tests/fixtures/`;
+- JSON-ответы AcoustID в `tests/fixtures/`;
 - маленький JPEG/PNG для CAA.
 
 Критерии приёмки:
@@ -1414,8 +1398,7 @@ app/src/pages/mod.rs                        # settings
 
 - [ ] `reqwest::Client`, таймауты, User-Agent, rustls.
 - [ ] Rate limiter и retry policy.
-- [ ] AcoustID client (POST form, `meta=recordings+releasegroups`).
-- [ ] MusicBrainz client (recording/releases, genres).
+- [ ] AcoustID client (POST form, два запроса: `meta=recordings` и `meta=releasegroups`, `combine`).
 - [ ] Cover Art Archive + `store_cover_bytes`.
 - [ ] `metadata_cache` и дедупликация по `fingerprint_hash`.
 - [ ] Mock-провайдер и тесты на ошибки 429/5xx/401/404.
@@ -1471,12 +1454,13 @@ app/src/pages/mod.rs                        # settings
 | Порча файла при записи тегов | Temp + проверка `lofty` + атомарный rename; при ошибке оригинал не трогаем. |
 | Файл занят плеером/read-only | `tag_error`, бейдж в UI, повторная запись вручную/при старте. |
 | `file_hash` перестал соответствовать файлу | Фиксируем: хеш исходника, не пересчитываем; переимпорт исходной папки работает по исходному хешу. |
-| Сборники и `Various Artists` | Album artist из релиза, track artist из записи; схема это допускает. |
+| Сборники и `Various Artists` | Album artist из релиз-группы AcoustID, track artist из записи; схема это допускает; если артистов у релиз-группы нет — fallback на artist трека. |
 | Одинаковые альбомы у разных артистов | `UNIQUE(artist_id,title)` + upsert, не сливаем насильно. |
 | FTS показывает старые имена | Новый триггер `AFTER UPDATE OF title, artist_id, album_id`. |
 | Приватность | По умолчанию выключено, согласие, наружу только отпечаток и длительность, логи без base64. |
 | Авторские права на обложки | Только локальная библиотека, без перепубликации; CAA не гарантирует лицензию на конкретную обложку. |
-| MusicBrainz требует User-Agent | Обязательный заголовок с версией и контактом; без него запросы запрещены. |
+| AcoustID не даёт год/жанр/номера | Поля заполняются вручную; автоматика их не подставляет и не трогает. |
+| CAA требует User-Agent | Обязательный заголовок с версией и контактом. |
 | Сеть в Tauri | Вызовы в Rust-процессе, не в webview; CSP/capabilities не расширяем. |
 | Ошибки парсинга JSON при смене API | Версионируем структуры, тесты на фикстурах, неизвестные поля игнорируем. |
 
@@ -1507,7 +1491,7 @@ app/src/pages/mod.rs                        # settings
 
 - не переименовываем и не перемещаем файлы;
 - не объединяем дубликаты треков;
-- не загружаем данные в MusicBrainz/AcoustID;
+- не загружаем данные в AcoustID;
 - не ищем по тексту без отпечатка;
 - не поддерживаем несколько провайдеров одновременно;
 - не делаем ML-проверку кандидатов;

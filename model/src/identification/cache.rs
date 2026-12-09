@@ -74,11 +74,6 @@ pub fn acoustid_key(fingerprint_hash: &str, duration_s: u32) -> String {
     format!("{fingerprint_hash}:{duration_s}")
 }
 
-/// Cache key for a MusicBrainz recording lookup.
-pub fn musicbrainz_key(recording_mbid: &str) -> String {
-    recording_mbid.to_string()
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;

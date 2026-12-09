@@ -1,5 +1,5 @@
 //! Auto-identification of track metadata: Chromaprint fingerprint →
-//! AcoustID → MusicBrainz → Cover Art Archive (plan §3).
+//! AcoustID → Cover Art Archive (plan §3).
 //!
 //! The pipeline runs in the background: tracks are queued in
 //! `track_identification`, a single worker claims them atomically, merges only
@@ -9,11 +9,11 @@
 
 pub mod acoustid;
 pub mod cache;
+pub mod coverart;
 pub mod event_bus;
 pub mod fingerprint;
 pub mod manager;
 pub mod merge;
-pub mod musicbrainz;
 pub mod providers;
 pub mod writeback;
 
@@ -23,7 +23,9 @@ pub use merge::MissingField;
 
 /// Bumping this re-queues the whole library for identification — increment
 /// whenever merge rules, release selection or thresholds change (plan §4.6).
-pub const IDENTIFICATION_VERSION: i64 = 1;
+/// v2: MusicBrainz enrichment removed; metadata comes from AcoustID only.
+pub const IDENTIFICATION_VERSION: i64 = 2;
 
-/// User-Agent for MusicBrainz: they require a meaningful contact string.
+/// Shared User-Agent for the HTTP clients: Cover Art Archive (and other
+/// providers) expect a meaningful contact string.
 pub const USER_AGENT: &str = "Audify/0.1.0 (https://github.com/audify/audify)";

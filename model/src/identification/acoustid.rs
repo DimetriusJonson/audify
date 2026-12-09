@@ -1,4 +1,8 @@
 //! AcoustID client (plan §7.2): fingerprint lookup → best recording.
+//!
+//! The web service returns `recordings` and `releasegroups` in *separate*
+//! responses, so one lookup is two POSTs (`meta=recordings`,
+//! `meta=releasegroups`) combined by [`combine`].
 
 use serde::Deserialize;
 
@@ -46,6 +50,8 @@ struct AcoustIdResult {
     score: f64,
     #[serde(default)]
     recordings: Vec<AcoustIdRecording>,
+    #[serde(default)]
+    releasegroups: Vec<AcoustIdReleaseGroup>,
 }
 
 #[derive(Debug, Deserialize)]
@@ -55,8 +61,6 @@ struct AcoustIdRecording {
     title: Option<String>,
     #[serde(default)]
     artists: Vec<AcoustIdArtist>,
-    #[serde(default)]
-    releasegroups: Vec<AcoustIdReleaseGroup>,
 }
 
 #[derive(Debug, Deserialize)]
@@ -70,6 +74,10 @@ struct AcoustIdReleaseGroup {
     id: Option<String>,
     #[serde(default)]
     title: Option<String>,
+    #[serde(default)]
+    artists: Vec<AcoustIdArtist>,
+    #[serde(default, rename = "type")]
+    kind: Option<String>,
 }
 
 impl AcoustIdClient {
@@ -81,16 +89,30 @@ impl AcoustIdClient {
         &self.limiter
     }
 
-    /// Looks the fingerprint up. `Ok(None)` means "no match" (empty results or
-    /// a score below the caller's threshold is handled by `merge::decide`).
+    /// Looks the fingerprint up with two POSTs (`meta=recordings` and
+    /// `meta=releasegroups`) and combines the answers. `Ok(None)` means
+    /// "no match" (empty results are handled by `merge::decide`).
     pub async fn lookup(&self, key: &str, req: &LookupRequest) -> Result<Option<LookupResult>, ProviderError> {
+        let recordings = self.post_meta(key, req, "recordings").await?;
+        let releasegroups = self.post_meta(key, req, "releasegroups").await?;
+        Ok(combine(&recordings, &releasegroups))
+    }
+
+    /// One lookup POST with a single `meta` value; logging and error handling
+    /// live here so both lookups share them.
+    async fn post_meta(
+        &self,
+        key: &str,
+        req: &LookupRequest,
+        meta: &str,
+    ) -> Result<AcoustIdResponse, ProviderError> {
         self.limiter.wait().await;
 
         // Request/response logging for debugging (the API key is never logged).
         tracing::info!(
             url = ACOUSTID_URL,
             duration_s = req.duration_s,
-            meta = "recordings+releasegroups",
+            meta = meta,
             "acoustid: запрос"
         );
         let started = std::time::Instant::now();
@@ -101,7 +123,7 @@ impl AcoustIdClient {
                 ("client", key),
                 ("duration", &req.duration_s.to_string()),
                 ("fingerprint", &req.fingerprint_b64),
-                ("meta", "recordings+releasegroups"),
+                ("meta", meta),
             ])
             .send()
             .await;
@@ -153,41 +175,62 @@ impl AcoustIdClient {
             )));
         }
 
-        // Best score wins (plan §7.2).
-        let best = body.results.iter().max_by(|a, b| a.score.total_cmp(&b.score));
-        let Some(best) = best else {
-            return Ok(None);
-        };
-        let Some(rec) = best.recordings.first() else {
-            return Ok(None);
-        };
-
-        let artist = rec.artists.first();
-        let rg = rec.releasegroups.first();
-
-        Ok(Some(LookupResult {
-            candidate: MetadataCandidate {
-                title: rec.title.clone().filter(|s| !s.trim().is_empty()),
-                artist: artist.and_then(|a| a.name.clone()).filter(|s| !s.trim().is_empty()),
-                album: rg.and_then(|g| g.title.clone()).filter(|s| !s.trim().is_empty()),
-                album_artist: None,
-                year: None,
-                genre: None,
-                track_no: None,
-                disc_no: None,
-                acoustid_id: Some(best.id.clone()),
-                recording_mbid: Some(rec.id.clone()),
-                release_mbid: None,
-                release_group_mbid: rg.and_then(|g| g.id.clone()),
-                artist_mbid: artist.and_then(|a| a.id.clone()),
-                cover_available: false,
-            },
-            acoustid_id: Some(best.id.clone()),
-            score: Some(best.score),
-            source: "acoustid".to_string(),
-            cover_available: false,
-        }))
+        Ok(body)
     }
+}
+
+/// Best recording result + the release group of the *same* lookup id. The
+/// two API answers are matched by `results[].id`.
+fn combine(
+    recordings: &AcoustIdResponse,
+    releasegroups: &AcoustIdResponse,
+) -> Option<LookupResult> {
+    // Best score wins (plan §7.2).
+    let best = recordings.results.iter().max_by(|a, b| a.score.total_cmp(&b.score))?;
+    let rec = best.recordings.first()?;
+    let group = releasegroups
+        .results
+        .iter()
+        .find(|r| r.id == best.id)
+        .and_then(|r| pick_release_group(&r.releasegroups));
+    let artist = rec.artists.first();
+
+    Some(LookupResult {
+        candidate: MetadataCandidate {
+            title: rec.title.clone().filter(|s| !s.trim().is_empty()),
+            artist: artist.and_then(|a| a.name.clone()).filter(|s| !s.trim().is_empty()),
+            album: group.and_then(|g| g.title.clone()).filter(|s| !s.trim().is_empty()),
+            album_artist: group
+                .and_then(|g| g.artists.first())
+                .and_then(|a| a.name.clone())
+                .filter(|s| !s.trim().is_empty()),
+            year: None,
+            genre: None,
+            track_no: None,
+            disc_no: None,
+            acoustid_id: Some(best.id.clone()),
+            recording_mbid: Some(rec.id.clone()),
+            release_mbid: None,
+            release_group_mbid: group.and_then(|g| g.id.clone()),
+            artist_mbid: artist.and_then(|a| a.id.clone()),
+            cover_available: false,
+        },
+        acoustid_id: Some(best.id.clone()),
+        score: Some(best.score),
+        source: "acoustid".to_string(),
+        cover_available: false,
+    })
+}
+
+/// Among several release groups prefer `Album`, then `EP`, then `Single`;
+/// a missing `type` keeps the API order.
+fn pick_release_group(groups: &[AcoustIdReleaseGroup]) -> Option<&AcoustIdReleaseGroup> {
+    groups.iter().min_by_key(|g| match g.kind.as_deref() {
+        Some("Album") => 0,
+        Some("EP") => 1,
+        Some("Single") => 2,
+        _ => 3,
+    })
 }
 
 /// The first 500 characters of a provider body — enough for debugging, keeps
@@ -205,6 +248,160 @@ fn truncate_for_log(body: &str) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Real AcoustID answer for `meta=recordings` (fingerprint omitted).
+    const RECORDINGS: &str = r#"{
+      "results": [
+        {
+          "id": "b5d2637c-aab4-44df-ae18-e846c9af1a3d",
+          "recordings": [
+            {
+              "artists": [
+                {
+                  "id": "9aa69733-db92-44b2-b1dc-76cc68b462cc",
+                  "name": "Megaherz"
+                }
+              ],
+              "duration": 274.6,
+              "id": "0be4399f-d292-47c3-afbd-e1bfa3d4d356",
+              "title": "Die Krone der Schöpfung: An ein Kind"
+            }
+          ],
+          "score": 0.96640956
+        }
+      ],
+      "status": "ok"
+    }"#;
+
+    /// Real AcoustID answer for `meta=releasegroups` (same fingerprint).
+    const RELEASEGROUPS: &str = r#"{
+      "results": [
+        {
+          "id": "b5d2637c-aab4-44df-ae18-e846c9af1a3d",
+          "releasegroups": [
+            {
+              "artists": [
+                {
+                  "id": "9aa69733-db92-44b2-b1dc-76cc68b462cc",
+                  "name": "Megaherz"
+                }
+              ],
+              "id": "9c6b33b8-a76e-380b-ba42-f05789924846",
+              "title": "Herzwerk",
+              "type": "Album"
+            }
+          ],
+          "score": 0.96640956
+        }
+      ],
+      "status": "ok"
+    }"#;
+
+    fn fixture(body: &str) -> AcoustIdResponse {
+        serde_json::from_str(body).unwrap()
+    }
+
+    #[test]
+    fn combine_uses_real_response_fixtures() {
+        let recs = fixture(RECORDINGS);
+        let rgs = fixture(RELEASEGROUPS);
+        let result = combine(&recs, &rgs).unwrap();
+
+        assert_eq!(result.candidate.title.as_deref(), Some("Die Krone der Schöpfung: An ein Kind"));
+        assert_eq!(result.candidate.artist.as_deref(), Some("Megaherz"));
+        assert_eq!(result.candidate.album.as_deref(), Some("Herzwerk"));
+        assert_eq!(result.candidate.album_artist.as_deref(), Some("Megaherz"));
+        assert_eq!(result.candidate.recording_mbid.as_deref(), Some("0be4399f-d292-47c3-afbd-e1bfa3d4d356"));
+        assert_eq!(result.candidate.release_group_mbid.as_deref(), Some("9c6b33b8-a76e-380b-ba42-f05789924846"));
+        assert_eq!(result.candidate.artist_mbid.as_deref(), Some("9aa69733-db92-44b2-b1dc-76cc68b462cc"));
+        assert_eq!(result.candidate.acoustid_id.as_deref(), Some("b5d2637c-aab4-44df-ae18-e846c9af1a3d"));
+        assert_eq!(result.acoustid_id.as_deref(), Some("b5d2637c-aab4-44df-ae18-e846c9af1a3d"));
+        assert_eq!(result.score, Some(0.96640956));
+        assert_eq!(result.source, "acoustid");
+
+        // Fields AcoustID does not provide must stay empty — this guards
+        // against MusicBrainz enrichment sneaking back in.
+        assert_eq!(result.candidate.release_mbid, None);
+        assert_eq!(result.candidate.year, None);
+        assert_eq!(result.candidate.genre, None);
+        assert_eq!(result.candidate.track_no, None);
+        assert_eq!(result.candidate.disc_no, None);
+    }
+
+    #[test]
+    fn combine_without_release_group_artists_keeps_result() {
+        let recs = fixture(RECORDINGS);
+        let rgs = fixture(
+            r#"{
+              "results": [
+                {
+                  "id": "b5d2637c-aab4-44df-ae18-e846c9af1a3d",
+                  "releasegroups": [
+                    {"id": "9c6b33b8-a76e-380b-ba42-f05789924846", "title": "Herzwerk"}
+                  ],
+                  "score": 0.9
+                }
+              ],
+              "status": "ok"
+            }"#,
+        );
+        let result = combine(&recs, &rgs).unwrap();
+        assert_eq!(result.candidate.album.as_deref(), Some("Herzwerk"));
+        assert_eq!(result.candidate.album_artist, None);
+        assert_eq!(result.candidate.release_group_mbid.as_deref(), Some("9c6b33b8-a76e-380b-ba42-f05789924846"));
+    }
+
+    #[test]
+    fn combine_prefers_album_type_among_several_groups() {
+        let recs = fixture(RECORDINGS);
+        let rgs = fixture(
+            r#"{
+              "results": [
+                {
+                  "id": "b5d2637c-aab4-44df-ae18-e846c9af1a3d",
+                  "releasegroups": [
+                    {"id": "single-1", "title": "Single Track", "type": "Single"},
+                    {"id": "album-1", "title": "Herzwerk", "type": "Album"},
+                    {"id": "ep-1", "title": "EP Thing", "type": "EP"}
+                  ],
+                  "score": 0.9
+                }
+              ],
+              "status": "ok"
+            }"#,
+        );
+        let result = combine(&recs, &rgs).unwrap();
+        assert_eq!(result.candidate.album.as_deref(), Some("Herzwerk"));
+        assert_eq!(result.candidate.release_group_mbid.as_deref(), Some("album-1"));
+    }
+
+    #[test]
+    fn combine_matches_release_group_by_lookup_id() {
+        // The releasegroups answer carries a *different* result id: the
+        // group must not leak into this candidate.
+        let recs = fixture(RECORDINGS);
+        let rgs = fixture(
+            r#"{
+              "results": [
+                {
+                  "id": "some-other-id",
+                  "releasegroups": [{"id": "foreign-rg", "title": "Foreign", "type": "Album"}],
+                  "score": 0.9
+                }
+              ],
+              "status": "ok"
+            }"#,
+        );
+        let result = combine(&recs, &rgs).unwrap();
+        assert_eq!(result.candidate.album, None);
+        assert_eq!(result.candidate.release_group_mbid, None);
+    }
+
+    #[test]
+    fn combine_without_results_is_none() {
+        let empty = fixture(r#"{"status":"ok","results":[]}"#);
+        assert!(combine(&empty, &empty).is_none());
+    }
 
     #[test]
     fn parses_object_error_and_detects_invalid_key() {
