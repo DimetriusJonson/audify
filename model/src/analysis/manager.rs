@@ -208,10 +208,10 @@ impl AnalysisManager {
             Some(path) => {
                 tokio::task::spawn_blocking(move || -> Result<_, AnalyzeError> {
                     if decode::codec_is_unsupported(&path) {
-                        return Err(AnalyzeError::Skipped("codec not supported".into()));
+                        return Err(AnalyzeError::Skipped(format!("codec not supported {:?}", path).into()));
                     }
                     match decode::decode_fragment(&path) {
-                        Ok(None) => Err(AnalyzeError::Failed("пустой файл".into())),
+                        Ok(None) => Err(AnalyzeError::Failed(format!("пустой файл {:?}", path).into())),
                         Ok(Some(audio)) => {
                             let features = features::extract(&audio, genre_hint.as_deref());
                             Ok((features, audio.duration_ms))
