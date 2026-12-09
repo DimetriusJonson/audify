@@ -421,7 +421,14 @@ fn PlaylistTracks(
                             "cursor-pointer hover:bg-row-hover"
                         }
                     }
-                    on:click=play
+                    on:click=move |e: web_sys::MouseEvent| {
+                        // Artist links navigate via the router; only plain
+                        // clicks on the row play the track.
+                        if crate::components::table::clicked_link(&e) {
+                            return;
+                        }
+                        play(e);
+                    }
                 >
                     <td class="px-3 py-2 text-ink-muted">
                         {(index + 1).to_string()}
@@ -433,7 +440,6 @@ fn PlaylistTracks(
                         <A
                             href=format!("/artists/{}", track.artist_id)
                             attr:class="block truncate text-ink-muted hover:text-primary hover:underline"
-                            on:click=move |e: web_sys::MouseEvent| e.stop_propagation()
                         >
                             {artist_name}
                         </A>

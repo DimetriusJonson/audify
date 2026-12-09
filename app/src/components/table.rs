@@ -4,11 +4,26 @@ use std::sync::Arc;
 
 use leptos::prelude::*;
 use leptos_router::components::A;
+use wasm_bindgen::JsCast;
 
 use crate::api::TrackView;
 use crate::components::icons::{IconPause, IconPlay};
 use crate::components::menu::TrackMenu;
 use crate::state::{PlayerState, QueueSource, RepeatMode, ToastStore};
+
+/// Whether the click happened on (or inside) an `<a>`: such clicks belong to
+/// the link itself — the router navigates them via its window-level listener,
+/// so row handlers must ignore them instead of stopping propagation (which
+/// would break the SPA navigation and cause a full page reload).
+pub fn clicked_link(e: &web_sys::MouseEvent) -> bool {
+    let Some(target) = e.target() else {
+        return false;
+    };
+    let Some(el) = target.dyn_ref::<web_sys::Element>() else {
+        return false;
+    };
+    el.closest("a").ok().flatten().is_some()
+}
 
 /// The track list: clicking anywhere plays the track from that row.
 #[component]
@@ -99,7 +114,14 @@ fn TrackRow(
                     "group cursor-pointer hover:bg-row-hover"
                 }
             }
-            on:click=move |_| on_click()
+            on:click=move |e: web_sys::MouseEvent| {
+                // Artist/album links navigate via the router; only plain
+                // clicks on the row play the track.
+                if clicked_link(&e) {
+                    return;
+                }
+                on_click();
+            }
         >
             <td class="px-3 py-2 text-ink-muted">
                 <span class=move || if is_current() { "hidden" } else { "inline" }>
@@ -131,7 +153,6 @@ fn TrackRow(
                 <A
                     href=format!("/artists/{}", track.artist_id)
                     attr:class="block truncate text-ink-muted hover:text-primary hover:underline"
-                    on:click=move |e: web_sys::MouseEvent| e.stop_propagation()
                 >
                     {artist_name}
                 </A>
@@ -144,7 +165,6 @@ fn TrackRow(
                             <A
                                 href=format!("/albums/{album_id}")
                                 attr:class="block truncate text-ink-muted hover:text-primary hover:underline"
-                                on:click=move |e: web_sys::MouseEvent| e.stop_propagation()
                             >
                                 {title}
                             </A>
