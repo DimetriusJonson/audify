@@ -381,8 +381,10 @@ pub struct IdentificationEvent {
     pub job: IdentificationJob,
 }
 
-/// The merge candidate found by the providers (plan §7.1), stored as JSON in
+/// The merge candidate found by AcoustID (plan §7.1), stored as JSON in
 /// `track_identification.candidate` and returned by the API for review.
+/// `release_group_mbid` is the Cover Art Archive lookup key — MBIDs here are
+/// AcoustID identifiers, the MusicBrainz web API is not contacted.
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
 pub struct MetadataCandidate {
     pub title: Option<String>,
@@ -394,10 +396,8 @@ pub struct MetadataCandidate {
     pub track_no: Option<i32>,
     pub disc_no: Option<i32>,
     pub acoustid_id: Option<String>,
-    pub recording_mbid: Option<String>,
-    pub release_mbid: Option<String>,
+    /// AcoustID release-group identifier; the Cover Art Archive lookup key.
     pub release_group_mbid: Option<String>,
-    pub artist_mbid: Option<String>,
     /// True when a Cover Art Archive image is available for the release.
     #[serde(default)]
     pub cover_available: bool,
@@ -448,18 +448,9 @@ pub struct TrackIdentification {
     pub applied_fields: Vec<String>,
     pub locked: bool,
     pub candidate: Option<MetadataCandidate>,
-    pub links: IdentificationLinks,
     pub error: Option<String>,
     pub tags_written_at: Option<String>,
     pub tag_error: Option<String>,
-}
-
-/// MusicBrainz links for the review UI.
-#[derive(Debug, Clone, Default, Serialize)]
-pub struct IdentificationLinks {
-    pub recording: Option<String>,
-    pub release: Option<String>,
-    pub release_group: Option<String>,
 }
 
 /// `POST /api/metadata/run` body (plan §10.2).

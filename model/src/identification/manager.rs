@@ -22,7 +22,8 @@ use crate::identification::merge::{
 };
 use crate::identification::providers::{LookupRequest, LookupResult, ProviderError};
 use crate::identification::{
-    IDENTIFICATION_VERSION, USER_AGENT, acoustid::AcoustIdClient, fingerprint, musicbrainz::MbClient,
+    IDENTIFICATION_VERSION, USER_AGENT, acoustid::AcoustIdClient, coverart::CoverArtArchiveClient,
+    fingerprint,
 };
 use crate::models::IdentificationJob;
 use crate::repo::identification::{
@@ -40,7 +41,7 @@ pub struct IdentificationManager {
     events: IdentificationEvents,
     notify: Arc<Notify>,
     acoustid: Arc<AcoustIdClient>,
-    mb: Arc<MbClient>,
+    cover_art: Arc<CoverArtArchiveClient>,
     http: reqwest::Client,
     settings: Arc<tokio::sync::RwLock<CachedSettings>>,
     started: AtomicBool,
@@ -54,7 +55,7 @@ impl Clone for IdentificationManager {
             events: self.events.clone(),
             notify: self.notify.clone(),
             acoustid: self.acoustid.clone(),
-            mb: self.mb.clone(),
+            cover_art: self.cover_art.clone(),
             http: self.http.clone(),
             settings: self.settings.clone(),
             started: AtomicBool::new(self.started.load(Ordering::Relaxed)),
@@ -78,7 +79,8 @@ impl IdentificationManager {
         let http = reqwest::Client::builder()
             .user_agent(USER_AGENT)
             .connect_timeout(std::time::Duration::from_secs(5))
-            .timeout(std::time::Duration::from_secs(15))
+            // 60 s per request to api.acoustid.org / coverartarchive.org.
+            .timeout(std::time::Duration::from_secs(60))
             .build()
             .expect("reqwest client");
 
@@ -88,7 +90,7 @@ impl IdentificationManager {
             events: IdentificationEvents::new(),
             notify: Arc::new(Notify::new()),
             acoustid: Arc::new(AcoustIdClient::new(http.clone())),
-            mb: Arc::new(MbClient::new(http.clone())),
+            cover_art: Arc::new(CoverArtArchiveClient::new(http.clone())),
             http,
             settings: Arc::new(tokio::sync::RwLock::new(CachedSettings {
                 value: IdentificationSettings::default(),
@@ -357,7 +359,7 @@ impl IdentificationManager {
             events: self.events.clone(),
             notify: self.notify.clone(),
             acoustid: self.acoustid.clone(),
-            mb: self.mb.clone(),
+            cover_art: self.cover_art.clone(),
             http: self.http.clone(),
             settings: self.settings.clone(),
             started: AtomicBool::new(true),
@@ -489,7 +491,7 @@ impl IdentificationManager {
             }
         };
 
-        // Providers: AcoustID → MusicBrainz (cached).
+        // Providers: AcoustID (cached).
         let request = LookupRequest {
             fingerprint_b64: fp.base64.clone(),
             duration_s: fp.duration_s,
@@ -662,8 +664,8 @@ impl IdentificationManager {
         Ok(fp)
     }
 
-    /// AcoustID lookup (cached by fingerprint hash), then MusicBrainz
-    /// enrichment (cached by recording mbid).
+    /// AcoustID lookup (cached by fingerprint hash). Cover availability is
+    /// only checked here; the actual download happens in [`apply`].
     async fn lookup(
         &self,
         fp: &fingerprint::Fingerprint,
@@ -673,7 +675,7 @@ impl IdentificationManager {
         let cache_key = cache::acoustid_key(&fp.hash, fp.duration_s);
         let ttl = settings.cache_days;
 
-        // 1. AcoustID (cached).
+        // AcoustID (cached).
         let mut result: Option<LookupResult> =
             match cache::get::<LookupResult>(&self.pool, "acoustid", &cache_key)
                 .await
@@ -696,53 +698,10 @@ impl IdentificationManager {
                 }
             };
 
-        // 2. MusicBrainz enrichment (cached by recording mbid).
-        let recording_mbid = result
-            .as_ref()
-            .and_then(|r| r.candidate.recording_mbid.clone());
-        if let Some(mbid) = recording_mbid {
-            let mb_key = cache::musicbrainz_key(&mbid);
-            let enriched =
-                match cache::get::<LookupResult>(&self.pool, "musicbrainz", &mb_key)
-                    .await
-                    .map_err(|e| ProviderError::Transient(format!("cache: {e}")))?
-                {
-                Some(cached) => Some(cached),
-                None => {
-                    let found = self.mb.enrich(&mbid, fp.duration_s, request).await?;
-                    if let Some(r) = &found {
-                        let _ = cache::put(
-                            &self.pool,
-                            "musicbrainz",
-                            &mb_key,
-                            &serde_json::to_value(r).unwrap_or_default(),
-                            ttl,
-                        )
-                        .await;
-                    }
-                    found
-                }
-            };
-            if let Some(mut enriched) = enriched {
-                // Keep the AcoustID identity/score; take the MB fields.
-                let mut candidate = enriched.candidate.clone();
-                if let Some(base) = &result {
-                    candidate.acoustid_id = base.candidate.acoustid_id.clone();
-                    candidate.release_group_mbid = candidate
-                        .release_group_mbid
-                        .clone()
-                        .or_else(|| base.candidate.release_group_mbid.clone());
-                }
-                enriched.candidate = candidate;
-                result = Some(enriched);
-            }
-        }
-
-        // 3. Cover availability check (only when a cover is missing).
+        // Cover availability check (only when a cover is missing).
         if let Some(r) = result.as_mut() {
             if request.missing.contains(&MissingField::Cover) && settings.download_covers {
-                r.cover_available = r.candidate.release_mbid.is_some()
-                    || r.candidate.release_group_mbid.is_some();
+                r.cover_available = r.candidate.release_group_mbid.is_some();
             }
         }
 
@@ -827,7 +786,7 @@ impl IdentificationManager {
             .fetch_optional(&mut *tx)
             .await
             .map_err(|e| e.to_string())?
-            .map(|r| (r.get("title"), r.get("year"), r.get("album_cover")))
+            .map(|r| (r.get("title"), r.get("year"), r.get("cover_path")))
             .unwrap_or((None, None, None));
 
         let existing = ExistingTags {
@@ -845,8 +804,36 @@ impl IdentificationManager {
             }
         }
         if fields.is_empty() {
-            tx.rollback().await.map_err(|e| e.to_string())?;
-            // Nothing applicable anymore (user filled the fields meanwhile).
+            // Nothing applicable anymore (user filled the fields meanwhile or
+            // the candidate lacks them, e.g. disc_no). Still mark the row
+            // `done` so it leaves the queue — otherwise it stays `running`,
+            // is re-queued as `pending` and loops forever without any result.
+            let now = crate::models::now_rfc3339();
+            let candidate_json =
+                serde_json::to_string(candidate).map_err(|e| format!("кандидат: {e}"))?;
+            sqlx::query(
+                r#"
+                UPDATE track_identification
+                SET status = 'done', version = ?, source = ?, acoustid_id = ?,
+                    release_group_mbid = ?, match_score = ?, candidate = ?,
+                    applied_fields = '[]', identified_at = ?, applied_at = ?, updated_at = ?
+                WHERE track_id = ?
+                "#,
+            )
+            .bind(IDENTIFICATION_VERSION)
+            .bind(result.source.clone())
+            .bind(&candidate.acoustid_id)
+            .bind(&candidate.release_group_mbid)
+            .bind(result.score)
+            .bind(&candidate_json)
+            .bind(&now)
+            .bind(&now)
+            .bind(&now)
+            .bind(track_id)
+            .execute(&mut *tx)
+            .await
+            .map_err(|e| e.to_string())?;
+            tx.commit().await.map_err(|e| e.to_string())?;
             return Ok(());
         }
 
@@ -869,9 +856,16 @@ impl IdentificationManager {
         }
 
         // 4. Album upsert under the album artist (only when album is missing).
+        // Album artist: candidate → track artist fallback (AcoustID does not
+        // always report the release-group artist).
         let mut album_id: Option<i64> = row.try_get("album_id").unwrap_or(None);
         if fields.contains(&MissingField::Album) {
-            if let (Some(title), Some(album_artist)) = (&candidate.album, &candidate.album_artist) {
+            let album_artist = candidate
+                .album_artist
+                .as_deref()
+                .or(candidate.artist.as_deref())
+                .or(existing.artist.as_deref());
+            if let (Some(title), Some(album_artist)) = (&candidate.album, album_artist) {
                 let aid: i64 = sqlx::query(
                     "INSERT INTO artists (name, created_at) VALUES (?, ?) \
                      ON CONFLICT(name) DO UPDATE SET name = excluded.name RETURNING id",
@@ -904,11 +898,8 @@ impl IdentificationManager {
         let mut cover_bytes: Option<Vec<u8>> = None;
         if fields.contains(&MissingField::Cover) && settings.download_covers {
             match self
-                .mb
-                .fetch_cover(
-                    candidate.release_mbid.as_deref(),
-                    candidate.release_group_mbid.as_deref(),
-                )
+                .cover_art
+                .fetch_cover(candidate.release_group_mbid.as_deref())
                 .await
             {
                 Ok(Some(bytes)) => {
@@ -1002,7 +993,7 @@ impl IdentificationManager {
             }
         }
 
-        // 7. track_identification: done + applied_fields + MBID/score.
+        // 7. track_identification: done + applied_fields + release-group/score.
         let applied = missing_to_json(&fields);
         let candidate_json =
             serde_json::to_string(candidate).map_err(|e| format!("кандидат: {e}"))?;
@@ -1010,8 +1001,7 @@ impl IdentificationManager {
             r#"
             UPDATE track_identification
             SET status = 'done', version = ?, source = ?, acoustid_id = ?,
-                recording_mbid = ?, release_mbid = ?, release_group_mbid = ?,
-                artist_mbid = ?, match_score = ?, candidate = ?,
+                release_group_mbid = ?, match_score = ?, candidate = ?,
                 applied_fields = ?, identified_at = ?, applied_at = ?, updated_at = ?
             WHERE track_id = ?
             "#,
@@ -1019,10 +1009,7 @@ impl IdentificationManager {
         .bind(IDENTIFICATION_VERSION)
         .bind(result.source.clone())
         .bind(&candidate.acoustid_id)
-        .bind(&candidate.recording_mbid)
-        .bind(&candidate.release_mbid)
         .bind(&candidate.release_group_mbid)
-        .bind(&candidate.artist_mbid)
         .bind(result.score)
         .bind(&candidate_json)
         .bind(&applied)
@@ -1099,7 +1086,10 @@ impl IdentificationManager {
         }
         if fields.contains(&MissingField::Album) {
             write.album = candidate.album.clone();
-            write.album_artist = candidate.album_artist.clone();
+            write.album_artist = candidate
+                .album_artist
+                .clone()
+                .or_else(|| candidate.artist.clone());
         }
         if fields.contains(&MissingField::Year) {
             write.year = candidate.year;

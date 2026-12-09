@@ -23,9 +23,9 @@ pub struct LookupRequest {
 pub struct LookupResult {
     pub candidate: MetadataCandidate,
     pub acoustid_id: Option<String>,
-    /// AcoustID match score (0..1); `None` when only MusicBrainz data is present.
+    /// AcoustID match score (0..1); always taken from the AcoustID response.
     pub score: Option<f64>,
-    /// `acoustid|musicbrainz|manual`.
+    /// `acoustid|manual` (`musicbrainz` only exists on historical rows).
     pub source: String,
     /// True when a Cover Art Archive image was found for the release.
     #[serde(default)]
@@ -82,7 +82,7 @@ impl MetadataProvider for MockProvider {
 }
 
 /// Serializes one request at a time with a minimum interval between them
-/// (plan §7.5): AcoustID 400 ms, MusicBrainz/CAA 1000 ms.
+/// (plan §7.5): AcoustID 400 ms, Cover Art Archive 1000 ms.
 #[derive(Clone)]
 pub struct RateLimiter {
     min_interval: Duration,

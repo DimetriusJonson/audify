@@ -230,7 +230,7 @@ pub fn MetadataSection(metadata: Arc<MetadataStore>, toasts: Arc<ToastStore>) ->
         <section id="metadata" class="rounded-2xl border border-line bg-surface p-5">
             <h2 class="text-lg font-semibold text-ink">"Метаданные"</h2>
             <p class="mt-1 text-sm text-ink-muted">
-                "Audify определяет треки по аудиоотпечатку через AcoustID и MusicBrainz "
+                "Audify определяет треки по аудиоотпечатку через AcoustID; обложки — из Cover Art Archive "
                 "(открытые базы данных). Отправляется только отпечаток и длительность — "
                 "имена файлов и путь на диск не покидают компьютер."
             </p>
@@ -243,7 +243,7 @@ pub fn MetadataSection(metadata: Arc<MetadataStore>, toasts: Arc<ToastStore>) ->
                         // itself stays unavailable.
                         <ToggleRow
                             label="Определять метаданные по отпечатку"
-                            hint="Согласие на запросы к AcoustID и MusicBrainz"
+                            hint="Согласие на запросы к AcoustID и Cover Art Archive"
                             checked=s.enabled
                             disabled=!s.key_set
                             on_toggle={
@@ -426,7 +426,7 @@ pub fn MetadataSection(metadata: Arc<MetadataStore>, toasts: Arc<ToastStore>) ->
                             "Источники: "+
                             <a href="https://acoustid.org" target="_blank" class="text-accent hover:underline">"AcoustID"</a>
                             +" и "+
-                            <a href="https://musicbrainz.org" target="_blank" class="text-accent hover:underline">"MusicBrainz"</a>
+                            <a href="https://coverartarchive.org" target="_blank" class="text-accent hover:underline">"Cover Art Archive"</a>
                             ". Ответы кэшируются на 30 дней."
                         </p>
                     </div>
@@ -599,7 +599,7 @@ fn last_error_line(metadata: Arc<MetadataStore>) -> AnyView {
     .into_any()
 }
 
-/// Modal listing the `review` tracks: current values ↔ found, score, links,
+/// Modal listing the `review` tracks: current values ↔ found, score,
 /// "Применить" / "Отклонить" / "Не трогать".
 #[component]
 pub fn ReviewModal(
@@ -695,7 +695,7 @@ pub fn ReviewModal(
     }
 }
 
-/// One review row: current ↔ candidate, score, links and the three actions.
+/// One review row: current ↔ candidate, score and the three actions.
 #[component]
 fn ReviewCard(
     row: TrackIdentification,
@@ -781,11 +781,6 @@ fn ReviewCard(
                 {pair("Номер", String::new(), candidate.track_no.map(|n| n.to_string()))}
             </div>
 
-            {row.links.recording.as_ref().map(|url| view! {
-                <p class="mt-2 text-xs">
-                    <a href=url.clone() target="_blank" class="text-accent hover:underline">"MusicBrainz"</a>
-                </p>
-            })}
             {row.tag_error.as_ref().map(|e| view! {
                 <p class="mt-2 text-xs text-danger" title=e.clone()>{format!("Теги не записаны: {e}")}</p>
             })}
@@ -834,7 +829,7 @@ fn pair(label: &'static str, current: String, found: Option<String>) -> AnyView 
 // Per-track dialog (plan §11.4, "Метаданные" menu item)
 // ---------------------------------------------------------------------------
 
-/// Modal with one track's identification row: status, candidate, links and the
+/// Modal with one track's identification row: status, candidate and the
 /// apply/reject/lock actions. Opened from the track menu.
 #[component]
 pub fn IdentificationDialog(
@@ -971,11 +966,6 @@ pub fn IdentificationDialog(
                             {(!row.missing_fields.is_empty()).then(|| view! {
                                 <p class="text-xs text-ink-muted">
                                     {format!("Не хватает: {}", row.missing_fields.iter().map(|f| field_label(f)).collect::<Vec<_>>().join(", "))}
-                                </p>
-                            })}
-                            {row.links.recording.as_ref().map(|url| view! {
-                                <p class="text-xs">
-                                    <a href=url.clone() target="_blank" class="text-accent hover:underline">"Открыть в MusicBrainz"</a>
                                 </p>
                             })}
                             {row.error.as_ref().map(|e| view! {

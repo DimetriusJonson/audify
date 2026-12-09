@@ -158,9 +158,8 @@ pub async fn save_result(
         r#"
         UPDATE track_identification
         SET status = ?, version = ?, error = NULL, next_attempt_at = NULL,
-            source = ?, acoustid_id = ?, recording_mbid = ?, release_mbid = ?,
-            release_group_mbid = ?, artist_mbid = ?, match_score = ?, candidate = ?,
-            identified_at = ?, updated_at = ?
+            source = ?, acoustid_id = ?, release_group_mbid = ?, match_score = ?,
+            candidate = ?, identified_at = ?, updated_at = ?
         WHERE track_id = ? AND locked = 0 AND status = 'running' AND attempts = ?
         "#,
     )
@@ -168,10 +167,7 @@ pub async fn save_result(
     .bind(version)
     .bind(result.source.clone())
     .bind(&result.candidate.acoustid_id)
-    .bind(&result.candidate.recording_mbid)
-    .bind(&result.candidate.release_mbid)
     .bind(&result.candidate.release_group_mbid)
-    .bind(&result.candidate.artist_mbid)
     .bind(result.score)
     .bind(&candidate)
     .bind(&now)
@@ -281,6 +277,7 @@ pub async fn save_done_empty(pool: &DbPool, track_id: i64, attempts: i64, versio
 // ---------------------------------------------------------------------------
 
 /// The `track_identification` row of one track (API `GET /api/tracks/:id/identification`).
+/// The UI works with the candidate JSON instead of the MBID columns.
 pub async fn get_identification(
     pool: &DbPool,
     track_id: i64,
@@ -289,7 +286,6 @@ pub async fn get_identification(
         r#"
         SELECT ti.track_id, ti.status, ti.match_score AS score, ti.source,
                ti.missing_fields, ti.applied_fields, ti.locked, ti.candidate,
-               ti.recording_mbid, ti.release_mbid, ti.release_group_mbid,
                ti.error, ti.tags_written_at, ti.tag_error,
                t.title, ar.name AS artist_name
         FROM track_identification ti
@@ -322,17 +318,6 @@ pub async fn get_identification(
         applied_fields: serde_json::from_str::<Vec<String>>(row.get("applied_fields")).unwrap_or_default(),
         locked: row.get::<i64, _>("locked") != 0,
         candidate,
-        links: crate::models::IdentificationLinks {
-            recording: row
-                .get::<Option<String>, _>("recording_mbid")
-                .map(|m| format!("https://musicbrainz.org/recording/{m}")),
-            release: row
-                .get::<Option<String>, _>("release_mbid")
-                .map(|m| format!("https://musicbrainz.org/release/{m}")),
-            release_group: row
-                .get::<Option<String>, _>("release_group_mbid")
-                .map(|m| format!("https://musicbrainz.org/release-group/{m}")),
-        },
         error: row.get("error"),
         tags_written_at: row.get("tags_written_at"),
         tag_error: row.get("tag_error"),
@@ -345,7 +330,6 @@ pub async fn review_list(pool: &DbPool, limit: i64) -> Result<Vec<TrackIdentific
         r#"
         SELECT ti.track_id, ti.status, ti.match_score AS score, ti.source,
                ti.missing_fields, ti.applied_fields, ti.locked, ti.candidate,
-               ti.recording_mbid, ti.release_mbid, ti.release_group_mbid,
                ti.error, ti.tags_written_at, ti.tag_error,
                t.title, ar.name AS artist_name
         FROM track_identification ti
@@ -376,17 +360,6 @@ pub async fn review_list(pool: &DbPool, limit: i64) -> Result<Vec<TrackIdentific
                 applied_fields: serde_json::from_str(row.get("applied_fields")).unwrap_or_default(),
                 locked: row.get::<i64, _>("locked") != 0,
                 candidate,
-                links: crate::models::IdentificationLinks {
-                    recording: row
-                        .get::<Option<String>, _>("recording_mbid")
-                        .map(|m| format!("https://musicbrainz.org/recording/{m}")),
-                    release: row
-                        .get::<Option<String>, _>("release_mbid")
-                        .map(|m| format!("https://musicbrainz.org/release/{m}")),
-                    release_group: row
-                        .get::<Option<String>, _>("release_group_mbid")
-                        .map(|m| format!("https://musicbrainz.org/release-group/{m}")),
-                },
                 error: row.get("error"),
                 tags_written_at: row.get("tags_written_at"),
                 tag_error: row.get("tag_error"),
