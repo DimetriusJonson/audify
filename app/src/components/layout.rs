@@ -11,9 +11,12 @@ use crate::state::{ImportStore, QueueSource, ThemeMode, ThemeStore, ToastStore};
 use crate::components::icons::{IconClose, IconImport, IconMoon, IconSearch, IconSettings, IconTheme};
 use crate::components::import::{is_desktop, pick_and_start_import};
 
-/// Header height from the design system.
-const HEADER_CLASS: &str =
-    "sticky top-0 z-40 flex h-[76px] shrink-0 items-center gap-4 bg-nav px-4 shadow-nav md:px-6";
+/// Header height from the design system. The bar itself spans the full window;
+/// its controls live in a `max-w-6xl` column so they line up with the page
+/// content (and the card shelves) below.
+const HEADER_CLASS: &str = "sticky top-0 z-40 shrink-0 bg-nav shadow-nav";
+const HEADER_INNER_CLASS: &str =
+    "mx-auto flex h-[76px] w-full max-w-6xl items-center gap-4 px-4 md:px-6";
 
 #[component]
 pub fn Header(
@@ -23,55 +26,48 @@ pub fn Header(
 ) -> impl IntoView {
     view! {
         <header class=HEADER_CLASS>
-            <A href="/" attr:class="flex items-center gap-2 text-nav-ink" attr:aria-label="Audify">
-                <svg class="h-8 w-8" viewBox="0 0 24 24" fill="none" stroke="currentColor"
-                     stroke-width="1.8" aria-hidden="true">
-                    <circle cx="12" cy="12" r="9"/>
-                    <circle cx="12" cy="12" r="2.6" fill="currentColor" stroke="none"/>
-                </svg>
-                <span class="hidden text-lg font-semibold sm:inline">"Audify"</span>
-            </A>
-
-            <div class="min-w-0 flex-1">
-                <SearchBar />
-            </div>
-
-            <A
-                href="/smart"
-                attr:class="inline-flex items-center gap-2 rounded-lg px-3 py-2 text-sm font-medium text-nav-ink transition-opacity hover:opacity-80"
-                attr:title="Умные плейлисты"
-            >
-                <svg class="h-4 w-4" viewBox="0 0 24 24" fill="none" stroke="currentColor"
-                     stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
-                    <path d="M12 3l1.9 5.1L19 10l-5.1 1.9L12 17l-1.9-5.1L5 10l5.1-1.9z"/>
-                    <path d="M19 15l.9 2.1L22 18l-2.1.9L19 21l-.9-2.1L16 18l2.1-.9z"/>
-                </svg>
-                <span class="hidden sm:inline">"Умные"</span>
-            </A>
-
-            // Import works only in the desktop shell: the folder dialog comes
-            // from the Tauri plugin, which has no counterpart in a browser.
-            {is_desktop().then(|| view! {
-                <button
-                    class="inline-flex items-center gap-2 rounded-lg bg-nav-active px-3 py-2 text-sm font-medium text-nav-ink transition-opacity hover:opacity-90"
-                    title="Импорт треков"
-                    on:click=move |_| pick_and_start_import(imports.clone(), toasts.clone())
+            <div class=HEADER_INNER_CLASS>
+                <A
+                    href="/"
+                    attr:class="flex items-center gap-2 text-nav-ink nav-ink-dark"
+                    attr:aria-label="Audify"
                 >
-                    <IconImport class="h-4 w-4"/>
-                    <span class="hidden sm:inline">"Импорт треков"</span>
-                </button>
-            })}
+                    <svg class="h-8 w-8" viewBox="0 0 24 24" fill="none" stroke="currentColor"
+                         stroke-width="1.8" aria-hidden="true">
+                        <circle cx="12" cy="12" r="9"/>
+                        <circle cx="12" cy="12" r="2.6" fill="currentColor" stroke="none"/>
+                    </svg>
+                    <span class="hidden text-lg font-semibold sm:inline">"Audify"</span>
+                </A>
 
-            <A
-                href="/settings"
-                attr:class="inline-flex h-9 w-9 items-center justify-center rounded-lg text-nav-ink transition-opacity hover:opacity-80"
-                attr:aria-label="Настройки"
-                attr:title="Настройки"
-            >
-                <IconSettings class="h-5 w-5"/>
-            </A>
+                <div class="min-w-0 flex-1">
+                    <SearchBar />
+                </div>
 
-            <ThemeToggle theme=theme />
+                // Import works only in the desktop shell: the folder dialog comes
+                // from the Tauri plugin, which has no counterpart in a browser.
+                {is_desktop().then(|| view! {
+                    <button
+                        class="inline-flex items-center gap-2 rounded-lg bg-nav-active px-3 py-2 text-sm font-medium text-nav-ink transition-opacity hover:opacity-90"
+                        title="Импорт треков"
+                        on:click=move |_| pick_and_start_import(imports.clone(), toasts.clone())
+                    >
+                        <IconImport class="h-4 w-4"/>
+                        <span class="hidden sm:inline">"Импорт треков"</span>
+                    </button>
+                })}
+
+                <A
+                    href="/settings"
+                    attr:class="inline-flex h-9 w-9 items-center justify-center rounded-lg text-nav-ink nav-ink-dark transition-opacity hover:opacity-80"
+                    attr:aria-label="Настройки"
+                    attr:title="Настройки"
+                >
+                    <IconSettings class="h-5 w-5"/>
+                </A>
+
+                <ThemeToggle theme=theme />
+            </div>
         </header>
     }
 }
@@ -83,7 +79,7 @@ fn ThemeToggle(theme: Arc<ThemeStore>) -> impl IntoView {
     let toggle_theme = theme.clone();
     view! {
         <button
-            class="inline-flex h-9 w-9 items-center justify-center rounded-lg text-nav-ink transition-opacity hover:opacity-80"
+            class="inline-flex h-9 w-9 items-center justify-center rounded-lg text-nav-ink nav-ink-dark transition-opacity hover:opacity-80"
             title=move || format!("Тема: {}", title_theme.mode().get().label())
             aria-label="Переключить тему"
             on:click=move |_| toggle_theme.toggle()
@@ -190,7 +186,9 @@ fn SearchBar() -> impl IntoView {
     };
 
     view! {
-        <div class="relative mx-auto w-full max-w-xl">
+        // Full width of the header column: the field spans the same width as the
+        // card shelves under it instead of a narrow centred box.
+        <div class="relative w-full">
             <div class="relative">
                 <span class="pointer-events-none absolute left-3 top-1/2 -translate-y-1/2 text-nav-ink/70">
                     <IconSearch class="h-4 w-4"/>

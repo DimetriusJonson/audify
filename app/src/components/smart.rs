@@ -300,9 +300,11 @@ pub fn PresetCard(
     };
 
     view! {
-        <A href=format!("/smart/{key}") attr:class="group relative flex flex-col gap-2 rounded-xl border border-line bg-surface p-4 transition-colors hover:border-primary">
+        // Fixed `w-44` like every other card in the app, so the shelf and the
+        // /smart grid show identically sized cards whatever the text length.
+        <A href=format!("/smart/{key}") attr:class="group relative flex w-44 shrink-0 snap-start flex-col gap-2 rounded-xl border border-line bg-surface p-4 transition-colors hover:border-primary">
             <span class="text-primary">{preset_icon(&icon, "h-7 w-7")}</span>
-            <span class="font-semibold text-ink">{title}</span>
+            <span class="truncate font-semibold text-ink">{title}</span>
             <span class="line-clamp-2 text-xs text-ink-muted">{description}</span>
             <span class="mt-auto pt-2 text-xs text-ink-faint">
                 {if available {

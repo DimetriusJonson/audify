@@ -180,8 +180,9 @@ pub fn SmartIndexPage(
                                 // Chips занятий.
                                 <div class="flex flex-wrap gap-2">{chips}</div>
 
-                                // Сетка пресетов.
-                                <div class="grid grid-cols-1 gap-4 sm:grid-cols-2 lg:grid-cols-3">
+                                // Сетка пресетов: те же фиксированные карточки,
+                                // что и на полках главной, — все одинакового размера.
+                                <div class="flex flex-wrap gap-4">
                                     {cards}
                                 </div>
 
@@ -488,6 +489,7 @@ fn SmartTrackRow(
     let bpm = smart.features.bpm.map(|b| format!("{} BPM", b.round() as i64));
     let energy_percent = smart.features.energy.map(|e| (e.clamp(0.0, 1.0) * 100.0) as i64);
     let score = (smart.match_score.clamp(0.0, 1.0) * 100.0).round() as i64;
+    let artist_name = track.artist_name.clone();
 
     view! {
         <tr
@@ -545,13 +547,13 @@ fn SmartTrackRow(
                 </div>
             </td>
             <td class="hidden px-3 py-2 md:table-cell">
-                <a
+                <A
                     href=format!("/artists/{}", track.artist_id)
-                    class="block truncate text-ink-muted hover:text-primary hover:underline"
-                    on:click=move |e| e.stop_propagation()
+                    attr:class="block truncate text-ink-muted hover:text-primary hover:underline"
+                    on:click=move |e: web_sys::MouseEvent| e.stop_propagation()
                 >
-                    {track.artist_name.clone()}
-                </a>
+                    {artist_name}
+                </A>
             </td>
             <td class="hidden px-3 py-2 tabular-nums text-ink-muted lg:table-cell">
                 {bpm.unwrap_or_else(|| "—".to_string())}

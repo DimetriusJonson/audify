@@ -3,6 +3,7 @@
 use std::sync::Arc;
 
 use leptos::prelude::*;
+use leptos_router::components::A;
 
 use crate::api::TrackView;
 use crate::components::icons::{IconPause, IconPlay};
@@ -87,6 +88,7 @@ fn TrackRow(
             player.play_context(all.clone(), index, true, QueueSource::Plain);
         }
     };
+    let artist_name = track.artist_name.clone();
 
     view! {
         <tr
@@ -126,26 +128,26 @@ fn TrackRow(
                 </span>
             </td>
             <td class="hidden px-3 py-2 md:table-cell">
-                <a
+                <A
                     href=format!("/artists/{}", track.artist_id)
-                    class="block truncate text-ink-muted hover:text-primary hover:underline"
-                    on:click=move |e| e.stop_propagation()
+                    attr:class="block truncate text-ink-muted hover:text-primary hover:underline"
+                    on:click=move |e: web_sys::MouseEvent| e.stop_propagation()
                 >
-                    {track.artist_name.clone()}
-                </a>
+                    {artist_name}
+                </A>
             </td>
             {show_album.then(|| view! {
                 <td class="hidden px-3 py-2 lg:table-cell">
                     {track.album_title.clone().map(|title| {
                         let album_id = track.album_id.unwrap_or(0);
                         view! {
-                            <a
+                            <A
                                 href=format!("/albums/{album_id}")
-                                class="block truncate text-ink-muted hover:text-primary hover:underline"
-                                on:click=move |e| e.stop_propagation()
+                                attr:class="block truncate text-ink-muted hover:text-primary hover:underline"
+                                on:click=move |e: web_sys::MouseEvent| e.stop_propagation()
                             >
                                 {title}
-                            </a>
+                            </A>
                         }
                     })}
                 </td>

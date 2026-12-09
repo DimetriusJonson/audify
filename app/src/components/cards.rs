@@ -132,12 +132,12 @@ pub fn AlbumCard(album: AlbumWithArtist, player: Arc<PlayerState>) -> impl IntoV
                 <CardPlayButton player=player queue=CardQueue::Album(album.id) />
             </div>
             <div class={format!("mt-2 overflow-hidden {}", CARD_TEXT_H)}>
-                <a href=format!("/albums/{}", album.id) class="block truncate text-sm font-medium text-ink hover:text-primary">
+                <A href=format!("/albums/{}", album.id) attr:class="block truncate text-sm font-medium text-ink hover:text-primary">
                     {title}
-                </a>
-                <a href=format!("/artists/{}", album.artist_id) class="block truncate text-xs text-ink-muted hover:text-primary">
+                </A>
+                <A href=format!("/artists/{}", album.artist_id) attr:class="block truncate text-xs text-ink-muted hover:text-primary">
                     {album.artist_name.clone()}
-                </a>
+                </A>
                 {album.year.map(|year| view! { <span class="block truncate text-xs text-ink-faint">{year.to_string()}</span> })}
             </div>
         </div>
@@ -147,7 +147,7 @@ pub fn AlbumCard(album: AlbumWithArtist, player: Arc<PlayerState>) -> impl IntoV
 #[component]
 pub fn ArtistCard(artist: ArtistWithCounts, player: Arc<PlayerState>) -> impl IntoView {
     view! {
-        <a href=format!("/artists/{}", artist.id) class="w-44 shrink-0 snap-start text-center">
+        <A href=format!("/artists/{}", artist.id) attr:class="w-44 shrink-0 snap-start text-center">
             <div class="relative">
                 <Cover
                     kind="artist"
@@ -165,14 +165,14 @@ pub fn ArtistCard(artist: ArtistWithCounts, player: Arc<PlayerState>) -> impl In
                     {artist.track_count.to_string()} " тр."
                 </span>
             </div>
-        </a>
+        </A>
     }
 }
 
 #[component]
 pub fn PlaylistCard(playlist: PlaylistSummary, player: Arc<PlayerState>) -> impl IntoView {
     view! {
-        <a href=format!("/playlists/{}", playlist.id) class="w-44 shrink-0 snap-start">
+        <A href=format!("/playlists/{}", playlist.id) attr:class="w-44 shrink-0 snap-start">
             <div class="relative">
                 <Cover
                     kind="playlist"
@@ -190,7 +190,7 @@ pub fn PlaylistCard(playlist: PlaylistSummary, player: Arc<PlayerState>) -> impl
                     {playlist.track_count.to_string()} " треков"
                 </span>
             </div>
-        </a>
+        </A>
     }
 }
 
@@ -217,17 +217,40 @@ pub fn CardShelf(
 #[component]
 pub fn Section(
     title: &'static str,
-    #[prop(optional)] href: Option<&'static str>,
+    /// Turns the section title into a link (rendered before `href`).
+    #[prop(optional)]
+    title_href: Option<&'static str>,
+    /// Renders the "Показать все" link at the right of the title row.
+    #[prop(optional)]
+    href: Option<&'static str>,
+    /// Fits the title row to this many `w-44` cards + `gap-4` gaps, so the
+    /// right-hand controls sit exactly above the last card's right edge
+    /// instead of floating past the end of the card grid.
+    #[prop(optional)]
+    fit_cards: Option<usize>,
     children: Children,
 ) -> impl IntoView {
+    let header_style = move || match fit_cards {
+        Some(n) if n > 0 => {
+            let width = n as f64 * CARD_W_PX + (n as f64 - 1.0) * SHELF_GAP_PX;
+            format!("max-width: {width:.0}px")
+        }
+        _ => String::new(),
+    };
     view! {
         <section>
-            <div class="mb-3 flex items-center justify-between">
-                <h2 class="text-xl font-semibold text-ink">{title}</h2>
+            <div class="mb-3 flex items-center justify-between" style=header_style>
+                <h2 class="text-xl font-semibold text-ink">
+                    {title_href.map(|href| view! {
+                        <A href=href attr:class="transition-colors hover:text-primary hover:underline">
+                            {title}
+                        </A>
+                    })}
+                </h2>
                 {href.map(|href| view! {
-                    <a href=href class="text-sm font-medium text-primary hover:text-primary-hover">
+                    <A href=href attr:class="text-sm font-medium text-primary hover:text-primary-hover">
                         "Показать все"
-                    </a>
+                    </A>
                 })}
             </div>
             <CardShelf>{children()}</CardShelf>
@@ -237,6 +260,9 @@ pub fn Section(
 
 /// Gap between cards (`gap-4`), in CSS pixels.
 const SHELF_GAP_PX: f64 = 16.0;
+
+/// Width of one card (`w-44`), in CSS pixels.
+const CARD_W_PX: f64 = 176.0;
 
 /// A shelf limited to two rows of cards, with "‹" / "›" paging buttons at the
 /// right of the title. The page capacity is derived from the shelf's rendered
@@ -253,11 +279,19 @@ pub fn PagedShelf(
     /// Width of one card in CSS pixels (`w-44` = 176, `w-36` = 144).
     #[prop(optional)]
     card_width: u32,
+    /// Caps the title row to this many cards wide, so the paging arrows line
+    /// up with the right edge of that card — the same edge the other home
+    /// sections end at ("Показать все"). Never wider than the measured grid.
+    #[prop(optional)]
+    fit_cards: Option<usize>,
 ) -> impl IntoView {
     let card_width = if card_width == 0 { 176 } else { card_width };
     let (page, set_page) = signal(0usize);
     // Provisional until the first measurement below corrects it.
     let (per_page, set_per_page) = signal(10usize);
+    // Rendered width of the card grid (full columns only): the title row is
+    // capped to it so the paging arrows sit above the last card's right edge.
+    let (grid_w, set_grid_w) = signal(0f64);
     let shelf = NodeRef::<leptos::html::Div>::new();
 
     // How many cards fit into two rows at the shelf's current width.
@@ -273,6 +307,10 @@ pub fn PagedShelf(
         let capacity = (cols * 2.0) as usize;
         if per_page.get_untracked() != capacity {
             set_per_page.set(capacity);
+        }
+        let measured_w = cols * (card_width as f64 + SHELF_GAP_PX) - SHELF_GAP_PX;
+        if grid_w.get_untracked() != measured_w {
+            set_grid_w.set(measured_w);
         }
         // Keep the current page inside the (now differently sized) pages.
         let pages = total.div_ceil(capacity).max(1);
@@ -321,7 +359,22 @@ pub fn PagedShelf(
 
     view! {
         <section>
-            <div class="mb-3 flex items-center justify-between">
+            <div
+                class="mb-3 flex items-center justify-between"
+                style=move || {
+                    // Cap to the measured grid, and never past `fit_cards`.
+                    let mut w = grid_w.get();
+                    if let Some(n) = fit_cards {
+                        let fit = n as f64 * CARD_W_PX + (n as f64 - 1.0) * SHELF_GAP_PX;
+                        w = if w > 0.0 { w.min(fit) } else { fit };
+                    }
+                    if w > 0.0 {
+                        format!("max-width: {w:.0}px")
+                    } else {
+                        String::new()
+                    }
+                }
+            >
                 <h2 class="text-xl font-semibold text-ink">{title}</h2>
                 <div class="flex items-center gap-1">
                     <button

@@ -193,6 +193,15 @@ html[data-theme="dark"] {
   }
 }
 
+/****************** Top-panel controls *********************/
+
+/* Header controls (logo, settings, theme toggle): white on the amber nav in
+   the light theme, near-black in the dark theme, where the nav is a lighter
+   amber and white reads washed out. The `.dark` prefix outranks `text-nav-ink`. */
+.dark .nav-ink-dark {
+  color: var(--nav-active-bg);
+}
+
 /****************** Player panel drag *********************/
 
 /* The panel is dragged by its free area; `touch-action: none` keeps the pointer

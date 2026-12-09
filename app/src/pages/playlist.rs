@@ -4,6 +4,7 @@
 use std::sync::Arc;
 
 use leptos::prelude::*;
+use leptos_router::components::A;
 
 use crate::api::{self, PlaylistDetail, TrackView};
 use crate::components::clamp::DescriptionClamp;
@@ -409,6 +410,7 @@ fn PlaylistTracks(
                 let tracks = tracks.clone();
                 move |_| player.play_context(tracks.clone(), index, true, QueueSource::Playlist(playlist_id))
             };
+            let artist_name = track.artist_name.clone();
 
             view! {
                 <tr
@@ -428,13 +430,13 @@ fn PlaylistTracks(
                         <span class="block truncate font-medium text-ink">{track.title.clone()}</span>
                     </td>
                     <td class="hidden px-3 py-2 md:table-cell">
-                        <a
+                        <A
                             href=format!("/artists/{}", track.artist_id)
-                            class="block truncate text-ink-muted hover:text-primary hover:underline"
-                            on:click=move |e| e.stop_propagation()
+                            attr:class="block truncate text-ink-muted hover:text-primary hover:underline"
+                            on:click=move |e: web_sys::MouseEvent| e.stop_propagation()
                         >
-                            {track.artist_name.clone()}
-                        </a>
+                            {artist_name}
+                        </A>
                     </td>
                     <td class="px-3 py-2 text-right tabular-nums text-ink-muted">
                         {crate::api::format_duration(track.duration_ms)}

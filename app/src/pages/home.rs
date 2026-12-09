@@ -57,9 +57,12 @@ fn SmartShelf(player: Arc<PlayerState>, toasts: Arc<ToastStore>) -> impl IntoVie
                     provisional=preset.provisional
                 />
             }.into_any()).collect();
+            // The «Сейчас» tile plus the preset cards: the section header is
+            // fitted to exactly this many cards.
+            let card_count = 1 + cards.len();
 
             view! {
-                <Section title="Умные плейлисты" href="/smart">
+                <Section title="Умные плейлисты" title_href="/smart" href="/smart" fit_cards=card_count>
                     // Карточка «Сейчас» — первой, с кнопкой мгновенного запуска.
                     <div class="flex w-44 shrink-0 snap-start flex-col gap-1 rounded-xl border border-line bg-surface p-4">
                         <span class="text-primary">{preset_icon("sparkles", "h-7 w-7")}</span>
@@ -225,7 +228,10 @@ pub fn HomePage(
                             }
                         }),
                     );
-                    view! { <PagedShelf title="Недавние" total item card_width=176 /> }.into_any()
+                    // The arrows line up with the right edge of the 4th card —
+                    // the widest row on the home page (the smart shelf ends there
+                    // with its "Показать все").
+                    view! { <PagedShelf title="Недавние" total item card_width=176 fit_cards=4 /> }.into_any()
                 }
             }}
 
@@ -245,7 +251,7 @@ pub fn HomePage(
                             .into_any()
                         }),
                     );
-                    view! { <PagedShelf title="Артисты" total item card_width=176 /> }
+                    view! { <PagedShelf title="Артисты" total item card_width=176 fit_cards=4 /> }
                 })
             })}
 
@@ -280,7 +286,7 @@ pub fn HomePage(
                         }
                     }),
                 );
-                Some(view! { <PagedShelf title="Плейлисты" total item card_width=176 /> })
+                Some(view! { <PagedShelf title="Плейлисты" total item card_width=176 fit_cards=4 /> })
             }}
         </div>
     }

@@ -7,6 +7,7 @@
 use std::sync::Arc;
 
 use leptos::prelude::*;
+use leptos_router::components::A;
 
 use crate::state::{ImportStore, ToastStore};
 
@@ -145,7 +146,7 @@ pub fn ImportProgress(imports: Arc<ImportStore>) -> impl IntoView {
                             _ => view! {
                                 <p class="mt-1 text-xs text-ink-muted">
                                     "Включите определение метаданных в "
-                                    <a href="/settings" class="text-accent hover:underline">"настройках"</a>
+                                    <A href="/settings" attr:class="text-accent hover:underline">"настройках"</A>
                                 </p>
                             }
                             .into_any(),
