@@ -1,8 +1,8 @@
 //! Cover Art Archive client (plan §7.4): cover images by release /
 //! release-group MBID. CAA is not part of the MusicBrainz web API.
 
-use super::providers::{ProviderError, RateLimiter};
 use super::USER_AGENT;
+use super::providers::{ProviderError, RateLimiter};
 
 pub const CAA_BASE: &str = "https://coverartarchive.org";
 /// CAA images: 20 s timeout, 5 MB cap, jpeg/png/webp only (plan §7.4).
@@ -17,15 +17,15 @@ pub struct CoverArtArchiveClient {
 
 impl CoverArtArchiveClient {
     pub fn new(http: reqwest::Client) -> Self {
-        Self {
-            http,
-            limiter: RateLimiter::new(std::time::Duration::from_millis(CAA_INTERVAL_MS)),
-        }
+        Self { http, limiter: RateLimiter::new(std::time::Duration::from_millis(CAA_INTERVAL_MS)) }
     }
 
     /// Checks Cover Art Archive for the cover. A 404 is not an error — just
     /// no cover (plan §7.4). Lookup key: release-group MBID (AcoustID result).
-    pub async fn fetch_cover(&self, rg_mbid: Option<&str>) -> Result<Option<Vec<u8>>, ProviderError> {
+    pub async fn fetch_cover(
+        &self,
+        rg_mbid: Option<&str>,
+    ) -> Result<Option<Vec<u8>>, ProviderError> {
         for url in cover_urls(rg_mbid) {
             self.limiter.wait().await;
             // Request logging for debugging (plan §7.4; no personal data).
@@ -84,10 +84,8 @@ impl CoverArtArchiveClient {
                 continue;
             }
 
-            let bytes = resp
-                .bytes()
-                .await
-                .map_err(|e| ProviderError::Transient(format!("caa: {e}")))?;
+            let bytes =
+                resp.bytes().await.map_err(|e| ProviderError::Transient(format!("caa: {e}")))?;
             if bytes.len() > CAA_MAX_BYTES {
                 tracing::info!(
                     url = %url,
@@ -125,9 +123,7 @@ impl CoverArtArchiveClient {
 /// Candidate URLs: release-group front cover (the main path for AcoustID
 /// results).
 fn cover_urls(rg_mbid: Option<&str>) -> Vec<String> {
-    rg_mbid
-        .map(|m| vec![format!("{CAA_BASE}/release-group/{m}/front-500")])
-        .unwrap_or_default()
+    rg_mbid.map(|m| vec![format!("{CAA_BASE}/release-group/{m}/front-500")]).unwrap_or_default()
 }
 
 #[cfg(test)]

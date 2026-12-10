@@ -257,10 +257,10 @@ pub async fn album_image(pool: &DbPool, id: i64) -> Result<crate::models::AlbumI
     sqlx::query_as(
         "SELECT id, album_id, path, preview_path, position FROM album_images WHERE id = ?",
     )
-        .bind(id)
-        .fetch_optional(pool)
-        .await?
-        .ok_or_else(|| AppError::not_found(format!("изображение альбома {id}")))
+    .bind(id)
+    .fetch_optional(pool)
+    .await?
+    .ok_or_else(|| AppError::not_found(format!("изображение альбома {id}")))
 }
 
 pub async fn album_tracks(pool: &DbPool, album_id: i64) -> Result<Vec<TrackView>, AppError> {
@@ -312,15 +312,9 @@ pub async fn delete_artist(pool: &DbPool, id: i64) -> Result<Vec<String>, AppErr
         .into_iter()
         .map(|(path,)| path)
         .chain(
-            covers
-                .into_iter()
-                .flat_map(|(cover, preview)| [cover, preview].into_iter().flatten()),
+            covers.into_iter().flat_map(|(cover, preview)| [cover, preview].into_iter().flatten()),
         )
-        .chain(
-            gallery
-                .into_iter()
-                .flat_map(|(path, preview)| std::iter::once(path).chain(preview)),
-        )
+        .chain(gallery.into_iter().flat_map(|(path, preview)| std::iter::once(path).chain(preview)))
         .collect();
     files.extend(image.0);
     files.extend(image.1);
@@ -389,9 +383,7 @@ pub async fn delete_album(pool: &DbPool, id: i64) -> Result<Vec<String>, AppErro
     files.extend(cover.0);
     files.extend(cover.1);
     files.extend(
-        gallery
-            .into_iter()
-            .flat_map(|(path, preview)| std::iter::once(path).chain(preview)),
+        gallery.into_iter().flat_map(|(path, preview)| std::iter::once(path).chain(preview)),
     );
     Ok(files)
 }

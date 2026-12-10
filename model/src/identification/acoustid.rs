@@ -80,7 +80,10 @@ struct AcoustIdReleaseGroup {
 
 impl AcoustIdClient {
     pub fn new(http: reqwest::Client) -> Self {
-        Self { http, limiter: RateLimiter::new(std::time::Duration::from_millis(ACOUSTID_INTERVAL_MS)) }
+        Self {
+            http,
+            limiter: RateLimiter::new(std::time::Duration::from_millis(ACOUSTID_INTERVAL_MS)),
+        }
     }
 
     pub fn limiter(&self) -> &RateLimiter {
@@ -90,7 +93,11 @@ impl AcoustIdClient {
     /// Looks the fingerprint up with two POSTs (`meta=recordings` and
     /// `meta=releasegroups`) and combines the answers. `Ok(None)` means
     /// "no match" (empty results are handled by `merge::decide`).
-    pub async fn lookup(&self, key: &str, req: &LookupRequest) -> Result<Option<LookupResult>, ProviderError> {
+    pub async fn lookup(
+        &self,
+        key: &str,
+        req: &LookupRequest,
+    ) -> Result<Option<LookupResult>, ProviderError> {
         let recordings = self.post_meta(key, req, "recordings").await?;
         let releasegroups = self.post_meta(key, req, "releasegroups").await?;
         Ok(combine(&recordings, &releasegroups))
@@ -306,8 +313,14 @@ mod tests {
         assert_eq!(result.candidate.artist.as_deref(), Some("Megaherz"));
         assert_eq!(result.candidate.album.as_deref(), Some("Herzwerk"));
         assert_eq!(result.candidate.album_artist.as_deref(), Some("Megaherz"));
-        assert_eq!(result.candidate.release_group_mbid.as_deref(), Some("9c6b33b8-a76e-380b-ba42-f05789924846"));
-        assert_eq!(result.candidate.acoustid_id.as_deref(), Some("b5d2637c-aab4-44df-ae18-e846c9af1a3d"));
+        assert_eq!(
+            result.candidate.release_group_mbid.as_deref(),
+            Some("9c6b33b8-a76e-380b-ba42-f05789924846")
+        );
+        assert_eq!(
+            result.candidate.acoustid_id.as_deref(),
+            Some("b5d2637c-aab4-44df-ae18-e846c9af1a3d")
+        );
         assert_eq!(result.acoustid_id.as_deref(), Some("b5d2637c-aab4-44df-ae18-e846c9af1a3d"));
         assert_eq!(result.score, Some(0.96640956));
         assert_eq!(result.source, "acoustid");
@@ -340,7 +353,10 @@ mod tests {
         let result = combine(&recs, &rgs).unwrap();
         assert_eq!(result.candidate.album.as_deref(), Some("Herzwerk"));
         assert_eq!(result.candidate.album_artist, None);
-        assert_eq!(result.candidate.release_group_mbid.as_deref(), Some("9c6b33b8-a76e-380b-ba42-f05789924846"));
+        assert_eq!(
+            result.candidate.release_group_mbid.as_deref(),
+            Some("9c6b33b8-a76e-380b-ba42-f05789924846")
+        );
     }
 
     #[test]

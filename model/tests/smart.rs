@@ -290,9 +290,11 @@ async fn provisional_below_min_analyzed() {
     // One more analyzed track flips the whole page off the fallback.
     add_track(&pool, "Артист", "Двадцатый", 0.5, 0.5, 0.5).await;
     let index = model::smart::index_at(&pool, None, now).await.unwrap();
-    let full = index.presets.iter().find(|p| !p.provisional).expect(
-        "20 analyzed tracks must leave the provisional mode",
-    );
+    let full = index
+        .presets
+        .iter()
+        .find(|p| !p.provisional)
+        .expect("20 analyzed tracks must leave the provisional mode");
     let pl = generate(&pool, &full.key, None, Some(42), None, now).await.unwrap();
     assert!(!pl.context.provisional);
 }

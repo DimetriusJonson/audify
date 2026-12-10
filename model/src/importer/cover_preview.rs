@@ -61,11 +61,7 @@ fn file_is_empty(file: &str) -> bool {
 /// Resolves a data-dir-relative path, rejecting traversal outside the data dir.
 fn data_path(paths: &AppPaths, rel: &str) -> Option<PathBuf> {
     let candidate = paths.data_dir.join(rel);
-    if crate::sanitize::is_within(&paths.data_dir, &candidate) {
-        Some(candidate)
-    } else {
-        None
-    }
+    if crate::sanitize::is_within(&paths.data_dir, &candidate) { Some(candidate) } else { None }
 }
 
 /// Writes the original under `covers/<kind>/<name>.<ext>` (hash-based naming:
@@ -102,10 +98,7 @@ pub fn generate_preview_bytes(input: &[u8], max_side: u32) -> Result<Vec<u8>, St
         return Err("пустые данные изображения".to_string());
     }
     if input.len() as u64 > MAX_COVER_BYTES {
-        return Err(format!(
-            "изображение больше {} МБ",
-            MAX_COVER_BYTES / (1024 * 1024)
-        ));
+        return Err(format!("изображение больше {} МБ", MAX_COVER_BYTES / (1024 * 1024)));
     }
 
     let mut reader = ImageReader::new(Cursor::new(input))
@@ -164,7 +157,8 @@ fn write_preview_file(
     }
     let bytes = generate_preview_bytes(data, PREVIEW_MAX_SIDE)?;
     if let Some(dir) = path.parent() {
-        std::fs::create_dir_all(dir).map_err(|e| format!("не удалось создать папку превью: {e}"))?;
+        std::fs::create_dir_all(dir)
+            .map_err(|e| format!("не удалось создать папку превью: {e}"))?;
     }
     std::fs::write(&path, &bytes).map_err(|e| format!("не удалось записать превью: {e}"))?;
     Ok(rel)
@@ -201,10 +195,7 @@ pub fn store_cover_and_preview_strict(
     let original_rel = store_original(covers_dir, kind, name, ext, data)
         .ok_or_else(|| "не удалось записать файл обложки".to_string())?;
     let preview_rel = write_preview_file(covers_dir, kind, name, data)?;
-    Ok(StoredCover {
-        original_rel,
-        preview_rel: Some(preview_rel),
-    })
+    Ok(StoredCover { original_rel, preview_rel: Some(preview_rel) })
 }
 
 /// Generates (or links to an already existing) preview for a stored original
@@ -320,9 +311,7 @@ mod tests {
             Rgba([(x % 256) as u8, (y % 256) as u8, 128, 255])
         });
         let mut out = std::io::Cursor::new(Vec::new());
-        DynamicImage::ImageRgba8(img)
-            .write_to(&mut out, image::ImageFormat::Png)
-            .unwrap();
+        DynamicImage::ImageRgba8(img).write_to(&mut out, image::ImageFormat::Png).unwrap();
         out.into_inner()
     }
 
@@ -330,10 +319,7 @@ mod tests {
         let dir = std::env::temp_dir().join(format!(
             "cover-preview-{tag}-{}-{}",
             std::process::id(),
-            std::time::SystemTime::now()
-                .duration_since(std::time::UNIX_EPOCH)
-                .unwrap()
-                .as_nanos()
+            std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_nanos()
         ));
         std::fs::create_dir_all(&dir).unwrap();
         dir
@@ -396,17 +382,16 @@ mod tests {
         let dir = covers.parent().unwrap().to_path_buf();
         let data = png_bytes(640, 640);
 
-        let stored = store_cover_and_preview(&covers, "albums", "hash1", Some("png"), &data).unwrap();
+        let stored =
+            store_cover_and_preview(&covers, "albums", "hash1", Some("png"), &data).unwrap();
         assert_eq!(stored.original_rel, "covers/albums/hash1.png");
-        assert_eq!(
-            stored.preview_rel.as_deref(),
-            Some("covers/albums/previews/hash1.jpg")
-        );
+        assert_eq!(stored.preview_rel.as_deref(), Some("covers/albums/previews/hash1.jpg"));
         assert!(dir.join("covers/albums/hash1.png").exists());
         assert!(dir.join("covers/albums/previews/hash1.jpg").exists());
 
         // The same hash re-stored reuses both files.
-        let again = store_cover_and_preview(&covers, "albums", "hash1", Some("png"), &data).unwrap();
+        let again =
+            store_cover_and_preview(&covers, "albums", "hash1", Some("png"), &data).unwrap();
         assert_eq!(again, stored);
 
         std::fs::remove_dir_all(&dir).ok();
@@ -417,15 +402,22 @@ mod tests {
         let covers = covers_dir("broken");
         let dir = covers.parent().unwrap().to_path_buf();
         let stored =
-            store_cover_and_preview(&covers, "artists", "hash2", Some("png"), "мусор".as_bytes()).unwrap();
+            store_cover_and_preview(&covers, "artists", "hash2", Some("png"), "мусор".as_bytes())
+                .unwrap();
         assert_eq!(stored.original_rel, "covers/artists/hash2.png");
         assert_eq!(stored.preview_rel, None);
         assert!(dir.join("covers/artists/hash2.png").exists());
 
         // The strict variant fails instead.
         assert!(
-            store_cover_and_preview_strict(&covers, "artists", "hash3", Some("png"), "мусор".as_bytes())
-                .is_err()
+            store_cover_and_preview_strict(
+                &covers,
+                "artists",
+                "hash3",
+                Some("png"),
+                "мусор".as_bytes()
+            )
+            .is_err()
         );
 
         std::fs::remove_dir_all(&dir).ok();

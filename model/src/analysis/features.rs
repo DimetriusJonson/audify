@@ -371,7 +371,9 @@ mod tests {
 
     fn sine(freq: f64, n: usize, sr: u32, amp: f32) -> Vec<f32> {
         (0..n)
-            .map(|i| (2.0 * std::f64::consts::PI * freq * i as f64 / sr as f64).sin() * f64::from(amp))
+            .map(|i| {
+                (2.0 * std::f64::consts::PI * freq * i as f64 / sr as f64).sin() * f64::from(amp)
+            })
             .map(|v| v as f32)
             .collect()
     }
@@ -433,7 +435,11 @@ mod tests {
         let sr = 8000u32;
         let f = extract(&audio(sine(440.0, 6 * sr as usize, sr, 0.8), sr), None);
         // The centroid sits at the sine frequency, not somewhere generic.
-        assert!((f.spectral_centroid_hz - 440.0).abs() < 40.0, "centroid {}", f.spectral_centroid_hz);
+        assert!(
+            (f.spectral_centroid_hz - 440.0).abs() < 40.0,
+            "centroid {}",
+            f.spectral_centroid_hz
+        );
         // A pure tone is anything but noise-like.
         assert!(f.spectral_flatness < 0.1, "flatness {}", f.spectral_flatness);
     }
@@ -470,8 +476,8 @@ mod tests {
         let cases: Vec<Vec<f32>> = vec![
             vec![],
             vec![0.0; 64],
-            vec![1.0; 64],                    // constant flux
-            vec![0.0, 0.0, 9.0, 0.0, 0.0],    // isolated spikes
+            vec![1.0; 64],                              // constant flux
+            vec![0.0, 0.0, 9.0, 0.0, 0.0],              // isolated spikes
             (0..200).map(|i| (i % 7) as f32).collect(), // periodic pattern
             (0..200).map(|i| ((i * 37) % 251) as f32 / 251.0).collect(), // pseudo-random
         ];

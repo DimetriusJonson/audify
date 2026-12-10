@@ -154,8 +154,17 @@ mod tests {
     fn default_seed_stable_per_day() {
         let d1 = NaiveDate::from_ymd_opt(2025, 3, 15).unwrap();
         let d2 = NaiveDate::from_ymd_opt(2025, 3, 16).unwrap();
-        assert_eq!(SmartContext::default_seed("focus", d1), SmartContext::default_seed("focus", d1));
-        assert_ne!(SmartContext::default_seed("focus", d1), SmartContext::default_seed("focus", d2));
-        assert_ne!(SmartContext::default_seed("focus", d1), SmartContext::default_seed("sleep", d1));
+        assert_eq!(
+            SmartContext::default_seed("focus", d1),
+            SmartContext::default_seed("focus", d1)
+        );
+        assert_ne!(
+            SmartContext::default_seed("focus", d1),
+            SmartContext::default_seed("focus", d2)
+        );
+        assert_ne!(
+            SmartContext::default_seed("focus", d1),
+            SmartContext::default_seed("sleep", d1)
+        );
     }
 }

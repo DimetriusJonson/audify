@@ -211,6 +211,5 @@ fn downmix(buf: &[f32], channels: usize, frames: usize) -> Vec<f32> {
 
 /// Mono resample through rubato's polynomial `Async` resampler.
 fn resample_mono(samples: &[f32], from: u32, to: u32) -> Result<Vec<f32>, AppError> {
-    crate::audio::pcm::resample_mono(samples, from, to)
-        .map_err(AppError::Analysis)
+    crate::audio::pcm::resample_mono(samples, from, to).map_err(AppError::Analysis)
 }

@@ -208,10 +208,14 @@ impl AnalysisManager {
             Some(path) => {
                 tokio::task::spawn_blocking(move || -> Result<_, AnalyzeError> {
                     if decode::codec_is_unsupported(&path) {
-                        return Err(AnalyzeError::Skipped(format!("codec not supported {:?}", path).into()));
+                        return Err(AnalyzeError::Skipped(
+                            format!("codec not supported {:?}", path).into(),
+                        ));
                     }
                     match decode::decode_fragment(&path) {
-                        Ok(None) => Err(AnalyzeError::Failed(format!("пустой файл {:?}", path).into())),
+                        Ok(None) => {
+                            Err(AnalyzeError::Failed(format!("пустой файл {:?}", path).into()))
+                        }
                         Ok(Some(audio)) => {
                             let features = features::extract(&audio, genre_hint.as_deref());
                             Ok((features, audio.duration_ms))
@@ -261,7 +265,10 @@ impl AnalysisManager {
                     // result was dropped on purpose, the track belongs to the
                     // queue/user again (CODE_REVIEW №11).
                     Ok(false) => {
-                        tracing::debug!(track_id = track.track_id, "result dropped: track re-queued or locked");
+                        tracing::debug!(
+                            track_id = track.track_id,
+                            "result dropped: track re-queued or locked"
+                        );
                         JobOutcome::Failed
                     }
                     Err(e) => {
@@ -283,17 +290,15 @@ impl AnalysisManager {
                 JobOutcome::Skipped
             }
             Ok(Err(AnalyzeError::Failed(message))) => {
-                let _ =
-                    analysis::save_failed(&self.pool, track.track_id, track.attempts, &message)
-                        .await;
+                let _ = analysis::save_failed(&self.pool, track.track_id, track.attempts, &message)
+                    .await;
                 tracing::warn!(track = %title, "analysis failed: {message}");
                 JobOutcome::Failed
             }
             Err(join_err) => {
                 let message = format!("внутренняя ошибка: {join_err}");
-                let _ =
-                    analysis::save_failed(&self.pool, track.track_id, track.attempts, &message)
-                        .await;
+                let _ = analysis::save_failed(&self.pool, track.track_id, track.attempts, &message)
+                    .await;
                 tracing::warn!(track = %title, "analysis task failed: {join_err}");
                 JobOutcome::Failed
             }

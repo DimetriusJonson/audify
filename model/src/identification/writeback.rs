@@ -79,9 +79,8 @@ pub fn write_tags(path: &Path, write: &TagWrite) -> Result<u64, String> {
     if let Some(cover) = &write.cover {
         if tag.pictures().is_empty() {
             if let Some(mime) = mime_from_bytes(cover) {
-                let picture = lofty::picture::Picture::unchecked(cover.clone())
-                    .mime_type(mime)
-                    .build();
+                let picture =
+                    lofty::picture::Picture::unchecked(cover.clone()).mime_type(mime).build();
                 tag.push_picture(picture);
             }
         }
@@ -92,19 +91,16 @@ pub fn write_tags(path: &Path, write: &TagWrite) -> Result<u64, String> {
     // temp copy from the original first.
     let tmp = temp_path(path);
     std::fs::copy(path, &tmp).map_err(|e| format!("copy: {e}"))?;
-    tagged
-        .save_to_path(&tmp, lofty::config::WriteOptions::default())
-        .map_err(|e| {
-            let _ = std::fs::remove_file(&tmp);
-            format!("save: {e}")
-        })?;
+    tagged.save_to_path(&tmp, lofty::config::WriteOptions::default()).map_err(|e| {
+        let _ = std::fs::remove_file(&tmp);
+        format!("save: {e}")
+    })?;
 
     // Verify the temp file opens and the duration survived the rewrite.
-    let verify = lofty::read_from_path(&tmp)
-        .map_err(|e| {
-            let _ = std::fs::remove_file(&tmp);
-            format!("verify: {e}")
-        })?;
+    let verify = lofty::read_from_path(&tmp).map_err(|e| {
+        let _ = std::fs::remove_file(&tmp);
+        format!("verify: {e}")
+    })?;
     let duration_after = verify.properties().duration();
     if duration_before.as_millis().abs_diff(duration_after.as_millis()) > 1_000 {
         let _ = std::fs::remove_file(&tmp);
@@ -182,11 +178,7 @@ mod tests {
     }
 
     fn fixture_dir(tag: &str) -> PathBuf {
-        let dir = std::env::temp_dir().join(format!(
-            "audify-tags-{}-{}",
-            std::process::id(),
-            tag
-        ));
+        let dir = std::env::temp_dir().join(format!("audify-tags-{}-{}", std::process::id(), tag));
         std::fs::create_dir_all(&dir).unwrap();
         dir
     }
@@ -231,7 +223,10 @@ mod tests {
 
     #[test]
     fn mime_detection() {
-        assert_eq!(mime_from_bytes(&[0xFF, 0xD8, 0xFF, 0x00]), Some(lofty::picture::MimeType::Jpeg));
+        assert_eq!(
+            mime_from_bytes(&[0xFF, 0xD8, 0xFF, 0x00]),
+            Some(lofty::picture::MimeType::Jpeg)
+        );
         assert_eq!(mime_from_bytes(&[0x89, b'P', b'N', b'G']), Some(lofty::picture::MimeType::Png));
         assert_eq!(
             mime_from_bytes(b"RIFF....WEBPxxxx"),
@@ -240,4 +235,3 @@ mod tests {
         assert_eq!(mime_from_bytes(b"nope"), None);
     }
 }
-

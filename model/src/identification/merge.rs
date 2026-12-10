@@ -73,13 +73,17 @@ fn is_placeholder_artist(value: &str) -> bool {
 }
 
 fn is_placeholder_album(value: &str) -> bool {
-    matches!(value.trim().to_lowercase().as_str(), "unknown" | "unknown album" | "singles" | "синглы" | "без альбома")
+    matches!(
+        value.trim().to_lowercase().as_str(),
+        "unknown" | "unknown album" | "singles" | "синглы" | "без альбома"
+    )
 }
 
 fn is_placeholder_title(value: &str, file_stem: &str) -> bool {
     let v = value.trim();
     let lower = v.to_lowercase();
-    if matches!(lower.as_str(), "unknown" | "untitled" | "без названия" | "track" | "audio track") {
+    if matches!(lower.as_str(), "unknown" | "untitled" | "без названия" | "track" | "audio track")
+    {
         return true;
     }
     // «01», «track 01», имя файла без расширения.
@@ -181,16 +185,10 @@ pub fn applicable_fields(
     let mut out = Vec::new();
     let has = |f: MissingField| missing.contains(&f);
 
-    if has(MissingField::Title)
-        && candidate.title.is_some()
-        && existing.title_missing(file_stem)
-    {
+    if has(MissingField::Title) && candidate.title.is_some() && existing.title_missing(file_stem) {
         out.push(MissingField::Title);
     }
-    if has(MissingField::Artist)
-        && candidate.artist.is_some()
-        && existing.artist_missing()
-    {
+    if has(MissingField::Artist) && candidate.artist.is_some() && existing.artist_missing() {
         out.push(MissingField::Artist);
     }
     if has(MissingField::Album) && candidate.album.is_some() && existing.album_missing() {
@@ -202,16 +200,10 @@ pub fn applicable_fields(
     if has(MissingField::Genre) && candidate.genre.is_some() && existing.genre_missing() {
         out.push(MissingField::Genre);
     }
-    if has(MissingField::TrackNo)
-        && candidate.track_no.is_some()
-        && existing.track_no_missing()
-    {
+    if has(MissingField::TrackNo) && candidate.track_no.is_some() && existing.track_no_missing() {
         out.push(MissingField::TrackNo);
     }
-    if has(MissingField::DiscNo)
-        && candidate.disc_no.is_some()
-        && existing.disc_no_missing()
-    {
+    if has(MissingField::DiscNo) && candidate.disc_no.is_some() && existing.disc_no_missing() {
         out.push(MissingField::DiscNo);
     }
     if has(MissingField::Cover) && existing.cover_missing() {
@@ -302,10 +294,7 @@ mod tests {
     fn missing_json_roundtrip() {
         let json = missing_to_json(&[MissingField::Title, MissingField::Cover]);
         assert_eq!(json, r#"["title","cover"]"#);
-        assert_eq!(
-            missing_from_json(&json),
-            vec![MissingField::Title, MissingField::Cover]
-        );
+        assert_eq!(missing_from_json(&json), vec![MissingField::Title, MissingField::Cover]);
         assert!(missing_from_json("not json").is_empty());
     }
 }

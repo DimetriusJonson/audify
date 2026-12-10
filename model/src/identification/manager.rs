@@ -26,9 +26,7 @@ use crate::identification::{
     fingerprint,
 };
 use crate::models::IdentificationJob;
-use crate::repo::identification::{
-    self, IdentificationSettings, JobOutcome, QueuedTrack,
-};
+use crate::repo::identification::{self, IdentificationSettings, JobOutcome, QueuedTrack};
 
 use super::event_bus::IdentificationEvents;
 use super::writeback;
@@ -129,12 +127,10 @@ impl IdentificationManager {
                 return cache.value.clone();
             }
         }
-        let value = identification::load_settings(&self.pool)
-            .await
-            .unwrap_or_else(|e| {
-                tracing::warn!("settings load failed: {e}");
-                IdentificationSettings::default()
-            });
+        let value = identification::load_settings(&self.pool).await.unwrap_or_else(|e| {
+            tracing::warn!("settings load failed: {e}");
+            IdentificationSettings::default()
+        });
         let mut cache = self.settings.write().await;
         cache.value = value.clone();
         cache.read_at = std::time::Instant::now();
@@ -274,12 +270,11 @@ impl IdentificationManager {
             ));
         }
         let candidate_json: Option<String> = row.get("candidate");
-        let candidate: crate::models::MetadataCandidate = serde_json::from_str(
-            candidate_json.as_deref().ok_or_else(|| {
+        let candidate: crate::models::MetadataCandidate =
+            serde_json::from_str(candidate_json.as_deref().ok_or_else(|| {
                 AppError::InvalidInput("для трека нет кандидата метаданных".to_string())
-            })?,
-        )
-        .map_err(|e| AppError::InvalidInput(format!("кандидат повреждён: {e}")))?;
+            })?)
+            .map_err(|e| AppError::InvalidInput(format!("кандидат повреждён: {e}")))?;
 
         let track = QueuedTrack {
             track_id: row.get("track_id"),
@@ -303,9 +298,7 @@ impl IdentificationManager {
             candidate,
         };
 
-        self.apply(&track, &result, &settings, Some(fields))
-            .await
-            .map_err(AppError::InvalidInput)
+        self.apply(&track, &result, &settings, Some(fields)).await.map_err(AppError::InvalidInput)
     }
 
     /// "Это не тот трек" (plan §8.2): `no_match` + `locked` so neither the
@@ -440,18 +433,36 @@ impl IdentificationManager {
             Ok(Some(state)) => state,
             Ok(None) => {
                 // Track row vanished (deleted between claim and now).
-                let _ = identification::save_done_empty(&self.pool, track_id, track.attempts, IDENTIFICATION_VERSION).await;
+                let _ = identification::save_done_empty(
+                    &self.pool,
+                    track_id,
+                    track.attempts,
+                    IDENTIFICATION_VERSION,
+                )
+                .await;
                 return JobOutcome::Nothing;
             }
             Err(e) => {
-                let _ = identification::save_failed(&self.pool, track_id, track.attempts, &e.to_string()).await;
+                let _ = identification::save_failed(
+                    &self.pool,
+                    track_id,
+                    track.attempts,
+                    &e.to_string(),
+                )
+                .await;
                 return JobOutcome::Failed;
             }
         };
 
         let missing = missing_from_json(&state.missing_json);
         if missing.is_empty() {
-            let _ = identification::save_done_empty(&self.pool, track_id, track.attempts, IDENTIFICATION_VERSION).await;
+            let _ = identification::save_done_empty(
+                &self.pool,
+                track_id,
+                track.attempts,
+                IDENTIFICATION_VERSION,
+            )
+            .await;
             return JobOutcome::Nothing;
         }
 
@@ -485,7 +496,8 @@ impl IdentificationManager {
                 return JobOutcome::Skipped;
             }
             Err(FpError::Failed(message)) => {
-                let _ = identification::save_failed(&self.pool, track_id, track.attempts, &message).await;
+                let _ = identification::save_failed(&self.pool, track_id, track.attempts, &message)
+                    .await;
                 tracing::warn!(track = %title, "fingerprint failed: {message}");
                 return JobOutcome::Failed;
             }
@@ -527,7 +539,13 @@ impl IdentificationManager {
                 return JobOutcome::Failed;
             }
             Err(e) => {
-                let _ = identification::save_failed(&self.pool, track_id, track.attempts, &e.to_string()).await;
+                let _ = identification::save_failed(
+                    &self.pool,
+                    track_id,
+                    track.attempts,
+                    &e.to_string(),
+                )
+                .await;
                 tracing::warn!(track = %title, "lookup failed: {e}");
                 return JobOutcome::Failed;
             }
@@ -542,7 +560,8 @@ impl IdentificationManager {
             Decision::AutoApply => match self.apply(track, &result, &settings, None).await {
                 Ok(()) => JobOutcome::Identified,
                 Err(e) => {
-                    let _ = identification::save_failed(&self.pool, track_id, track.attempts, &e).await;
+                    let _ =
+                        identification::save_failed(&self.pool, track_id, track.attempts, &e).await;
                     tracing::warn!(track = %title, "apply failed: {e}");
                     JobOutcome::Failed
                 }
@@ -575,10 +594,7 @@ impl IdentificationManager {
     }
 
     /// Reads the current tag values + missing-fields state for one track.
-    async fn track_tags(
-        &self,
-        track: &QueuedTrack,
-    ) -> Result<Option<TrackTags>, AppError> {
+    async fn track_tags(&self, track: &QueuedTrack) -> Result<Option<TrackTags>, AppError> {
         let row = sqlx::query(
             r#"
             SELECT t.title, t.track_no, t.disc_no,
@@ -639,9 +655,8 @@ impl IdentificationManager {
             });
         }
 
-        let path = crate::importer::media_path_for(&self.paths, &track.path).ok_or_else(|| {
-            FpError::Failed(format!("файл вне библиотеки: {}", track.path))
-        })?;
+        let path = crate::importer::media_path_for(&self.paths, &track.path)
+            .ok_or_else(|| FpError::Failed(format!("файл вне библиотеки: {}", track.path)))?;
         if !path.exists() {
             return Err(FpError::Failed("file missing".into()));
         }
@@ -897,11 +912,7 @@ impl IdentificationManager {
         // `albums.cover_path` in the same transaction, embed into tags later.
         let mut cover_bytes: Option<Vec<u8>> = None;
         if fields.contains(&MissingField::Cover) && settings.download_covers {
-            match self
-                .cover_art
-                .fetch_cover(candidate.release_group_mbid.as_deref())
-                .await
-            {
+            match self.cover_art.fetch_cover(candidate.release_group_mbid.as_deref()).await {
                 Ok(Some(bytes)) => {
                     let name = blake3::hash(&bytes).to_hex().to_string();
                     if let Some(stored) = crate::importer::cover_preview::store_cover_and_preview(
@@ -1092,10 +1103,8 @@ impl IdentificationManager {
         }
         if fields.contains(&MissingField::Album) {
             write.album = candidate.album.clone();
-            write.album_artist = candidate
-                .album_artist
-                .clone()
-                .or_else(|| candidate.artist.clone());
+            write.album_artist =
+                candidate.album_artist.clone().or_else(|| candidate.artist.clone());
         }
         if fields.contains(&MissingField::Year) {
             write.year = candidate.year;
@@ -1114,21 +1123,20 @@ impl IdentificationManager {
         }
 
         let path_cloned = path.clone();
-        let outcome = tokio::task::spawn_blocking(move || writeback::write_tags(&path_cloned, &write))
-            .await;
+        let outcome =
+            tokio::task::spawn_blocking(move || writeback::write_tags(&path_cloned, &write)).await;
 
         match outcome {
             Ok(Ok(size)) => {
                 let now = crate::models::now_rfc3339();
                 // size_bytes refresh; file_hash deliberately untouched.
-                let _ = sqlx::query(
-                    "UPDATE tracks SET size_bytes = ?, updated_at = ? WHERE id = ?",
-                )
-                .bind(size as i64)
-                .bind(&now)
-                .bind(track.track_id)
-                .execute(&self.pool)
-                .await;
+                let _ =
+                    sqlx::query("UPDATE tracks SET size_bytes = ?, updated_at = ? WHERE id = ?")
+                        .bind(size as i64)
+                        .bind(&now)
+                        .bind(track.track_id)
+                        .execute(&self.pool)
+                        .await;
                 let _ = sqlx::query(
                     "UPDATE track_identification SET tags_written_at = ?, tag_error = NULL, updated_at = ? WHERE track_id = ?",
                 )
@@ -1143,9 +1151,8 @@ impl IdentificationManager {
                 let _ = self.record_tag_error(track.track_id, &message).await;
             }
             Err(e) => {
-                let _ = self
-                    .record_tag_error(track.track_id, &format!("внутренняя ошибка: {e}"))
-                    .await;
+                let _ =
+                    self.record_tag_error(track.track_id, &format!("внутренняя ошибка: {e}")).await;
             }
         }
     }

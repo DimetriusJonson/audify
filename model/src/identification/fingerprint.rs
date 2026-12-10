@@ -71,18 +71,13 @@ pub fn decode_for_fingerprint(path: &Path) -> Result<PcmMono, FingerprintError> 
         .probe(&hint, mss, FormatOptions::default(), MetadataOptions::default())
         .map_err(|_| FingerprintError::Codec)?;
 
-    let track = format
-        .default_track(TrackType::Audio)
-        .ok_or(FingerprintError::Codec)?;
+    let track = format.default_track(TrackType::Audio).ok_or(FingerprintError::Codec)?;
     let track_id = track.id;
 
     // Owned copies: the borrows into `format` must not outlive `next_packet`.
     let (sample_rate, channels, audio_params) = {
-        let params = track
-            .codec_params
-            .as_ref()
-            .and_then(|p| p.audio())
-            .ok_or(FingerprintError::Codec)?;
+        let params =
+            track.codec_params.as_ref().and_then(|p| p.audio()).ok_or(FingerprintError::Codec)?;
         let sample_rate = params.sample_rate.ok_or(FingerprintError::Codec)?;
         let channels = params.channels.as_ref().map(|c| c.count() as u16).unwrap_or(1);
         (sample_rate, channels, params.clone())
@@ -175,10 +170,8 @@ pub fn decode_for_fingerprint(path: &Path) -> Result<PcmMono, FingerprintError> 
     let limit = duration_s as usize * FP_SAMPLE_RATE as usize;
     let samples = if samples.len() > limit { samples[..limit].to_vec() } else { samples };
 
-    let pcm: Vec<i16> = samples
-        .iter()
-        .map(|s| (s.clamp(-1.0, 1.0) * 32767.0).round() as i16)
-        .collect();
+    let pcm: Vec<i16> =
+        samples.iter().map(|s| (s.clamp(-1.0, 1.0) * 32767.0).round() as i16).collect();
 
     Ok(PcmMono { samples: pcm, duration_s })
 }
@@ -191,9 +184,7 @@ pub fn fingerprint_pcm(pcm: &PcmMono) -> Result<Fingerprint, FingerprintError> {
 
     let config = Configuration::preset_test2();
     let mut printer = Fingerprinter::new(&config);
-    printer
-        .start(FP_SAMPLE_RATE, 1)
-        .map_err(|e| FingerprintError::Fp(e.to_string()))?;
+    printer.start(FP_SAMPLE_RATE, 1).map_err(|e| FingerprintError::Fp(e.to_string()))?;
     printer.consume(&pcm.samples);
     printer.finish();
 

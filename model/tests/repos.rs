@@ -442,7 +442,10 @@ async fn save_result_ok(pool: &db::DbPool, track_id: i64, attempts: i64, version
     .unwrap()
 }
 
-async fn analysis_row(pool: &db::DbPool, track_id: i64) -> (String, i64, i64, Option<String>, Option<f64>) {
+async fn analysis_row(
+    pool: &db::DbPool,
+    track_id: i64,
+) -> (String, i64, i64, Option<String>, Option<f64>) {
     sqlx::query_as(
         "SELECT status, version, attempts, next_attempt_at, bpm FROM track_analysis WHERE track_id = ?",
     )
@@ -738,9 +741,15 @@ async fn mark_played_records_local_time_context() {
     .unwrap();
     assert_eq!(rows.len(), 2);
     // Hour 3 → night, hour 14 → day: the same mapping generation uses.
-    assert_eq!(rows[0], (3, Some("night".to_string()), Some("focus".to_string()), Some("smart".to_string())));
+    assert_eq!(
+        rows[0],
+        (3, Some("night".to_string()), Some("focus".to_string()), Some("smart".to_string()))
+    );
     assert_eq!(rows[1], (14, Some("day".to_string()), None, Some("library".to_string())));
-    assert_eq!(model::smart::context::TimeBucket::from_hour(3), model::smart::context::TimeBucket::Night);
+    assert_eq!(
+        model::smart::context::TimeBucket::from_hour(3),
+        model::smart::context::TimeBucket::Night
+    );
 
     // The counter and timestamp on the track itself.
     let (plays, last): (i64, Option<String>) =

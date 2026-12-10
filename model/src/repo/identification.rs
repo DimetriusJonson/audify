@@ -248,7 +248,12 @@ pub async fn save_failed(
 }
 
 /// Marks a track `done` with no changes (nothing was missing / nothing applicable).
-pub async fn save_done_empty(pool: &DbPool, track_id: i64, attempts: i64, version: i64) -> Result<bool, AppError> {
+pub async fn save_done_empty(
+    pool: &DbPool,
+    track_id: i64,
+    attempts: i64,
+    version: i64,
+) -> Result<bool, AppError> {
     let now = now_rfc3339();
     let result = sqlx::query(
         r#"
@@ -303,9 +308,7 @@ pub async fn get_identification(
     };
 
     let candidate_json: Option<String> = row.get("candidate");
-    let candidate = candidate_json
-        .as_deref()
-        .and_then(|j| serde_json::from_str(j).ok());
+    let candidate = candidate_json.as_deref().and_then(|j| serde_json::from_str(j).ok());
 
     Ok(Some(TrackIdentification {
         track_id: row.get("track_id"),
@@ -314,8 +317,10 @@ pub async fn get_identification(
         status: row.get("status"),
         score: row.get("score"),
         source: row.get("source"),
-        missing_fields: serde_json::from_str::<Vec<String>>(row.get("missing_fields")).unwrap_or_default(),
-        applied_fields: serde_json::from_str::<Vec<String>>(row.get("applied_fields")).unwrap_or_default(),
+        missing_fields: serde_json::from_str::<Vec<String>>(row.get("missing_fields"))
+            .unwrap_or_default(),
+        applied_fields: serde_json::from_str::<Vec<String>>(row.get("applied_fields"))
+            .unwrap_or_default(),
         locked: row.get::<i64, _>("locked") != 0,
         candidate,
         error: row.get("error"),
@@ -347,8 +352,7 @@ pub async fn review_list(pool: &DbPool, limit: i64) -> Result<Vec<TrackIdentific
     rows.iter()
         .map(|row| {
             let candidate_json: Option<String> = row.get("candidate");
-            let candidate =
-                candidate_json.as_deref().and_then(|j| serde_json::from_str(j).ok());
+            let candidate = candidate_json.as_deref().and_then(|j| serde_json::from_str(j).ok());
             Ok(crate::models::TrackIdentification {
                 track_id: row.get("track_id"),
                 title: row.get("title"),
@@ -465,12 +469,9 @@ impl Default for IdentificationSettings {
 pub async fn load_settings(pool: &DbPool) -> Result<IdentificationSettings, AppError> {
     let map = crate::repo::settings::all(pool).await?;
     let get = |key: &str| map.get(key).cloned();
-    let flag = |key: &str, default: bool| {
-        get(key).map(|v| v == "true" || v == "1").unwrap_or(default)
-    };
-    let number = |key: &str, default: f64| {
-        get(key).and_then(|v| v.parse().ok()).unwrap_or(default)
-    };
+    let flag =
+        |key: &str, default: bool| get(key).map(|v| v == "true" || v == "1").unwrap_or(default);
+    let number = |key: &str, default: f64| get(key).and_then(|v| v.parse().ok()).unwrap_or(default);
 
     let key = get("metadata.acoustid_key")
         .filter(|k| !k.trim().is_empty())
@@ -494,7 +495,11 @@ pub async fn load_settings(pool: &DbPool) -> Result<IdentificationSettings, AppE
 // Jobs (plan §9.1)
 // ---------------------------------------------------------------------------
 
-pub async fn create_job(pool: &DbPool, trigger: &str, total: i64) -> Result<IdentificationJob, AppError> {
+pub async fn create_job(
+    pool: &DbPool,
+    trigger: &str,
+    total: i64,
+) -> Result<IdentificationJob, AppError> {
     let result = sqlx::query(
         r#"
         INSERT INTO identification_jobs ("trigger", status, total, started_at)
@@ -733,11 +738,8 @@ pub async fn queue_tracks(
     if track_ids.is_empty() {
         let sql =
             format!("UPDATE track_identification SET {set_clause} WHERE locked = 0{eligibility}");
-        count = sqlx::query(crate::sqlsafe::safe(sql))
-            .bind(&now)
-            .execute(pool)
-            .await?
-            .rows_affected();
+        count =
+            sqlx::query(crate::sqlsafe::safe(sql)).bind(&now).execute(pool).await?.rows_affected();
         return Ok(count);
     }
 
@@ -775,7 +777,11 @@ pub async fn requeue_unavailable(pool: &DbPool) -> Result<u64, AppError> {
 
 /// Ensures every library track has a `track_identification` row (the 0007
 /// backfill covers existing rows; import inserts its own, this is the belt).
-pub async fn enqueue(pool: &DbPool, track_id: i64, missing: &[crate::identification::merge::MissingField]) -> Result<(), AppError> {
+pub async fn enqueue(
+    pool: &DbPool,
+    track_id: i64,
+    missing: &[crate::identification::merge::MissingField],
+) -> Result<(), AppError> {
     let now = now_rfc3339();
     sqlx::query(
         r#"

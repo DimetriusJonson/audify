@@ -37,10 +37,7 @@ pub async fn set(pool: &DbPool, key: &str, value: &str) -> Result<(), AppError> 
 }
 
 pub async fn delete(pool: &DbPool, key: &str) -> Result<(), AppError> {
-    sqlx::query("DELETE FROM settings WHERE key = ?")
-        .bind(key)
-        .execute(pool)
-        .await?;
+    sqlx::query("DELETE FROM settings WHERE key = ?").bind(key).execute(pool).await?;
     Ok(())
 }
 
