@@ -10,6 +10,7 @@ use axum::{
 };
 use leptos::config::LeptosOptions;
 use tower::ServiceExt;
+use tower_http::compression::CompressionLayer;
 use tower_http::limit::RequestBodyLimitLayer;
 use tower_http::services::ServeDir;
 use tower_http::timeout::TimeoutLayer;
@@ -24,7 +25,8 @@ const REQUEST_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(30);
 
 /// Assembles the whole application: API + media + SSE under `/api`, the CSR shell
 /// everywhere else. Security middleware: Host/Origin allow-list, 1 MB body limit,
-/// per-request timeout.
+/// per-request timeout. Compresses responses (br/gzip) per `Accept-Encoding`;
+/// tower-http's default predicate skips SSE, images and bodies < 32 bytes.
 pub async fn build_app_router(
     pool: model::db::DbPool,
     paths: model::config::AppPaths,
@@ -55,6 +57,7 @@ pub async fn build_app_router(
         .layer(middleware::from_fn(crate::app_router::guard::host_origin_guard))
         .layer(RequestBodyLimitLayer::new(MAX_BODY_BYTES))
         .layer(TimeoutLayer::with_status_code(StatusCode::REQUEST_TIMEOUT, REQUEST_TIMEOUT))
+        .layer(CompressionLayer::new().br(true).gzip(true))
 }
 
 /// Serves files from the site root (`/pkg/*`, `/favicon.svg`, `/manifest.json`)
