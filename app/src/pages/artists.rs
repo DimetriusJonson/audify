@@ -81,7 +81,7 @@ pub fn ArtistsPage(player: Arc<PlayerState>) -> impl IntoView {
                         .into_any()
                     }),
                 );
-                view! { <PagedShelf total item card_width=176 rows=3 /> }.into_any()
+                view! { <PagedShelf total item card_width=176 rows=3 storage_key="audify.shelf.page.artists".to_string() /> }.into_any()
             }
         }}
     }

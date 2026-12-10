@@ -252,7 +252,7 @@ pub fn HomePage(
                     );
                     // The arrows line up with the right edge of the last card
                     // in the rendered grid, which depends on the window width.
-                    view! { <PagedShelf title="Недавние" total item card_width=176 /> }.into_any()
+                    view! { <PagedShelf title="Недавние" total item card_width=176 storage_key="audify.shelf.page.recent".to_string() /> }.into_any()
                 }
             }}
 
@@ -272,7 +272,7 @@ pub fn HomePage(
                             .into_any()
                         }),
                     );
-                    view! { <PagedShelf title="Артисты" title_href="/artists" total item card_width=176 /> }
+                    view! { <PagedShelf title="Артисты" title_href="/artists" total item card_width=176 storage_key="audify.shelf.page.home-artists".to_string() /> }
                 })
             })}
 
@@ -307,7 +307,7 @@ pub fn HomePage(
                         }
                     }),
                 );
-                Some(view! { <PagedShelf title="Плейлисты" total item card_width=176 /> })
+                Some(view! { <PagedShelf title="Плейлисты" total item card_width=176 storage_key="audify.shelf.page.playlists".to_string() /> })
             }}
         </div>
     }

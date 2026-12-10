@@ -2,6 +2,7 @@
 
 use std::sync::Arc;
 
+use gloo_storage::Storage as _;
 use leptos::prelude::*;
 use leptos_router::components::A;
 use send_wrapper::SendWrapper;
@@ -351,10 +352,25 @@ pub fn PagedShelf(
     /// Number of card rows kept visible per page.
     #[prop(default = 2)]
     rows: usize,
+    /// Remembers the current page across shelf re-creations: when set, the
+    /// page is persisted to local storage and restored on mount, so paging
+    /// survives navigating to a detail page and back.
+    #[prop(optional)]
+    storage_key: Option<String>,
 ) -> impl IntoView {
     let card_width = if card_width == 0 { 176 } else { card_width };
     let rows = rows.max(1);
-    let (page, set_page) = signal(0usize);
+    // Restored page: the shelf is re-created on every navigation, so the page
+    // index comes from storage when a key is configured.
+    let (page, set_page) = signal(storage_key.as_deref().and_then(|key| {
+        gloo_storage::LocalStorage::get(key).ok()
+    }).unwrap_or(0));
+    // Persist every page change (including the width-measurement clamping).
+    if let Some(key) = storage_key.clone() {
+        Effect::new(move |_| {
+            let _ = gloo_storage::LocalStorage::set(&key, page.get());
+        });
+    }
     // Provisional until the first measurement below corrects it.
     let (per_page, set_per_page) = signal(10usize);
     // Rendered width of the card grid (full columns only): the title row is
