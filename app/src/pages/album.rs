@@ -158,6 +158,15 @@ pub fn AlbumPage(player: Arc<PlayerState>, toasts: Arc<ToastStore>) -> impl Into
                                 {(!year.is_empty()).then(|| view! { <span class="ml-2">{format!("· {year}")}</span> })}
                             </p>
 
+                            <h2 class="text-2xl font-bold tracking-tight text-ink">
+                                <A
+                                    href=format!("/albums/{}", album.id)
+                                    attr:class="transition-colors hover:text-primary"
+                                >
+                                    {album.title.clone()}
+                                </A>
+                            </h2>
+
                             <TrackTable player=player.clone() toasts=toasts.clone() tracks=tracks show_album=false />
                         }
                         .into_any()
