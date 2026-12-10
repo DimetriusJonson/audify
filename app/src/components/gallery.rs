@@ -1,30 +1,39 @@
-//! Album image gallery: a slider with two photos per page. The slider serves
-//! the small previews; clicking a photo opens a lightbox that loads the
-//! original — and only then.
+//! Album image gallery: a slider that steps one photo at a time. The viewport
+//! is a little wider than a single photo, so the next one peeks in halfway — a
+//! hint that more photos follow. The slider serves the small previews; clicking
+//! a photo opens a lightbox that loads the original — and only then.
 
 use leptos::prelude::*;
 
 use crate::api::{AlbumImage, album_image_full_url, album_image_url};
 use crate::components::lightbox::Lightbox;
 
-/// Photos shown side by side on one page.
-const PER_PAGE: usize = 2;
+/// Photos rendered side by side in the slider window. The viewport clips the
+/// second one in half, which is the intended "peek" affordance.
+const WINDOW: usize = 2;
 
 #[component]
 pub fn AlbumGallery(images: Vec<AlbumImage>) -> impl IntoView {
+    // Index of the first photo in the current window.
     let (page, set_page) = signal(0usize);
-    let pages = images.len().div_ceil(PER_PAGE).max(1);
+    // The window holds two photos whenever there are at least two, so the last
+    // window starts at the second-to-last photo and still shows it fully plus
+    // the next one peeking in — a window with a single photo is never shown.
+    let last_page = images.len().saturating_sub(WINDOW);
+    let multi = images.len() > 1;
     // Id of the photo shown in the lightbox; `None` while it is closed. The
     // lightbox `<img>` (and thus the original file) exists only while open.
     let (zoomed, set_zoomed) = signal::<Option<i64>>(None);
 
-    let prev = move |_| set_page.update(|p| *p = (*p + pages - 1) % pages);
-    let next = move |_| set_page.update(|p| *p = (*p + 1) % pages);
+    // Wraps around the valid range: from the last window, ">" jumps back to the
+    // first window, keeping two photos fully/peek in view at every step.
+    let prev = move |_| set_page.update(|p| *p = (*p + last_page) % (last_page + 1));
+    let next = move |_| set_page.update(|p| *p = (*p + 1) % (last_page + 1));
 
     view! {
         <div class="flex flex-col gap-2">
             <div class="flex items-center gap-2">
-                {(pages > 1).then(|| view! {
+                {multi.then(|| view! {
                     <button
                         class="flex h-8 w-8 shrink-0 items-center justify-center rounded-full border border-line bg-surface text-ink transition-colors hover:bg-surface-alt"
                         aria-label="Предыдущее фото"
@@ -41,8 +50,8 @@ pub fn AlbumGallery(images: Vec<AlbumImage>) -> impl IntoView {
                     {move || {
                         images
                             .iter()
-                            .skip(page.get() * PER_PAGE)
-                            .take(PER_PAGE)
+                            .skip(page.get())
+                            .take(WINDOW)
                             .map(|image| view! {
                                 <img
                                     src=album_image_url(image.id)
@@ -58,7 +67,7 @@ pub fn AlbumGallery(images: Vec<AlbumImage>) -> impl IntoView {
                             .collect_view()
                     }}
                 </div>
-                {(pages > 1).then(|| view! {
+                {multi.then(|| view! {
                     <button
                         class="flex h-8 w-8 shrink-0 items-center justify-center rounded-full border border-line bg-surface text-ink transition-colors hover:bg-surface-alt"
                         aria-label="Следующее фото"
