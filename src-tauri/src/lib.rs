@@ -6,7 +6,9 @@ use std::net::SocketAddr;
 use std::path::PathBuf;
 
 use log::info;
-use tauri::{AppHandle, WebviewUrl, WebviewWindowBuilder};
+use tauri::{AppHandle, Manager, WebviewUrl, WebviewWindowBuilder, WindowEvent};
+use tauri::menu::{Menu, MenuItem};
+use tauri::tray::{MouseButton, MouseButtonState, TrayIconBuilder, TrayIconEvent};
 
 /// Fixed production port; the guard middleware allows it explicitly.
 const PORT: u16 = 38471;
@@ -40,6 +42,56 @@ fn site_dir() -> PathBuf {
     }
 }
 
+/// Restores the main window: un-hide, un-minimize, focus. Used by the tray menu
+/// and by the single-instance plugin when a second launch is detected.
+fn show_main_window(app: &AppHandle) {
+    if let Some(window) = app.get_webview_window("main") {
+        let _ = window.show();
+        let _ = window.unminimize();
+        let _ = window.set_focus();
+    }
+}
+
+/// Tray icon with «Show»/«Quit»; left-click toggles the window. Closing the
+/// window hides it instead of quitting, so the embedded server keeps running.
+fn build_tray(app: &AppHandle) -> tauri::Result<()> {
+    let show = MenuItem::with_id(app, "show", "Показать Audify", true, None::<&str>)?;
+    let quit = MenuItem::with_id(app, "quit", "Выход", true, None::<&str>)?;
+    let menu = Menu::with_items(app, &[&show, &quit])?;
+
+    let mut builder = TrayIconBuilder::new()
+        .menu(&menu)
+        .tooltip("Audify")
+        .on_menu_event(|app, event| match event.id.as_ref() {
+            "show" => show_main_window(app),
+            "quit" => app.exit(0),
+            _ => {}
+        })
+        .on_tray_icon_event(|tray, event| {
+            if let TrayIconEvent::Click {
+                button: MouseButton::Left,
+                button_state: MouseButtonState::Up,
+                ..
+            } = event
+            {
+                let app = tray.app_handle();
+                if let Some(window) = app.get_webview_window("main") {
+                    if window.is_visible().unwrap_or(false) {
+                        let _ = window.hide();
+                    } else {
+                        show_main_window(app);
+                    }
+                }
+            }
+        });
+
+    if let Some(icon) = app.default_window_icon() {
+        builder = builder.icon(icon.clone());
+    }
+    builder.build(app)?;
+    Ok(())
+}
+
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
     let site_dir = site_dir();
@@ -55,12 +107,27 @@ pub fn run() {
     let server_url = format!("http://{addr}");
 
     tauri::Builder::default()
-        .plugin(tauri_plugin_single_instance::init(|_app, _args, _cwd| {}))
+        .plugin(tauri_plugin_single_instance::init(|app, _args, _cwd| {
+            // Second launch: raise the running instance instead of starting anew.
+            show_main_window(app);
+        }))
         .plugin(tauri_plugin_log::Builder::new().build())
         .plugin(tauri_plugin_dialog::init())
         .invoke_handler(tauri::generate_handler![pick_folder])
+        .on_window_event(|window, event| {
+            // «Close» hides to the tray; only the tray's «Quit» really exits.
+            if let WindowEvent::CloseRequested { api, .. } = event {
+                api.prevent_close();
+                let _ = window.hide();
+            }
+        })
         .setup(move |app| {
+            let handle: AppHandle = app.handle().clone();
             let url: String = server_url.clone();
+
+            if let Err(err) = build_tray(&handle) {
+                log::error!("tray failed: {err}");
+            }
 
             tauri::async_runtime::spawn(async move {
                 if let Err(err) = server::server_starter::start_axum_server(Some(addr)).await {
@@ -69,7 +136,6 @@ pub fn run() {
             });
 
             // Open the window only once the embedded server is reachable.
-            let handle: AppHandle = app.handle().clone();
             tauri::async_runtime::spawn(async move {
                 let mut ready = false;
                 let probe_addr: std::net::SocketAddr =
