@@ -859,9 +859,20 @@ pub fn cover_url(kind: &str, id: i64) -> String {
     format!("{API}/media/covers/{kind}/{id}")
 }
 
-/// One album gallery image URL.
+/// The same cover at full size — the lightbox requests it only when opened.
+pub fn cover_full_url(kind: &str, id: i64) -> String {
+    format!("{API}/media/covers/{kind}/{id}?size=full")
+}
+
+/// One album gallery image URL (the slider: the server serves the preview by
+/// default, falling back to the original).
 pub fn album_image_url(id: i64) -> String {
     format!("{API}/media/album-images/{id}")
+}
+
+/// The same image at full size — the lightbox requests it only when opened.
+pub fn album_image_full_url(id: i64) -> String {
+    format!("{API}/media/album-images/{id}?size=full")
 }
 
 /// Minutes:seconds for a duration in milliseconds.

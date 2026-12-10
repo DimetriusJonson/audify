@@ -86,6 +86,7 @@ pub fn DetailHeader(
                 class="h-40 w-40 sm:h-52 sm:w-52"
                 cover_v=cover_v
                 cover_key=cover_key.clone().unwrap_or_default()
+                zoomable=true
             />
             <div class="min-w-0">
                 <p class="text-xs font-semibold uppercase tracking-wide text-ink-muted">

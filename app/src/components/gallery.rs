@@ -1,16 +1,22 @@
-//! Album image gallery: a slider that shows two photos per page.
+//! Album image gallery: a slider with two photos per page. The slider serves
+//! the small previews; clicking a photo opens a lightbox that loads the
+//! original — and only then.
 
 use leptos::prelude::*;
 
-use crate::api::{AlbumImage, album_image_url};
+use crate::api::{AlbumImage, album_image_full_url, album_image_url};
+use crate::components::lightbox::Lightbox;
 
 /// Photos shown side by side on one page.
 const PER_PAGE: usize = 2;
 
 #[component]
 pub fn AlbumGallery(images: Vec<AlbumImage>) -> impl IntoView {
-    let pages = images.len().div_ceil(PER_PAGE).max(1);
     let (page, set_page) = signal(0usize);
+    let pages = images.len().div_ceil(PER_PAGE).max(1);
+    // Id of the photo shown in the lightbox; `None` while it is closed. The
+    // lightbox `<img>` (and thus the original file) exists only while open.
+    let (zoomed, set_zoomed) = signal::<Option<i64>>(None);
 
     let prev = move |_| set_page.update(|p| *p = (*p + pages - 1) % pages);
     let next = move |_| set_page.update(|p| *p = (*p + 1) % pages);
@@ -42,7 +48,11 @@ pub fn AlbumGallery(images: Vec<AlbumImage>) -> impl IntoView {
                                     src=album_image_url(image.id)
                                     alt="Фото альбома"
                                     loading="lazy"
-                                    class="h-40 w-40 shrink-0 rounded-xl border border-line object-cover sm:h-52 sm:w-52"
+                                    class="h-40 w-40 shrink-0 cursor-zoom-in rounded-xl border border-line object-cover transition-opacity hover:opacity-80 sm:h-52 sm:w-52"
+                                    on:click={{
+                                        let id = image.id;
+                                        move |_| set_zoomed.set(Some(id))
+                                    }}
                                 />
                             })
                             .collect_view()
@@ -62,6 +72,14 @@ pub fn AlbumGallery(images: Vec<AlbumImage>) -> impl IntoView {
                     </button>
                 })}
             </div>
+
+            {move || (zoomed.get()).map(|id| view! {
+                <Lightbox
+                    src=album_image_full_url(id)
+                    alt="Фото альбома".to_string()
+                    on_close=Callback::new(move |_| set_zoomed.set(None))
+                />
+            })}
         </div>
     }
 }

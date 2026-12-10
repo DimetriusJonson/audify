@@ -4,7 +4,8 @@ use std::sync::Arc;
 
 use leptos::prelude::*;
 
-use crate::api::cover_url;
+use crate::api::{cover_full_url, cover_url};
+use crate::components::lightbox::Lightbox;
 
 /// Deterministic hue from a name, so the same placeholder colour comes back every
 /// time without storing anything.
@@ -27,7 +28,8 @@ fn initials_of(name: &str) -> String {
 
 /// A square cover. `kind` is `artist|album|playlist`; a missing cover (404) leaves
 /// the initials placeholder visible. `on_play` shows the centred Play button on
-/// hover and fires with it.
+/// hover and fires with it. `zoomable` turns the cover into a click target that
+/// opens a lightbox with the full-size original.
 ///
 /// Cache busting: the `<img>` src carries a `?v=` suffix — the in-session upload
 /// nonce `cover_v` when set (the picked image is not in the page data yet),
@@ -43,11 +45,13 @@ pub fn Cover(
     #[prop(optional)] on_play: Option<Arc<dyn Fn() + Send + Sync>>,
     #[prop(optional)] cover_v: Option<RwSignal<i64>>,
     #[prop(optional)] cover_key: Option<String>,
+    #[prop(optional)] zoomable: bool,
 ) -> impl IntoView {
     let hue = hue_of(&name);
     let initials = initials_of(&name);
     let wrapper_class = format!(
-        "cover-host relative aspect-square shrink-0 overflow-hidden rounded-xl border border-line bg-surface-alt {}",
+        "cover-host relative aspect-square shrink-0 overflow-hidden rounded-xl border border-line bg-surface-alt {} {}",
+        if zoomable { "cursor-zoom-in" } else { "" },
         class.unwrap_or("")
     );
 
@@ -65,8 +69,10 @@ pub fn Cover(
 
     // A failed cover stays in the DOM but hidden: the placeholder underneath
     // shows through, and a later src change (a freshly uploaded cover) can
-    // still bring the image back.
+    // still bring the image back. The image and the lightbox each build their
+    // own URL, so each gets its own copy of the cache-busting key.
     let (failed, set_failed) = signal(false);
+    let image_key = cover_key.clone();
     let image = view! {
         <img
             src=move || {
@@ -74,7 +80,7 @@ pub fn Cover(
                 let nonce = cover_v.map(|v| v.get()).unwrap_or(0);
                 if nonce > 0 {
                     format!("{url}?v={nonce}")
-                } else if let Some(key) = cover_key.as_deref().filter(|key| !key.is_empty()) {
+                } else if let Some(key) = image_key.as_deref().filter(|key| !key.is_empty()) {
                     format!("{url}?v={key}")
                 } else {
                     url
@@ -114,11 +120,41 @@ pub fn Cover(
         }
     });
 
+    // Zoomable covers open the lightbox on click — but never when the cover
+    // image itself failed (the placeholder would only lead to a 404).
+    let (zoomed, set_zoomed) = signal(false);
+    let on_cover_click = move |_| {
+        if zoomable && !failed.get() {
+            set_zoomed.set(true);
+        }
+    };
+
+    // The lightbox is a sibling of the cover (not a child): the cover host has
+    // `overflow-hidden`, which could clip a `fixed` overlay in some browsers.
+    // As a sibling it is always positioned against the viewport.
     view! {
-        <div class=wrapper_class>
-            {placeholder}
-            {image}
-            {play}
-        </div>
+        <>
+            <div class=wrapper_class on:click=on_cover_click>
+                {placeholder}
+                {image}
+                {play}
+            </div>
+            {move || (zoomable && zoomed.get()).then(|| {
+                // The lightbox mounts only while open, so the browser fetches
+                // the original on demand. The same cache-busting nonce as the
+                // preview keeps a freshly uploaded original from being served
+                // from the browser cache.
+                let mut src = cover_full_url(kind, id);
+                let nonce = cover_v.map(|v| v.get()).unwrap_or(0);
+                if nonce > 0 {
+                    src.push_str(&format!("&v={nonce}"));
+                } else if let Some(key) = cover_key.as_deref().filter(|key| !key.is_empty()) {
+                    src.push_str(&format!("&v={key}"));
+                }
+                view! {
+                    <Lightbox src=src alt=name.clone() on_close=Callback::new(move |_| set_zoomed.set(false)) />
+                }
+            })}
+        </>
     }
 }

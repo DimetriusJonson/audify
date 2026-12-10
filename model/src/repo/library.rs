@@ -244,7 +244,7 @@ pub async fn album_images(
     album_id: i64,
 ) -> Result<Vec<crate::models::AlbumImage>, AppError> {
     Ok(sqlx::query_as(
-        "SELECT id, album_id, path, position FROM album_images \
+        "SELECT id, album_id, path, preview_path, position FROM album_images \
          WHERE album_id = ? ORDER BY position, id",
     )
     .bind(album_id)
@@ -254,7 +254,9 @@ pub async fn album_images(
 
 /// One gallery image by its row id.
 pub async fn album_image(pool: &DbPool, id: i64) -> Result<crate::models::AlbumImage, AppError> {
-    sqlx::query_as("SELECT id, album_id, path, position FROM album_images WHERE id = ?")
+    sqlx::query_as(
+        "SELECT id, album_id, path, preview_path, position FROM album_images WHERE id = ?",
+    )
         .bind(id)
         .fetch_optional(pool)
         .await?
@@ -293,8 +295,8 @@ pub async fn delete_artist(pool: &DbPool, id: i64) -> Result<Vec<String>, AppErr
             .bind(id)
             .fetch_all(pool)
             .await?;
-    let gallery: Vec<(String,)> = sqlx::query_as(
-        "SELECT ai.path FROM album_images ai \
+    let gallery: Vec<(String, Option<String>)> = sqlx::query_as(
+        "SELECT ai.path, ai.preview_path FROM album_images ai \
          JOIN albums al ON al.id = ai.album_id WHERE al.artist_id = ?",
     )
     .bind(id)
@@ -314,7 +316,11 @@ pub async fn delete_artist(pool: &DbPool, id: i64) -> Result<Vec<String>, AppErr
                 .into_iter()
                 .flat_map(|(cover, preview)| [cover, preview].into_iter().flatten()),
         )
-        .chain(gallery.into_iter().map(|(path,)| path))
+        .chain(
+            gallery
+                .into_iter()
+                .flat_map(|(path, preview)| std::iter::once(path).chain(preview)),
+        )
         .collect();
     files.extend(image.0);
     files.extend(image.1);
@@ -363,8 +369,8 @@ pub async fn delete_album(pool: &DbPool, id: i64) -> Result<Vec<String>, AppErro
         .bind(id)
         .fetch_all(pool)
         .await?;
-    let gallery: Vec<(String,)> =
-        sqlx::query_as("SELECT path FROM album_images WHERE album_id = ?")
+    let gallery: Vec<(String, Option<String>)> =
+        sqlx::query_as("SELECT path, preview_path FROM album_images WHERE album_id = ?")
             .bind(id)
             .fetch_all(pool)
             .await?;
@@ -382,6 +388,10 @@ pub async fn delete_album(pool: &DbPool, id: i64) -> Result<Vec<String>, AppErro
     let mut files: Vec<String> = tracks.into_iter().map(|(path,)| path).collect();
     files.extend(cover.0);
     files.extend(cover.1);
-    files.extend(gallery.into_iter().map(|(path,)| path));
+    files.extend(
+        gallery
+            .into_iter()
+            .flat_map(|(path, preview)| std::iter::once(path).chain(preview)),
+    );
     Ok(files)
 }

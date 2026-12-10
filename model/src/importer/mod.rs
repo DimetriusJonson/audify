@@ -28,6 +28,10 @@ use crate::sanitize::{sanitize_component, unique_path};
 /// why (CODE_REVIEW №13).
 const AUDIO_EXTS: &[&str] = &["mp3", "flac", "ogg", "wav", "m4a", "aac"];
 
+/// One album gallery image: the relative path to the original on disk and its
+/// preview (if it could be generated).
+type GalleryEntry = (String, Option<String>);
+
 /// Extensions of sidecar images next to the audio files; they may be album artwork.
 /// Public: the API layer validates user-picked cover files against the same list.
 pub const IMAGE_EXTS: &[&str] = &["jpg", "jpeg", "png", "webp", "bmp", "gif", "tiff", "tif"];
@@ -344,7 +348,7 @@ impl ImportManager {
         source: &Path,
         meta: &AudioMeta,
         images: &HashMap<PathBuf, Vec<PathBuf>>,
-    ) -> Option<(cover_preview::StoredCover, Vec<String>)> {
+    ) -> Option<(cover_preview::StoredCover, Vec<GalleryEntry>)> {
         let album = meta.album.as_deref()?;
         let dir = source.parent()?;
 
@@ -359,37 +363,42 @@ impl ImportManager {
         self.store_images(sidecars)
     }
 
-    /// Stores every image of one folder under `covers/albums/` and returns the
-    /// cover (original + preview) plus the paths of all gallery images.
-    fn store_images(&self, sidecars: &[PathBuf]) -> Option<(cover_preview::StoredCover, Vec<String>)> {
+    /// Stores every image of one folder under `covers/albums/` (each with its own
+    /// preview) and returns the cover (original + preview) plus the gallery
+    /// entries — `(original_rel, preview_rel)` — in scan order.
+    fn store_images(
+        &self,
+        sidecars: &[PathBuf],
+    ) -> Option<(cover_preview::StoredCover, Vec<GalleryEntry>)> {
         let cover = pick_cover(sidecars)?;
         let mut stored_cover = None;
         let mut gallery = Vec::with_capacity(sidecars.len());
         for image in sidecars {
-            let Ok(bytes) = std::fs::read(image) else { continue };
+            let bytes = match std::fs::read(image) {
+                Ok(bytes) => bytes,
+                Err(_) => continue,
+            };
             let name = blake3::hash(&bytes).to_hex().to_string();
             let ext = image.extension().and_then(|e| e.to_str()).map(str::to_lowercase);
+            // Every gallery image gets a preview of its own (best effort): the
+            // slider serves the small derivative, the lightbox the original.
+            let Some(stored) = cover_preview::store_cover_and_preview(
+                &self.paths.covers_dir,
+                "albums",
+                &name,
+                ext.as_deref(),
+                &bytes,
+            ) else {
+                continue;
+            };
+            let cover_preview::StoredCover { original_rel, preview_rel } = stored;
             if image == &cover {
-                // The cover gets a preview derivative too (plan §3).
-                let Some(stored) = cover_preview::store_cover_and_preview(
-                    &self.paths.covers_dir,
-                    "albums",
-                    &name,
-                    ext.as_deref(),
-                    &bytes,
-                ) else {
-                    continue;
-                };
-                gallery.push(stored.original_rel.clone());
-                stored_cover = Some(stored);
-            } else {
-                let Some(rel) =
-                    covers::store_cover_bytes(&self.paths.covers_dir, &name, ext.as_deref(), &bytes)
-                    else {
-                        continue;
-                    };
-                gallery.push(rel);
+                stored_cover = Some(cover_preview::StoredCover {
+                    original_rel: original_rel.clone(),
+                    preview_rel: preview_rel.clone(),
+                });
             }
+            gallery.push((original_rel, preview_rel));
         }
 
         Some((stored_cover?, gallery))
@@ -422,7 +431,7 @@ impl ImportManager {
         album_title: &str,
         track_title: &str,
         cover: Option<cover_preview::StoredCover>,
-        gallery: &[String],
+        gallery: &[GalleryEntry],
         missing: &[crate::identification::merge::MissingField],
     ) -> Result<Option<i64>, AppError> {
         let mut tx = self.pool.begin().await?;
@@ -521,12 +530,14 @@ impl ImportManager {
         .await?;
 
         // Album gallery: every sidecar image of the folder, in scan order.
-        for (position, rel) in gallery.iter().enumerate() {
+        for (position, (rel, preview)) in gallery.iter().enumerate() {
             sqlx::query(
-                "INSERT OR IGNORE INTO album_images (album_id, path, position) VALUES (?, ?, ?)",
+                "INSERT OR IGNORE INTO album_images (album_id, path, preview_path, position) \
+                 VALUES (?, ?, ?, ?)",
             )
             .bind(album_id)
             .bind(rel)
+            .bind(preview)
             .bind(position as i64)
             .execute(&mut *tx)
             .await?;

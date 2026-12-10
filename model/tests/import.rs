@@ -439,6 +439,58 @@ async fn import_stores_a_downscaled_cover_preview() {
     let detail = model::repo::library::get_album(&pool, album_id.0).await.unwrap();
     assert_eq!(detail.album.cover_path.as_deref(), Some(cover.as_str()));
     assert_eq!(detail.album.cover_preview_path.as_deref(), Some(preview.as_str()));
+
+    // Every gallery image carries its own preview (the slider serves it, the
+    // lightbox loads the original on demand).
+    let gallery: Vec<(String, Option<String>)> =
+        sqlx::query_as("SELECT path, preview_path FROM album_images")
+            .fetch_all(&pool)
+            .await
+            .unwrap();
+    assert_eq!(gallery.len(), 1);
+    let (image_rel, image_preview) = &gallery[0];
+    let image_preview = image_preview.as_deref().expect("галерейное изображение получает превью");
+    assert!(std::fs::exists(paths.data_dir.join(image_rel)).unwrap());
+    let preview_bytes = std::fs::read(paths.data_dir.join(image_preview)).unwrap();
+    let img = image::load_from_memory(&preview_bytes).unwrap();
+    assert_eq!(img.width(), 320);
+    assert_eq!(img.height(), 240);
+    assert_eq!(detail.images[0].preview_path.as_deref(), Some(image_preview));
+}
+
+#[tokio::test]
+async fn gallery_previews_are_generated_for_every_sidecar_image() {
+    let paths = temp_paths("gallery-preview");
+    let source = paths.data_dir.join("source");
+    let album_dir = source.join("Gallery Album");
+    std::fs::create_dir_all(&album_dir).unwrap();
+    write_wav_with_album(&album_dir.join("01 - song.wav"), "Gallery Album");
+    write_real_png(&album_dir.join("front.png"), 640, 480);
+    write_real_png(&album_dir.join("back.png"), 300, 300);
+
+    let job = run_import(&paths, &source).await;
+    assert_eq!(job.status, "done");
+    assert_eq!(job.imported, 1);
+
+    let pool = db::create_pool(&paths).await.unwrap();
+    let rows: Vec<(String, Option<String>)> =
+        sqlx::query_as("SELECT path, preview_path FROM album_images ORDER BY position")
+            .fetch_all(&pool)
+            .await
+            .unwrap();
+    assert_eq!(rows.len(), 2);
+    for (rel, preview) in &rows {
+        let preview = preview.as_deref().expect("у каждого изображения галереи есть превью");
+        assert!(preview.starts_with("covers/albums/previews/"));
+        assert!(preview.ends_with(".jpg"));
+        let bytes = std::fs::read(paths.data_dir.join(preview)).unwrap();
+        let img = image::load_from_memory(&bytes).unwrap();
+        // No upscaling: a 300×300 image keeps its size.
+        assert!(img.width() <= 320 && img.height() <= 320);
+        if rel.ends_with("back.png") {
+            assert_eq!((img.width(), img.height()), (300, 300));
+        }
+    }
 }
 
 #[tokio::test]

@@ -222,10 +222,10 @@ pub fn ensure_preview(paths: &AppPaths, original_rel: &str) -> Option<String> {
     write_preview_file(&paths.covers_dir, kind, name, &data).ok()
 }
 
-/// One-off, idempotent backfill (plan §9): generates previews for covers that
-/// were stored before the feature existed. Rows whose preview file already
-/// exists are only linked in the database; missing/broken files are logged and
-/// skipped. Returns the number of rows updated.
+/// One-off, idempotent backfill (plan §9): generates previews for album covers,
+/// artist images and gallery images that predate the feature. Rows whose preview
+/// file already exists are only linked in the database; missing/broken files are
+/// logged and skipped. Returns the number of rows updated.
 pub async fn backfill_cover_previews(pool: &DbPool, paths: &AppPaths) -> usize {
     let mut updated = 0usize;
 
@@ -271,6 +271,32 @@ pub async fn backfill_cover_previews(pool: &DbPool, paths: &AppPaths) -> usize {
         )
         .bind(&preview_rel)
         .bind(artist_id)
+        .execute(pool)
+        .await
+        else {
+            continue;
+        };
+        updated += result.rows_affected() as usize;
+    }
+
+    // Gallery images (the album-page slider): same treatment, preview_path column.
+    let gallery: Vec<(i64, String)> = sqlx::query_as(
+        "SELECT id, path FROM album_images \
+         WHERE path IS NOT NULL AND preview_path IS NULL",
+    )
+    .fetch_all(pool)
+    .await
+    .unwrap_or_default();
+    for (image_id, original_rel) in gallery {
+        let Some(preview_rel) = ensure_preview(paths, &original_rel) else {
+            warn!(image_id, image = %original_rel, "backfill: не удалось создать превью фото альбома");
+            continue;
+        };
+        let Ok(result) = sqlx::query(
+            "UPDATE album_images SET preview_path = ? WHERE id = ? AND preview_path IS NULL",
+        )
+        .bind(preview_rel)
+        .bind(image_id)
         .execute(pool)
         .await
         else {

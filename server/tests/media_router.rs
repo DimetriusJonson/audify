@@ -188,3 +188,98 @@ async fn cover_without_image_is_404() {
     let resp = get_cover(state, &format!("/media/covers/artist/{track}")).await;
     assert_eq!(resp.status(), StatusCode::NOT_FOUND);
 }
+
+// ---------------------------------------------------------------------------
+// Gallery images: preview by default, `size=full` for the lightbox.
+// ---------------------------------------------------------------------------
+
+fn gallery_router(state: server::AppState) -> Router {
+    Router::new()
+        .route("/media/album-images/{id}", get(media_router::serve_album_image))
+        .with_state(state)
+}
+
+async fn get_image(state: server::AppState, uri: &str) -> axum::response::Response {
+    gallery_router(state)
+        .oneshot(Request::get(uri).body(Body::empty()).unwrap())
+        .await
+        .unwrap()
+}
+
+/// Creates an album with one gallery image whose `preview_path` points at
+/// `covers/albums/previews/g1.jpg`; `on_disk` decides whether that file exists.
+/// Returns the gallery image row id.
+async fn add_gallery_image(state: &server::AppState, dir: &std::path::Path, on_disk: bool) -> i64 {
+    std::fs::create_dir_all(dir.join("covers/albums")).unwrap();
+    std::fs::write(dir.join("covers/albums/g1.png"), b"original-bytes").unwrap();
+    if on_disk {
+        std::fs::create_dir_all(dir.join("covers/albums/previews")).unwrap();
+        std::fs::write(dir.join("covers/albums/previews/g1.jpg"), b"preview-bytes").unwrap();
+    }
+
+    let artist_id: (i64,) =
+        sqlx::query_as("INSERT INTO artists (name) VALUES ('Галерея') RETURNING id")
+            .fetch_one(&state.pool)
+            .await
+            .unwrap();
+    let album_id: (i64,) = sqlx::query_as(
+        "INSERT INTO albums (artist_id, title, created_at) VALUES (?, 'Album', ?) RETURNING id",
+    )
+    .bind(artist_id.0)
+    .bind(model::models::now_rfc3339())
+    .fetch_one(&state.pool)
+    .await
+    .unwrap();
+    sqlx::query(
+        "INSERT INTO album_images (album_id, path, preview_path, position) \
+         VALUES (?, 'covers/albums/g1.png', 'covers/albums/previews/g1.jpg', 0)",
+    )
+    .bind(album_id.0)
+    .execute(&state.pool)
+    .await
+    .unwrap();
+
+    let (id,): (i64,) = sqlx::query_as("SELECT id FROM album_images WHERE album_id = ?")
+        .bind(album_id.0)
+        .fetch_one(&state.pool)
+        .await
+        .unwrap();
+    id
+}
+
+#[tokio::test]
+async fn album_image_serves_preview_by_default_and_full_on_request() {
+    let (state, dir) = env("image-preview").await;
+    let id = add_gallery_image(&state, &dir, true).await;
+
+    // Default: the preview.
+    let resp = get_image(state.clone(), &format!("/media/album-images/{id}")).await;
+    assert_eq!(resp.status(), StatusCode::OK);
+    assert_eq!(resp.headers()[header::CONTENT_TYPE], "image/jpeg");
+    assert_eq!(body_bytes(resp).await, b"preview-bytes");
+
+    // Full: the original file.
+    let resp = get_image(state, &format!("/media/album-images/{id}?size=full")).await;
+    assert_eq!(resp.status(), StatusCode::OK);
+    assert_eq!(resp.headers()[header::CONTENT_TYPE], "image/png");
+    assert_eq!(body_bytes(resp).await, b"original-bytes");
+}
+
+#[tokio::test]
+async fn album_image_falls_back_to_the_original_when_the_preview_is_missing() {
+    // The DB references a preview that was never written (or was removed).
+    let (state, dir) = env("image-fallback").await;
+    let id = add_gallery_image(&state, &dir, false).await;
+
+    let resp = get_image(state, &format!("/media/album-images/{id}")).await;
+    assert_eq!(resp.status(), StatusCode::OK);
+    assert_eq!(resp.headers()[header::CONTENT_TYPE], "image/png");
+    assert_eq!(body_bytes(resp).await, b"original-bytes");
+}
+
+#[tokio::test]
+async fn album_image_without_row_is_404() {
+    let (state, _dir) = env("image-missing").await;
+    let resp = get_image(state, "/media/album-images/999999").await;
+    assert_eq!(resp.status(), StatusCode::NOT_FOUND);
+}

@@ -220,6 +220,9 @@ pub struct AlbumImage {
     pub id: i64,
     pub album_id: i64,
     pub path: String,
+    /// Small JPEG derivative served to the slider; `None` until generated or
+    /// when the original could not be decoded.
+    pub preview_path: Option<String>,
     pub position: i64,
 }
 

@@ -160,16 +160,23 @@ pub async fn serve_cover(
     };
 
     // preview → original fallback: any preview that is not (yet) on disk is skipped.
-    let rel = if !want_full {
-        pair.0
-            .as_deref()
-            .filter(|p| media_path_for(&state.paths, p).is_some_and(|path| path.exists()))
-            .map(str::to_string)
-            .unwrap_or(pair.1.clone())
-    } else {
-        pair.1
-    };
-    serve_image(&state, &rel, "обложка", &headers).await
+    let rel = pick_preview_or_original(&state, want_full, pair.0.as_deref(), &pair.1);
+    serve_image(&state, rel, "обложка", &headers).await
+}
+
+/// The preview when one is asked for and exists on disk, the original otherwise.
+fn pick_preview_or_original<'a>(
+    state: &AppState,
+    want_full: bool,
+    preview: Option<&'a str>,
+    original: &'a str,
+) -> &'a str {
+    if want_full {
+        return original;
+    }
+    preview
+        .filter(|p| media_path_for(&state.paths, p).is_some_and(|path| path.exists()))
+        .unwrap_or(original)
 }
 
 #[derive(Deserialize)]
@@ -177,17 +184,22 @@ pub struct CoverQuery {
     pub size: Option<String>,
 }
 
-/// `GET /api/media/album-images/:id` — one image of the album gallery.
+/// `GET /api/media/album-images/:id` — one gallery image. The slider serves the
+/// small preview by default; `size=full` serves the original — the lightbox on
+/// the album page requests it only when the image is opened.
 pub async fn serve_album_image(
     State(state): State<AppState>,
     Path(id): Path<i64>,
+    Query(query): Query<CoverQuery>,
     headers: HeaderMap,
 ) -> Response {
     let image = match model::repo::library::album_image(&state.pool, id).await {
         Ok(image) => image,
         Err(e) => return app_error_response(e),
     };
-    serve_image(&state, &image.path, "изображение альбома", &headers).await
+    let want_full = query.size.as_deref().is_some_and(|s| s.eq_ignore_ascii_case("full"));
+    let rel = pick_preview_or_original(&state, want_full, image.preview_path.as_deref(), &image.path);
+    serve_image(&state, rel, "изображение альбома", &headers).await
 }
 
 /// Serves a data-dir-relative image file with a sane content type and caching.
