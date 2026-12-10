@@ -394,12 +394,11 @@ async fn start_rejects_missing_folder() {
 /// A real, decodable PNG (the `write_png` stubs above carry a header only).
 fn write_real_png(path: &Path, width: u32, height: u32) {
     use image::{DynamicImage, ImageBuffer, Rgba};
-    let img =
-        ImageBuffer::from_fn(width, height, |x, y| Rgba([(x % 256) as u8, (y % 256) as u8, 64, 255]));
+    let img = ImageBuffer::from_fn(width, height, |x, y| {
+        Rgba([(x % 256) as u8, (y % 256) as u8, 64, 255])
+    });
     let mut out = std::io::Cursor::new(Vec::new());
-    DynamicImage::ImageRgba8(img)
-        .write_to(&mut out, image::ImageFormat::Png)
-        .unwrap();
+    DynamicImage::ImageRgba8(img).write_to(&mut out, image::ImageFormat::Png).unwrap();
     std::fs::write(path, out.into_inner()).unwrap();
 }
 
@@ -515,4 +514,119 @@ async fn import_survives_an_undecodable_cover() {
             .unwrap();
     assert!(row.0.is_some(), "оригинал всё равно сохранён");
     assert!(row.1.is_none(), "сбой превью не ломает импорт");
+}
+
+/// Обложка артиста выводится из обложки его первого альбома: физическая копия
+/// под `covers/artists/` (артист переживёт удаление альбома) + своё превью.
+#[tokio::test]
+async fn artist_gets_cover_from_first_album() {
+    let paths = temp_paths("artist-cover-adopt");
+    let source = paths.data_dir.join("source");
+    let album_dir = source.join("First Album");
+    std::fs::create_dir_all(&album_dir).unwrap();
+    write_wav_with_album(&album_dir.join("01 - song.wav"), "First Album");
+    write_real_png(&album_dir.join("front.png"), 640, 480);
+
+    let job = run_import(&paths, &source).await;
+    assert_eq!(job.status, "done");
+    assert_eq!(job.imported, 1);
+
+    let pool = db::create_pool(&paths).await.unwrap();
+    let row: (Option<String>, Option<String>) =
+        sqlx::query_as("SELECT image_path, image_preview_path FROM artists")
+            .fetch_one(&pool)
+            .await
+            .unwrap();
+    let image = row.0.expect("артист получает обложку первого альбома");
+    let preview = row.1.expect("обложка артиста получает превью");
+    assert!(image.starts_with("covers/artists/"));
+    assert!(preview.starts_with("covers/artists/previews/"));
+    assert!(preview.ends_with(".jpg"));
+
+    // Копия физическая и независимая: байты те же, файл живёт отдельно от альбома.
+    let stored = std::fs::read(paths.data_dir.join(&image)).unwrap();
+    assert_eq!(stored, std::fs::read(album_dir.join("front.png")).unwrap());
+
+    let bytes = std::fs::read(paths.data_dir.join(&preview)).unwrap();
+    let img = image::load_from_memory(&bytes).unwrap();
+    assert_eq!((img.width(), img.height()), (320, 240));
+
+    // Read-модель отдаёт обе колонки.
+    let artist_id: (i64,) =
+        sqlx::query_as("SELECT id FROM artists").fetch_one(&pool).await.unwrap();
+    let detail = model::repo::library::get_artist(&pool, artist_id.0).await.unwrap();
+    assert_eq!(detail.artist.image_path.as_deref(), Some(image.as_str()));
+    assert_eq!(detail.artist.image_preview_path.as_deref(), Some(preview.as_str()));
+}
+
+/// Артист, созданный импортом без обложки, получает её, когда следующий импорт
+/// приносит обложку альбома.
+#[tokio::test]
+async fn artist_gets_cover_when_a_later_import_brings_one() {
+    let paths = temp_paths("artist-cover-later");
+    let source = paths.data_dir.join("source");
+    std::fs::create_dir_all(&source).unwrap();
+
+    // Первый проход: трек без обложки → артист создаётся без изображения.
+    write_wav(&source.join("single.wav"), 1);
+    let job = run_import(&paths, &source).await;
+    assert_eq!(job.imported, 1);
+
+    let pool = db::create_pool(&paths).await.unwrap();
+    let before: (Option<String>,) =
+        sqlx::query_as("SELECT image_path FROM artists").fetch_one(&pool).await.unwrap();
+    assert_eq!(before.0, None, "без обложки у альбома обложки нет и у артиста");
+
+    // Второй проход: альбом с обложкой для того же артиста.
+    let album_dir = source.join("Later Album");
+    std::fs::create_dir_all(&album_dir).unwrap();
+    write_wav_with_album(&album_dir.join("01 - song.wav"), "Later Album");
+    write_real_png(&album_dir.join("front.png"), 500, 500);
+    let job = run_import(&paths, &source).await;
+    assert_eq!(job.imported, 1);
+
+    let row: (Option<String>, Option<String>) =
+        sqlx::query_as("SELECT image_path, image_preview_path FROM artists")
+            .fetch_one(&pool)
+            .await
+            .unwrap();
+    let image = row.0.expect("артист получает обложку при следующем импорте");
+    assert!(row.1.is_some());
+    let stored = std::fs::read(paths.data_dir.join(&image)).unwrap();
+    assert_eq!(stored, std::fs::read(album_dir.join("front.png")).unwrap());
+}
+
+/// Обложка, установленная артисту ранее, не перезаписывается последующими
+/// импортами: артист оставляет обложку первого альбома.
+#[tokio::test]
+async fn existing_artist_cover_is_not_overwritten() {
+    let paths = temp_paths("artist-cover-keep");
+    let source = paths.data_dir.join("source");
+
+    // Альбом один: артист получает его обложку.
+    let album_one = source.join("Album One");
+    std::fs::create_dir_all(&album_one).unwrap();
+    write_wav_with_album(&album_one.join("01 - song.wav"), "Album One");
+    write_real_png(&album_one.join("front.png"), 600, 600);
+    let job = run_import(&paths, &source).await;
+    assert_eq!(job.imported, 1);
+
+    let pool = db::create_pool(&paths).await.unwrap();
+    let first: (Option<String>,) =
+        sqlx::query_as("SELECT image_path FROM artists").fetch_one(&pool).await.unwrap();
+    let first = first.0.expect("первый альбом дал артисту обложку");
+
+    // Альбом два с другой обложкой: путь артиста не меняется.
+    let album_two = source.join("Album Two");
+    std::fs::create_dir_all(&album_two).unwrap();
+    write_wav_with_album(&album_two.join("01 - song.wav"), "Album Two");
+    write_real_png(&album_two.join("front.png"), 400, 400);
+    let job = run_import(&paths, &source).await;
+    assert_eq!(job.imported, 1);
+
+    let row: (Option<String>,) =
+        sqlx::query_as("SELECT image_path FROM artists").fetch_one(&pool).await.unwrap();
+    assert_eq!(row.0.as_deref(), Some(first.as_str()), "существующая обложка не затирается");
+    let stored = std::fs::read(paths.data_dir.join(&first)).unwrap();
+    assert_eq!(stored, std::fs::read(album_one.join("front.png")).unwrap());
 }

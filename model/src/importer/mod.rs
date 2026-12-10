@@ -307,10 +307,7 @@ impl ImportManager {
         let size_bytes = dest.metadata().ok().map(|m| m.len());
 
         // Plan §5.1: which fields the file lacks (before fallback names kick in).
-        let file_stem = source
-            .file_stem()
-            .and_then(|s| s.to_str())
-            .unwrap_or_default();
+        let file_stem = source.file_stem().and_then(|s| s.to_str()).unwrap_or_default();
         let missing = meta.missing_fields(file_stem);
 
         let inserted = self
@@ -474,6 +471,11 @@ impl ImportManager {
             sqlx::Row::try_get(&row, "id")?
         };
 
+        // Обложка артиста из первого альбома: при импорте артисты создаются без
+        // изображения; если у артиста его ещё нет, обложка этого альбома
+        // копируется ему (существующая обложка никогда не затирается).
+        self.adopt_album_cover(&mut tx, artist_id, album_id).await?;
+
         let codec = meta.codec.clone();
         let bitrate = meta.bitrate.map(|b| b as i32);
         let sample_rate = meta.sample_rate.map(|s| s as i32);
@@ -545,6 +547,73 @@ impl ImportManager {
 
         tx.commit().await?;
         Ok(Some(track_id))
+    }
+
+    /// Если у артиста ещё нет обложки, ставит ему обложку альбома: байты
+    /// копируются в `covers/artists/` (content-addressed имя, своё превью),
+    /// поэтому обложка артиста остаётся целой и после удаления альбома — файл
+    /// обложки альбома удаляется вместе с ним. Сбой чтения/записи только
+    /// логируется и никогда не ломает импорт.
+    async fn adopt_album_cover(
+        &self,
+        tx: &mut sqlx::Transaction<'_, sqlx::sqlite::Sqlite>,
+        artist_id: i64,
+        album_id: i64,
+    ) -> Result<(), AppError> {
+        let row: (Option<String>, Option<String>) = sqlx::query_as(
+            "SELECT artists.image_path, albums.cover_path \
+             FROM artists JOIN albums ON albums.id = ? \
+             WHERE artists.id = ?",
+        )
+        .bind(album_id)
+        .bind(artist_id)
+        .fetch_one(&mut **tx)
+        .await?;
+
+        let (None, Some(cover_rel)) = (row.0, row.1) else {
+            return Ok(()); // у артиста уже есть обложка или у альбома её ещё нет
+        };
+
+        let source = self.paths.data_dir.join(&cover_rel);
+        if !crate::sanitize::is_within(&self.paths.data_dir, &source) {
+            return Ok(());
+        }
+        let bytes = match std::fs::read(&source) {
+            Ok(bytes) => bytes,
+            Err(e) => {
+                warn!(error = %e, cover = %cover_rel, "обложка альбома недоступна для обложки артиста");
+                return Ok(());
+            }
+        };
+
+        // То же content-addressed имя, что у оригинала: повторный импорт не
+        // создаёт дубликат файла, а тот же байт всегда мапится в тот же файл.
+        let name = blake3::hash(&bytes).to_hex().to_string();
+        let ext = Path::new(&cover_rel).extension().and_then(|e| e.to_str()).map(str::to_lowercase);
+        let Some(stored) = cover_preview::store_cover_and_preview(
+            &self.paths.covers_dir,
+            "artists",
+            &name,
+            ext.as_deref(),
+            &bytes,
+        ) else {
+            warn!(artist_id, cover = %cover_rel, "не удалось сохранить обложку артиста из альбома");
+            return Ok(());
+        };
+
+        // `AND image_path IS NULL`: если обложку успели установить параллельно,
+        // не затираем её.
+        sqlx::query(
+            "UPDATE artists SET image_path = ?, image_preview_path = ? \
+             WHERE id = ? AND image_path IS NULL",
+        )
+        .bind(&stored.original_rel)
+        .bind(stored.preview_rel.as_deref())
+        .bind(artist_id)
+        .execute(&mut **tx)
+        .await?;
+
+        Ok(())
     }
 
     async fn broadcast(&self, job_id: i64) {
