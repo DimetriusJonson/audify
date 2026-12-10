@@ -326,10 +326,11 @@ pub fn observe_width(
     });
 }
 
-/// A shelf limited to two rows of cards, with "‹" / "›" paging buttons at the
-/// right of the title. The page capacity is derived from the shelf's rendered
-/// width, so exactly two rows stay visible at any window width; the arrows
-/// page through the remaining cards.
+/// A shelf limited to a few rows of cards (2 by default, see `rows`), with
+/// "‹" / "›" paging buttons at the right of the title. The page capacity is
+/// derived from the shelf's rendered width, so the configured number of rows
+/// stays visible at any window width; the arrows page through the remaining
+/// cards.
 #[component]
 pub fn PagedShelf(
     /// Shelf title; `None` hides the title row's text (for pages that render
@@ -347,8 +348,12 @@ pub fn PagedShelf(
     /// Width of one card in CSS pixels (`w-44` = 176, `w-36` = 144).
     #[prop(optional)]
     card_width: u32,
+    /// Number of card rows kept visible per page.
+    #[prop(default = 2)]
+    rows: usize,
 ) -> impl IntoView {
     let card_width = if card_width == 0 { 176 } else { card_width };
+    let rows = rows.max(1);
     let (page, set_page) = signal(0usize);
     // Provisional until the first measurement below corrects it.
     let (per_page, set_per_page) = signal(10usize);
@@ -357,13 +362,13 @@ pub fn PagedShelf(
     let (grid_w, set_grid_w) = signal(0f64);
     let shelf = NodeRef::<leptos::html::Div>::new();
 
-    // How many cards fit into two rows at the shelf's current width.
+    // How many cards fit into `rows` rows at the shelf's current width.
     observe_width(shelf, move |width| {
         if width <= 0.0 {
             return;
         }
         let cols = cols_for_width(width, card_width);
-        let capacity = cols * 2;
+        let capacity = cols * rows;
         if per_page.get_untracked() != capacity {
             set_per_page.set(capacity);
         }

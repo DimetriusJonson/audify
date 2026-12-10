@@ -67,10 +67,10 @@ pub fn ArtistsPage(player: Arc<PlayerState>) -> impl IntoView {
             }
                 .into_any(),
             Some(list) => {
-                // Two rows of artist cards, paged with ‹ / ›; each builder gets
-                // its own owned handle of the player and of the list — exactly
-                // like the home-page artists block. The shelf has no title of
-                // its own: the page header above already says «Артисты».
+                // Three rows of artist cards, paged with ‹ / ›; each builder
+                // gets its own owned handle of the player and of the list —
+                // the same cards as the home-page artists block. The shelf has
+                // no title of its own: the page header above says «Артисты».
                 let total = list.len();
                 let player = player.clone();
                 let item: SendWrapper<Arc<dyn Fn(usize) -> AnyView>> = SendWrapper::new(
@@ -81,7 +81,7 @@ pub fn ArtistsPage(player: Arc<PlayerState>) -> impl IntoView {
                         .into_any()
                     }),
                 );
-                view! { <PagedShelf total item card_width=176 /> }.into_any()
+                view! { <PagedShelf total item card_width=176 rows=3 /> }.into_any()
             }
         }}
     }
