@@ -429,7 +429,7 @@ pub fn PagedShelf(
                             <A href=href attr:class="transition-colors hover:text-primary hover:underline">
                                 {title}
                             </A>
-                        })}
+                        }.into_any()).unwrap_or_else(|| view! { <span>{title}</span> }.into_any())}
                     </h2>
                 })}
                 <div class="flex items-center gap-1">
