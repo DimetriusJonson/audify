@@ -5,6 +5,7 @@ use std::sync::atomic::{AtomicBool, AtomicI32, Ordering};
 
 use gloo_storage::Storage as _;
 use leptos::prelude::*;
+use leptos_router::components::A;
 use wasm_bindgen::JsCast;
 
 use crate::api::TrackView;
@@ -198,12 +199,50 @@ fn TrackBadge(current: Memo<Option<TrackView>>) -> impl IntoView {
                 <IconMusic class="h-5 w-5"/>
             </div>
             <div class="min-w-0">
-                <p class="truncate text-sm font-medium text-ink">
-                    {move || current.get().map(|t| t.title).unwrap_or_else(|| "—".to_string())}
-                </p>
-                <p class="truncate text-xs text-ink-muted">
-                    {move || current.get().map(|t| t.artist_name).unwrap_or_default()}
-                </p>
+                {move || current.get().map(|t| {
+                    let title = view! {
+                        <p class="truncate text-sm font-medium text-ink">
+                            {match t.album_id {
+                                Some(album_id) => view! {
+                                    <A
+                                        href=format!("/albums/{}", album_id)
+                                        attr:class="hover:text-primary hover:underline"
+                                        on:pointerdown=move |e: web_sys::PointerEvent| {
+                                            e.stop_propagation()
+                                        }
+                                    >
+                                        {t.title.clone()}
+                                    </A>
+                                }
+                                .into_any(),
+                                None => view! { <span>{t.title.clone()}</span> }.into_any(),
+                            }}
+                        </p>
+                    };
+                    let artist = view! {
+                        <p class="truncate text-xs text-ink-muted">
+                            <A
+                                href=format!("/artists/{}", t.artist_id)
+                                attr:class="hover:text-primary hover:underline"
+                                on:pointerdown=move |e: web_sys::PointerEvent| {
+                                    e.stop_propagation()
+                                }
+                            >
+                                {t.artist_name}
+                            </A>
+                        </p>
+                    };
+                    view! { <div>{title}{artist}</div> }.into_any()
+                })
+                .unwrap_or_else(|| {
+                    view! {
+                        <div>
+                            <p class="truncate text-sm font-medium text-ink">{"—"}</p>
+                            <p class="truncate text-xs text-ink-muted"></p>
+                        </div>
+                    }
+                    .into_any()
+                })}
             </div>
         </div>
     }
