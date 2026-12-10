@@ -280,6 +280,7 @@ pub const EQ_MAX_DB: f64 = 12.0;
 
 /// A named collection of band gains + preamp. `custom` is not a preset: the
 /// UI selects it when the user edits a slider by hand.
+#[derive(Debug, Clone, Copy)]
 pub struct EqPreset {
     pub id: &'static str,
     pub name: &'static str,
@@ -367,11 +368,30 @@ pub const EQ_PRESETS: &[EqPreset] = &[
 pub const EQ_CUSTOM_ID: &str = "custom";
 
 fn clamp_eq_db(db: f64) -> f64 {
-    db.clamp(EQ_MIN_DB, EQ_MAX_DB)
+    if db.is_finite() { db.clamp(EQ_MIN_DB, EQ_MAX_DB) } else { 0.0 }
+}
+
+fn eq_preset(id: &str) -> Option<&'static EqPreset> {
+    EQ_PRESETS.iter().find(|p| p.id == id)
 }
 
 fn eq_preset_known(id: &str) -> bool {
-    id == EQ_CUSTOM_ID || EQ_PRESETS.iter().any(|p| p.id == id)
+    id == EQ_CUSTOM_ID || eq_preset(id).is_some()
+}
+
+/// Parses a persisted/settings-mirrored band array. Anything that is not
+/// exactly one value per band is discarded; valid values are clamped.
+fn parse_eq_bands(raw: &str) -> Option<[f64; 10]> {
+    let bands: Vec<f64> = serde_json::from_str(raw).ok()?;
+    let bands: [f64; 10] = bands.try_into().ok()?;
+    Some(bands.map(clamp_eq_db))
+}
+
+/// Parses a persisted/settings-mirrored preamp value, rejecting non-finite
+/// strings (`NaN`/`inf` parse as `f64` but are invalid for `AudioParam`).
+fn parse_eq_preamp(raw: &str) -> Option<f64> {
+    let db = raw.parse::<f64>().ok()?;
+    db.is_finite().then(|| clamp_eq_db(db))
 }
 
 fn db_to_linear(db: f64) -> f64 {
@@ -556,26 +576,23 @@ impl PlayerState {
                 }
                 // Equalizer mirror: applied over the localStorage values; a
                 // missing key simply keeps what the last session stored.
-                if map.get("player.eq.enabled").map(String::as_str) == Some("1") {
-                    st.eq_enabled.set(true);
+                if let Some(enabled) = map.get("player.eq.enabled") {
+                    st.eq_enabled.set(enabled == "1");
                 }
-                if let Some(id) =
-                    map.get("player.eq.preset").filter(|id| eq_preset_known(id))
-                {
+                if let Some(id) = map.get("player.eq.preset").filter(|id| eq_preset_known(id)) {
                     st.eq_preset.set(id.clone());
                 }
-                if let Some(v) = map.get("player.eq.preamp").and_then(|v| v.parse::<f64>().ok()) {
-                    st.eq_preamp_db.set(clamp_eq_db(v));
+                if let Some(v) = map.get("player.eq.preamp").and_then(|v| parse_eq_preamp(v)) {
+                    st.eq_preamp_db.set(v);
                 }
-                if let Some(bands) = map
-                    .get("player.eq.bands")
-                    .and_then(|b| serde_json::from_str::<Vec<f64>>(b).ok())
-                    .filter(|b| b.len() == EQ_BANDS_HZ.len())
-                {
-                    let mut parsed = [0.0f64; 10];
-                    parsed.copy_from_slice(&bands);
-                    st.eq_gains_db.set(parsed.map(clamp_eq_db));
+                if let Some(bands) = map.get("player.eq.bands").and_then(|b| parse_eq_bands(b)) {
+                    st.eq_gains_db.set(bands);
                 }
+                // The audio element may already exist (settings load is async):
+                // wire the graph now, otherwise EQ would only start working
+                // after the next element creation.
+                st.ensure_eq_if_enabled();
+                st.resume_audio_ctx();
                 st.apply_eq();
             }
         });
@@ -739,6 +756,7 @@ impl PlayerState {
                 let _ = LocalStorage::set(PANEL_VISIBLE_KEY, true);
             }
             // The AudioContext may be suspended until a user gesture.
+            self.ensure_eq_if_enabled();
             self.resume_audio_ctx();
             self.play_promise(audio.play());
         }
@@ -897,7 +915,7 @@ impl PlayerState {
     /// Applies a named preset. `custom` only marks the current values as
     /// user-edited and keeps the gains untouched.
     pub fn set_eq_preset(&self, id: &str) {
-        let Some(preset) = EQ_PRESETS.iter().find(|p| p.id == id) else {
+        let Some(preset) = eq_preset(id) else {
             if id == EQ_CUSTOM_ID {
                 self.eq_preset.set(EQ_CUSTOM_ID.to_string());
                 self.persist();
@@ -946,14 +964,13 @@ impl PlayerState {
         let Ok(ctx) = web_sys::AudioContext::new() else {
             return;
         };
-        // A `MediaElementAudioSourceNode` may be created only once per element;
-        // the `audio_ctx` guard above is what keeps that promise.
-        let Some(media) = audio.dyn_ref::<web_sys::HtmlMediaElement>() else {
+        // Store the context before any node that can capture the element. A
+        // `MediaElementAudioSourceNode` may be created only once per element,
+        // and the context guard is what keeps that promise even when a later
+        // node creation fails.
+        if self.audio_ctx.set(SendWrapper::new(ctx.clone())).is_err() {
             return;
-        };
-        let Ok(source) = ctx.create_media_element_source(media) else {
-            return;
-        };
+        }
         let Ok(preamp) = ctx.create_gain() else {
             return;
         };
@@ -968,23 +985,49 @@ impl PlayerState {
             filter.gain().set_value(0.0);
             filters.push(filter);
         }
+        // Create the source last: if an earlier node failed, the element was
+        // not captured yet and continues to play directly.
+        let Some(media) = audio.dyn_ref::<web_sys::HtmlMediaElement>() else {
+            return;
+        };
+        let Ok(source) = ctx.create_media_element_source(media) else {
+            return;
+        };
 
-        let _ = source.unchecked_ref::<web_sys::AudioNode>().connect_with_audio_node(
-            preamp.unchecked_ref::<web_sys::AudioNode>(),
-        );
-        let mut prev: &web_sys::AudioNode = preamp.unchecked_ref();
+        let destination = ctx.destination();
+        let mut nodes: Vec<&web_sys::AudioNode> = Vec::with_capacity(EQ_BANDS_HZ.len() + 3);
+        nodes.push(source.unchecked_ref());
+        nodes.push(preamp.unchecked_ref());
         for filter in &filters {
-            let node: &web_sys::AudioNode = filter.unchecked_ref();
-            let _ = prev.connect_with_audio_node(node);
-            prev = node;
+            nodes.push(filter.unchecked_ref());
         }
-        let _ = prev.connect_with_audio_node(ctx.destination().unchecked_ref());
+        nodes.push(destination.unchecked_ref());
+        let mut linked = true;
+        for pair in nodes.windows(2) {
+            if pair[0].connect_with_audio_node(pair[1]).is_err() {
+                linked = false;
+                break;
+            }
+        }
+        if !linked {
+            // A partially connected graph is silent. The element is already
+            // captured at this point, so at least route it straight to the
+            // speakers; EQ is unavailable, but playback is not.
+            let _ = nodes[0].connect_with_audio_node(destination.unchecked_ref());
+        }
 
         let _ = self.eq_source.set(SendWrapper::new(source));
         let _ = self.eq_preamp.set(SendWrapper::new(preamp));
         let _ = self.eq_filters.set(SendWrapper::new(filters));
-        let _ = self.audio_ctx.set(SendWrapper::new(ctx));
         self.apply_eq();
+    }
+
+    /// Builds the graph on a playback gesture when EQ is enabled but the graph
+    /// was not wired earlier (e.g. settings arrived after the element existed).
+    fn ensure_eq_if_enabled(&self) {
+        if self.eq_enabled.get_untracked() {
+            self.ensure_eq_graph();
+        }
     }
 
     /// Pushes the current signals into the graph. Disabled EQ (or a missing
@@ -997,9 +1040,11 @@ impl PlayerState {
             return;
         };
         let enabled = self.eq_enabled.get_untracked();
-        preamp
-            .gain()
-            .set_value(if enabled { db_to_linear(self.eq_preamp_db.get_untracked()) as f32 } else { 1.0 });
+        preamp.gain().set_value(if enabled {
+            db_to_linear(self.eq_preamp_db.get_untracked()) as f32
+        } else {
+            1.0
+        });
         let gains = self.eq_gains_db.get_untracked();
         for (filter, db) in filters.iter().zip(gains) {
             filter.gain().set_value(if enabled { db as f32 } else { 0.0 });
@@ -1036,6 +1081,7 @@ impl PlayerState {
         let source = self.context_source.get_untracked();
         let me = self.me.get().expect("install before use").clone();
         // The AudioContext may be suspended until a user gesture.
+        self.ensure_eq_if_enabled();
         self.resume_audio_ctx();
         self.play_promise_with(audio.play(), move || {
             // Report exactly once per track per session, attributed to the
@@ -1074,6 +1120,8 @@ impl PlayerState {
             if st.repeat.get_untracked() == RepeatMode::One {
                 if let Some(audio) = st.audio.get() {
                     audio.set_current_time(0.0);
+                    st.ensure_eq_if_enabled();
+                    st.resume_audio_ctx();
                     st.play_promise(audio.play());
                 }
                 return;
@@ -1794,5 +1842,70 @@ impl MetadataStore {
 impl Default for MetadataStore {
     fn default() -> Self {
         Self::new(Arc::new(SharedEvents::new()))
+    }
+}
+
+#[cfg(test)]
+mod eq_tests {
+    use std::collections::HashSet;
+
+    use super::*;
+
+    #[test]
+    fn eq_db_is_clamped_and_non_finite_is_neutral() {
+        assert_eq!(clamp_eq_db(-20.0), EQ_MIN_DB);
+        assert_eq!(clamp_eq_db(20.0), EQ_MAX_DB);
+        assert_eq!(clamp_eq_db(3.5), 3.5);
+        assert_eq!(clamp_eq_db(f64::NAN), 0.0);
+        assert_eq!(clamp_eq_db(f64::INFINITY), 0.0);
+        assert_eq!(clamp_eq_db(f64::NEG_INFINITY), 0.0);
+    }
+
+    #[test]
+    fn eq_db_to_linear_matches_amplitude_ratio() {
+        assert!((db_to_linear(0.0) - 1.0).abs() < 1e-12);
+        assert!((db_to_linear(6.0) - 1.995_262).abs() < 1e-5);
+        assert!((db_to_linear(-6.0) - 0.501_187).abs() < 1e-5);
+        assert!((db_to_linear(12.0) - 3.981_072).abs() < 1e-5);
+    }
+
+    #[test]
+    fn presets_have_unique_ids_and_valid_ranges() {
+        let mut ids = HashSet::new();
+        for preset in EQ_PRESETS {
+            assert!(!preset.id.is_empty());
+            assert!(ids.insert(preset.id), "duplicate preset id {}", preset.id);
+            assert!(eq_preset_known(preset.id));
+            assert!(preset.gains_db.iter().all(|db| (EQ_MIN_DB..=EQ_MAX_DB).contains(db)));
+            assert!((EQ_MIN_DB..=EQ_MAX_DB).contains(&preset.preamp_db));
+        }
+        assert!(eq_preset_known(EQ_CUSTOM_ID));
+        assert!(!eq_preset_known("not-a-preset"));
+        assert!(eq_preset("flat").is_some_and(|p| p.gains_db == [0.0; 10]));
+        assert!(eq_preset("flat").is_some_and(|p| p.preamp_db == 0.0));
+    }
+
+    #[test]
+    fn bands_parse_requires_exact_count_and_clamps() {
+        let parsed = parse_eq_bands("[0, 1, 2, 3, 4, 5, 6, 7, 8, 9]").unwrap();
+        assert_eq!(parsed, [0.0, 1.0, 2.0, 3.0, 4.0, 5.0, 6.0, 7.0, 8.0, 9.0]);
+        assert_eq!(parse_eq_bands("[]"), None);
+        assert_eq!(parse_eq_bands("[0, 0, 0, 0, 0, 0, 0, 0, 0]"), None);
+        assert_eq!(parse_eq_bands("[0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0]"), None);
+        assert_eq!(parse_eq_bands("not json"), None);
+
+        let clamped = parse_eq_bands("[-99, 99, 0, 0, 0, 0, 0, 0, 0, 0]").unwrap();
+        assert_eq!(clamped[0], EQ_MIN_DB);
+        assert_eq!(clamped[1], EQ_MAX_DB);
+    }
+
+    #[test]
+    fn preamp_parse_rejects_non_finite_values() {
+        assert_eq!(parse_eq_preamp("3.5"), Some(3.5));
+        assert_eq!(parse_eq_preamp("-3.5"), Some(-3.5));
+        assert_eq!(parse_eq_preamp("99"), Some(EQ_MAX_DB));
+        assert_eq!(parse_eq_preamp("NaN"), None);
+        assert_eq!(parse_eq_preamp("inf"), None);
+        assert_eq!(parse_eq_preamp("nope"), None);
     }
 }

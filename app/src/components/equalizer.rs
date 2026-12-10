@@ -58,9 +58,21 @@ pub fn EqualizerPanel(player: Arc<PlayerState>) -> impl IntoView {
                 >
                     {EQ_PRESETS
                         .iter()
-                        .map(|p| view! { <option value=p.id>{p.name}</option> })
+                        .map(|p| {
+                            let id = p.id;
+                            view! {
+                                <option value=id selected=move || preset.get() == id>
+                                    {p.name}
+                                </option>
+                            }
+                        })
                         .collect_view()}
-                    <option value=EQ_CUSTOM_ID>{"Custom"}</option>
+                    <option
+                        value=EQ_CUSTOM_ID
+                        selected=move || preset.get() == EQ_CUSTOM_ID
+                    >
+                        {"Custom"}
+                    </option>
                 </select>
                 <button
                     class="rounded-lg border border-line px-2.5 py-1 text-xs font-medium text-ink-muted transition-colors hover:bg-surface-alt hover:text-ink"
@@ -105,6 +117,7 @@ fn EqPreampSlider(player: Arc<PlayerState>) -> impl IntoView {
                 min="-12"
                 max="12"
                 step="0.5"
+                aria-label="Preamp"
                 prop:value=move || preamp.get()
                 on:input=on_input
             />
@@ -125,6 +138,7 @@ fn EqBandSlider(player: Arc<PlayerState>, index: usize, label: &'static str) -> 
             player.set_eq_band(index, db);
         }
     };
+    let aria_label = format!("Полоса {label} Гц");
     view! {
         <div class="flex flex-col items-center gap-1">
             <input
@@ -133,10 +147,25 @@ fn EqBandSlider(player: Arc<PlayerState>, index: usize, label: &'static str) -> 
                 min="-12"
                 max="12"
                 step="0.5"
+                aria-label=aria_label
                 prop:value=move || gains.get()[index]
                 on:input=on_input
             />
             <span class="select-none text-[10px] text-ink-faint">{label}</span>
         </div>
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::BAND_LABELS;
+    use crate::state::EQ_BANDS_HZ;
+
+    #[test]
+    fn band_labels_match_the_audio_frequencies() {
+        let expected = EQ_BANDS_HZ.map(|hz| {
+            if hz >= 1_000 { format!("{}K", hz / 1_000) } else { hz.to_string() }
+        });
+        assert_eq!(BAND_LABELS.map(str::to_string), expected);
     }
 }
