@@ -362,3 +362,127 @@ async fn metadata_key_gates_collection() {
         .unwrap()
         .is_none());
 }
+#[tokio::test]
+async fn set_artist_cover_stores_original_and_preview() {
+    let (state, dir) = env("artist-cover").await;
+    let artist: (i64,) = sqlx::query_as("INSERT INTO artists (name) VALUES ('Обложка') RETURNING id")
+        .fetch_one(&state.pool)
+        .await
+        .unwrap();
+    let artist_id = artist.0;
+
+    // A real 640×480 PNG on disk, as the desktop picker would hand over.
+    let img = image::ImageBuffer::from_fn(640, 480, |x, y| {
+        image::Rgba([(x % 256) as u8, (y % 256) as u8, 90, 255])
+    });
+    let mut png = std::io::Cursor::new(Vec::new());
+    image::DynamicImage::ImageRgba8(img)
+        .write_to(&mut png, image::ImageFormat::Png)
+        .unwrap();
+    let source = dir.join("picked.png");
+    std::fs::write(&source, png.into_inner()).unwrap();
+
+    let resp = post(
+        state.clone(),
+        &format!("/artists/{artist_id}/cover"),
+        json!({"path": source.display().to_string()}),
+    )
+    .await;
+    assert_eq!(resp.status(), StatusCode::NO_CONTENT);
+
+    let row: (Option<String>, Option<String>) =
+        sqlx::query_as("SELECT image_path, image_preview_path FROM artists WHERE id = ?")
+            .bind(artist_id)
+            .fetch_one(&state.pool)
+            .await
+            .unwrap();
+    let original = row.0.expect("оригинал записан");
+    let preview = row.1.expect("превью записано");
+    assert!(original.starts_with("covers/artists/"));
+    assert!(original.ends_with(".png"));
+    assert_eq!(preview, format!("covers/artists/previews/{}.jpg", original.rsplit('/').next().unwrap().trim_end_matches(".png")));
+    assert!(dir.join("covers/artists").join(original.rsplit('/').next().unwrap()).exists());
+    assert!(dir.join(&preview).exists());
+
+    // The preview really is a downscaled JPEG.
+    let bytes = std::fs::read(dir.join(&preview)).unwrap();
+    let decoded = image::load_from_memory(&bytes).unwrap();
+    assert_eq!(decoded.width(), 320);
+    assert_eq!(decoded.height(), 240);
+
+    // A non-image extension is rejected with 400 and changes nothing.
+    let txt = dir.join("notes.txt");
+    std::fs::write(&txt, b"hello").unwrap();
+    let resp = post(
+        state.clone(),
+        &format!("/artists/{artist_id}/cover"),
+        json!({"path": txt.display().to_string()}),
+    )
+    .await;
+    assert_eq!(resp.status(), StatusCode::BAD_REQUEST);
+    let row: (Option<String>, Option<String>) =
+        sqlx::query_as("SELECT image_path, image_preview_path FROM artists WHERE id = ?")
+            .bind(artist_id)
+            .fetch_one(&state.pool)
+            .await
+            .unwrap();
+    assert_eq!(row.0.as_deref(), Some(original.as_str()));
+    assert_eq!(row.1.as_deref(), Some(preview.as_str()));
+}
+
+#[tokio::test]
+async fn set_artist_cover_replaces_the_old_files() {
+    let (state, dir) = env("artist-cover-replace").await;
+    let artist: (i64,) = sqlx::query_as("INSERT INTO artists (name) VALUES ('Обложка') RETURNING id")
+        .fetch_one(&state.pool)
+        .await
+        .unwrap();
+    let artist_id = artist.0;
+
+    let write_png = |path: &std::path::Path, tint: u8| {
+        let img = image::ImageBuffer::from_fn(400, 400, |x, _y| image::Rgba([x as u8, tint, 30, 255]));
+        let mut out = std::io::Cursor::new(Vec::new());
+        image::DynamicImage::ImageRgba8(img)
+            .write_to(&mut out, image::ImageFormat::Png)
+            .unwrap();
+        std::fs::write(path, out.into_inner()).unwrap();
+    };
+    let first = dir.join("first.png");
+    let second = dir.join("second.png");
+    write_png(&first, 10);
+    write_png(&second, 200);
+
+    for source in [&first, &second] {
+        let resp = post(
+            state.clone(),
+            &format!("/artists/{artist_id}/cover"),
+            json!({"path": source.display().to_string()}),
+        )
+        .await;
+        assert_eq!(resp.status(), StatusCode::NO_CONTENT);
+    }
+
+    let row: (Option<String>, Option<String>) =
+        sqlx::query_as("SELECT image_path, image_preview_path FROM artists WHERE id = ?")
+            .bind(artist_id)
+            .fetch_one(&state.pool)
+            .await
+            .unwrap();
+    let original = row.0.unwrap();
+    let preview = row.1.unwrap();
+    let stem = original.rsplit('/').next().unwrap();
+
+    // The new files are in place; the old ones (different hashes) are gone.
+    assert!(dir.join(&preview).exists());
+    let previews = std::fs::read_dir(dir.join("covers/artists/previews")).unwrap()
+        .map(|e| e.unwrap().file_name().to_string_lossy().to_string())
+        .collect::<Vec<_>>();
+    assert_eq!(previews.len(), 1, "старое превью удалено: {previews:?}");
+    let originals = std::fs::read_dir(dir.join("covers/artists"))
+        .unwrap()
+        .filter_map(|e| e.ok())
+        .map(|e| e.file_name().to_string_lossy().to_string())
+        .filter(|n| n.ends_with(".png"))
+        .collect::<Vec<_>>();
+    assert_eq!(originals, vec![stem.to_string()]);
+}

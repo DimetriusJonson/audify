@@ -436,8 +436,9 @@ async fn delete_artist(
 
 /// `POST /api/artists/{id}/cover` — sets the artist's cover from an image file on
 /// disk. The desktop picker hands over a local path (exactly like the import
-/// flow), the bytes are copied into `covers/artists/`, the DB updated and the
-/// previous image file removed.
+/// flow), the bytes are copied into `covers/artists/` together with a small
+/// JPEG preview, the DB updated and the previous image (with its preview)
+/// removed.
 async fn set_artist_cover(
     State(state): State<AppState>,
     Path(id): Path<i64>,
@@ -452,25 +453,51 @@ async fn set_artist_cover(
             "файл не является поддерживаемым изображением",
         )));
     };
+    let meta = tokio::fs::metadata(source).await.map_err(|_| {
+        ApiError::from(AppError::not_found(format!("файл {} недоступен", body.path.trim())))
+    })?;
+    if meta.len() > model::importer::cover_preview::MAX_COVER_BYTES {
+        return Err(ApiError::from(AppError::invalid(format!(
+            "изображение больше {} МБ",
+            model::importer::cover_preview::MAX_COVER_BYTES / (1024 * 1024)
+        ))));
+    }
     let bytes = tokio::fs::read(source).await.map_err(|_| {
         ApiError::from(AppError::not_found(format!("файл {} недоступен", body.path.trim())))
     })?;
 
-    // Content-addressed name: the same bytes always map to the same file.
+    // Content-addressed name: the same bytes always map to the same file. The
+    // preview is generated from the very same bytes; here a preview failure is
+    // an explicit error — the user picked the cover themselves and should see it.
     let name = blake3::hash(&bytes).to_hex().to_string();
-    let dir = state.paths.covers_dir.join("artists");
-    tokio::fs::create_dir_all(&dir).await.map_err(|e| ApiError::from(AppError::Io(e)))?;
-    let file = dir.join(format!("{name}.{ext}"));
-    tokio::fs::write(&file, &bytes).await.map_err(|e| ApiError::from(AppError::Io(e)))?;
-    let rel = format!("covers/artists/{name}.{ext}");
+    let stored =
+        model::importer::cover_preview::store_cover_and_preview_strict(
+            &state.paths.covers_dir,
+            "artists",
+            &name,
+            Some(&ext),
+            &bytes,
+        )
+        .map_err(AppError::InvalidInput)?;
 
-    let old = repo::library::set_artist_image(&state.pool, id, &rel).await?;
-    // The old image belonged to nobody else; keep the file when the very same
-    // bytes were picked again.
-    if let Some(old) = old.filter(|old| *old != rel)
-        && let Some(path) = model::importer::media_path_for(&state.paths, &old)
-    {
-        let _ = tokio::fs::remove_file(&path).await;
+    let old = repo::library::set_artist_image(
+        &state.pool,
+        id,
+        &stored.original_rel,
+        stored.preview_rel.as_deref().unwrap_or(&stored.original_rel),
+    )
+    .await?;
+    // The old files belonged to nobody else; keep them when the very same bytes
+    // were picked again (same hash → same names).
+    for old in old {
+        let reused =
+            old == stored.original_rel || stored.preview_rel.as_deref() == Some(old.as_str());
+        if reused {
+            continue;
+        }
+        if let Some(path) = model::importer::media_path_for(&state.paths, &old) {
+            let _ = tokio::fs::remove_file(&path).await;
+        }
     }
     Ok(StatusCode::NO_CONTENT)
 }

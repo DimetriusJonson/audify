@@ -390,3 +390,77 @@ async fn start_rejects_missing_folder() {
     let err = manager.start(&missing.display().to_string()).await.unwrap_err();
     assert!(matches!(err, model::error::AppError::InvalidInput(_)));
 }
+
+/// A real, decodable PNG (the `write_png` stubs above carry a header only).
+fn write_real_png(path: &Path, width: u32, height: u32) {
+    use image::{DynamicImage, ImageBuffer, Rgba};
+    let img =
+        ImageBuffer::from_fn(width, height, |x, y| Rgba([(x % 256) as u8, (y % 256) as u8, 64, 255]));
+    let mut out = std::io::Cursor::new(Vec::new());
+    DynamicImage::ImageRgba8(img)
+        .write_to(&mut out, image::ImageFormat::Png)
+        .unwrap();
+    std::fs::write(path, out.into_inner()).unwrap();
+}
+
+#[tokio::test]
+async fn import_stores_a_downscaled_cover_preview() {
+    let paths = temp_paths("cover-preview");
+    let source = paths.data_dir.join("source");
+    let album_dir = source.join("Preview Album");
+    std::fs::create_dir_all(&album_dir).unwrap();
+    write_wav_with_album(&album_dir.join("01 - song.wav"), "Preview Album");
+    write_real_png(&album_dir.join("front.png"), 640, 480);
+
+    let job = run_import(&paths, &source).await;
+    assert_eq!(job.status, "done");
+    assert_eq!(job.imported, 1);
+
+    let pool = db::create_pool(&paths).await.unwrap();
+    let row: (Option<String>, Option<String>) =
+        sqlx::query_as("SELECT cover_path, cover_preview_path FROM albums")
+            .fetch_one(&pool)
+            .await
+            .unwrap();
+    let cover = row.0.expect("альбом получает обложку");
+    let preview = row.1.expect("обложка получает превью");
+    assert!(cover.starts_with("covers/albums/"));
+    assert!(preview.starts_with("covers/albums/previews/"));
+    assert!(preview.ends_with(".jpg"));
+
+    // The preview exists on disk and is downscaled to at most 320px per side.
+    let bytes = std::fs::read(paths.data_dir.join(&preview)).unwrap();
+    let img = image::load_from_memory(&bytes).unwrap();
+    assert_eq!(img.width(), 320);
+    assert_eq!(img.height(), 240);
+
+    // The read model exposes both paths.
+    let album_id: (i64,) = sqlx::query_as("SELECT id FROM albums").fetch_one(&pool).await.unwrap();
+    let detail = model::repo::library::get_album(&pool, album_id.0).await.unwrap();
+    assert_eq!(detail.album.cover_path.as_deref(), Some(cover.as_str()));
+    assert_eq!(detail.album.cover_preview_path.as_deref(), Some(preview.as_str()));
+}
+
+#[tokio::test]
+async fn import_survives_an_undecodable_cover() {
+    let paths = temp_paths("cover-broken");
+    let source = paths.data_dir.join("source");
+    let album_dir = source.join("Broken Album");
+    std::fs::create_dir_all(&album_dir).unwrap();
+    write_wav_with_album(&album_dir.join("01 - song.wav"), "Broken Album");
+    // The header-only stub decodes to nothing: the preview must not be fatal.
+    write_png(&album_dir.join("front.png"), 100, 100);
+
+    let job = run_import(&paths, &source).await;
+    assert_eq!(job.status, "done");
+    assert_eq!(job.imported, 1);
+
+    let pool = db::create_pool(&paths).await.unwrap();
+    let row: (Option<String>, Option<String>) =
+        sqlx::query_as("SELECT cover_path, cover_preview_path FROM albums")
+            .fetch_one(&pool)
+            .await
+            .unwrap();
+    assert!(row.0.is_some(), "оригинал всё равно сохранён");
+    assert!(row.1.is_none(), "сбой превью не ломает импорт");
+}

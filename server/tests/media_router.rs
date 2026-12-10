@@ -94,3 +94,97 @@ async fn unknown_track_is_404() {
     let resp = get_with(state, "/media/tracks/999999", None).await;
     assert_eq!(resp.status(), StatusCode::NOT_FOUND);
 }
+
+// ---------------------------------------------------------------------------
+// Cover serving: preview by default, `size=full` for the original, fallback.
+// ---------------------------------------------------------------------------
+
+fn covers_router(state: server::AppState) -> Router {
+    Router::new()
+        .route("/media/covers/{kind}/{id}", get(media_router::serve_cover))
+        .with_state(state)
+}
+
+async fn get_cover(state: server::AppState, uri: &str) -> axum::response::Response {
+    covers_router(state)
+        .oneshot(Request::get(uri).body(Body::empty()).unwrap())
+        .await
+        .unwrap()
+}
+
+/// Writes a real PNG into `covers_dir` and registers it as the artist's image.
+async fn artist_with_image(state: &server::AppState, dir: &std::path::Path, preview: bool) -> i64 {
+    let img = image::ImageBuffer::from_fn(640, 480, |x, y| {
+        image::Rgba([(x % 256) as u8, (y % 256) as u8, 200, 255])
+    });
+    let mut png = std::io::Cursor::new(Vec::new());
+    image::DynamicImage::ImageRgba8(img)
+        .write_to(&mut png, image::ImageFormat::Png)
+        .unwrap();
+    let original = dir.join("covers/artists/abc.png");
+    std::fs::create_dir_all(original.parent().unwrap()).unwrap();
+    std::fs::write(&original, png.into_inner()).unwrap();
+
+    let preview_path = if preview {
+        let preview = dir.join("covers/artists/previews/abc.jpg");
+        std::fs::create_dir_all(preview.parent().unwrap()).unwrap();
+        std::fs::write(&preview, b"preview-bytes").unwrap();
+        Some("covers/artists/previews/abc.jpg".to_string())
+    } else {
+        None
+    };
+    let artist_id: (i64,) =
+        sqlx::query_as("INSERT INTO artists (name, image_path, image_preview_path) VALUES ('Обложка', 'covers/artists/abc.png', ?) RETURNING id")
+            .bind(preview_path)
+            .fetch_one(&state.pool)
+            .await
+            .unwrap();
+    artist_id.0
+}
+
+#[tokio::test]
+async fn cover_serves_preview_by_default_and_full_on_request() {
+    let (state, dir) = env("cover-preview").await;
+    let id = artist_with_image(&state, &dir, true).await;
+
+    // Default: the preview.
+    let resp = get_cover(state.clone(), &format!("/media/covers/artist/{id}")).await;
+    assert_eq!(resp.status(), StatusCode::OK);
+    assert_eq!(resp.headers()[header::CONTENT_TYPE], "image/jpeg");
+    assert_eq!(body_bytes(resp).await, b"preview-bytes");
+
+    // Explicit preview.
+    let resp = get_cover(state.clone(), &format!("/media/covers/artist/{id}?size=preview")).await;
+    assert_eq!(body_bytes(resp).await, b"preview-bytes");
+
+    // Full: the original file.
+    let resp = get_cover(state, &format!("/media/covers/artist/{id}?size=full")).await;
+    assert_eq!(resp.status(), StatusCode::OK);
+    assert_eq!(resp.headers()[header::CONTENT_TYPE], "image/png");
+    let original = std::fs::read(dir.join("covers/artists/abc.png")).unwrap();
+    assert_eq!(body_bytes(resp).await, original);
+}
+
+#[tokio::test]
+async fn cover_falls_back_to_the_original_when_the_preview_is_missing() {
+    // The DB references a preview that was never written (or was removed).
+    let (state, _dir) = env("cover-fallback").await;
+    let id = artist_with_image(&state, &_dir, false).await;
+    sqlx::query("UPDATE artists SET image_preview_path = 'covers/artists/previews/ghost.jpg' WHERE id = ?")
+        .bind(id)
+        .execute(&state.pool)
+        .await
+        .unwrap();
+
+    let resp = get_cover(state, &format!("/media/covers/artist/{id}")).await;
+    assert_eq!(resp.status(), StatusCode::OK);
+    assert_eq!(resp.headers()[header::CONTENT_TYPE], "image/png");
+}
+
+#[tokio::test]
+async fn cover_without_image_is_404() {
+    let (state, _dir) = env("cover-none").await;
+    let track = add_track(&state.pool, "Трек", "media/track.mp3", false).await;
+    let resp = get_cover(state, &format!("/media/covers/artist/{track}")).await;
+    assert_eq!(resp.status(), StatusCode::NOT_FOUND);
+}

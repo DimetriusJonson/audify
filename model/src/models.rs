@@ -137,6 +137,9 @@ pub struct ArtistWithCounts {
     pub genre: Option<String>,
     pub bio: Option<String>,
     pub image_path: Option<String>,
+    /// JPEG preview derivative of `image_path` (plan `doc/cover-preview-plan.md`);
+    /// `None` when generation failed or the row predates the feature.
+    pub image_preview_path: Option<String>,
     pub track_count: i64,
     pub album_count: i64,
     pub created_at: String,
@@ -160,6 +163,9 @@ pub struct AlbumWithArtist {
     pub year: Option<i32>,
     pub genre: Option<String>,
     pub cover_path: Option<String>,
+    /// JPEG preview derivative of `cover_path`; served by default, the API
+    /// falls back to `cover_path` when this is `None` or the file is missing.
+    pub cover_preview_path: Option<String>,
     pub track_count: i64,
     pub created_at: String,
 }

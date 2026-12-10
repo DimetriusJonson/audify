@@ -40,6 +40,20 @@ pub async fn start_axum_server(addr: Option<SocketAddr>) -> anyhow::Result<()> {
 
     let paths = AppPaths::resolve();
     let pool = db::create_pool(&paths).await.context("open library db")?;
+
+    // Idempotent one-off backfill of cover previews for rows that predate the
+    // feature (plan §9). Runs in the background: startup must not wait for it.
+    {
+        let bg_pool = pool.clone();
+        let bg_paths = paths.clone();
+        tokio::spawn(async move {
+            let updated = model::importer::cover_preview::backfill_cover_previews(&bg_pool, &bg_paths).await;
+            if updated > 0 {
+                info!(updated, "cover preview backfill complete");
+            }
+        });
+    }
+
     let analysis = Arc::new(model::analysis::AnalysisManager::new(pool.clone(), paths.clone()));
     analysis.resume().await.context("resume background analysis")?;
     let identification =

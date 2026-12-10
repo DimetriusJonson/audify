@@ -1,3 +1,4 @@
+pub mod cover_preview;
 pub mod covers;
 pub mod event_bus;
 pub mod scan;
@@ -286,12 +287,12 @@ impl ImportManager {
         // Cover: sidecar images from a relevant folder first, else the embedded
         // picture. Every image of the chosen folder joins the album gallery.
         let folder = self.folder_images(source, &meta, images);
-        let (mut cover_rel, gallery) = match folder {
+        let (mut cover, gallery) = match folder {
             Some((cover, gallery)) => (Some(cover), gallery),
             None => (None, Vec::new()),
         };
-        if cover_rel.is_none() {
-            cover_rel = self.write_cover(&meta, file_hash);
+        if cover.is_none() {
+            cover = self.write_cover(&meta, file_hash);
         }
 
         let rel_path = dest
@@ -317,7 +318,7 @@ impl ImportManager {
                 &artist_name,
                 &album_title,
                 &track_title,
-                cover_rel,
+                cover,
                 &gallery,
                 &missing,
             )
@@ -343,7 +344,7 @@ impl ImportManager {
         source: &Path,
         meta: &AudioMeta,
         images: &HashMap<PathBuf, Vec<PathBuf>>,
-    ) -> Option<(String, Vec<String>)> {
+    ) -> Option<(cover_preview::StoredCover, Vec<String>)> {
         let album = meta.album.as_deref()?;
         let dir = source.parent()?;
 
@@ -359,36 +360,52 @@ impl ImportManager {
     }
 
     /// Stores every image of one folder under `covers/albums/` and returns the
-    /// cover path plus the paths of all gallery images.
-    fn store_images(&self, sidecars: &[PathBuf]) -> Option<(String, Vec<String>)> {
+    /// cover (original + preview) plus the paths of all gallery images.
+    fn store_images(&self, sidecars: &[PathBuf]) -> Option<(cover_preview::StoredCover, Vec<String>)> {
         let cover = pick_cover(sidecars)?;
-        let mut cover_rel = None;
+        let mut stored_cover = None;
         let mut gallery = Vec::with_capacity(sidecars.len());
         for image in sidecars {
             let Ok(bytes) = std::fs::read(image) else { continue };
             let name = blake3::hash(&bytes).to_hex().to_string();
             let ext = image.extension().and_then(|e| e.to_str()).map(str::to_lowercase);
-            let Some(rel) = self.store_cover(&name, ext.as_deref(), &bytes) else { continue };
             if image == &cover {
-                cover_rel = Some(rel.clone());
+                // The cover gets a preview derivative too (plan §3).
+                let Some(stored) = cover_preview::store_cover_and_preview(
+                    &self.paths.covers_dir,
+                    "albums",
+                    &name,
+                    ext.as_deref(),
+                    &bytes,
+                ) else {
+                    continue;
+                };
+                gallery.push(stored.original_rel.clone());
+                stored_cover = Some(stored);
+            } else {
+                let Some(rel) =
+                    covers::store_cover_bytes(&self.paths.covers_dir, &name, ext.as_deref(), &bytes)
+                    else {
+                        continue;
+                    };
+                gallery.push(rel);
             }
-            gallery.push(rel);
         }
 
-        Some((cover_rel?, gallery))
+        Some((stored_cover?, gallery))
     }
 
-    /// Extracts the first embedded picture into `covers/`, returns its path relative
-    /// to the data dir.
-    fn write_cover(&self, meta: &AudioMeta, file_hash: &str) -> Option<String> {
+    /// Extracts the first embedded picture into `covers/albums/` together with
+    /// its preview; returns their paths relative to the data dir.
+    fn write_cover(&self, meta: &AudioMeta, file_hash: &str) -> Option<cover_preview::StoredCover> {
         let picture = meta.picture.as_ref()?;
-        self.store_cover(file_hash, picture.mime_ext.as_deref(), &picture.data)
-    }
-
-    /// Stores cover bytes under `covers/albums/<name>.<ext>`, returns the path
-    /// relative to the data dir. Hash-based naming lets a re-import reuse the file.
-    fn store_cover(&self, name: &str, ext: Option<&str>, data: &[u8]) -> Option<String> {
-        covers::store_cover_bytes(&self.paths.covers_dir, name, ext, data)
+        cover_preview::store_cover_and_preview(
+            &self.paths.covers_dir,
+            "albums",
+            file_hash,
+            picture.mime_ext.as_deref(),
+            &picture.data,
+        )
     }
 
     /// artist → album → track → gallery images in one transaction; `None` when the
@@ -404,7 +421,7 @@ impl ImportManager {
         artist_name: &str,
         album_title: &str,
         track_title: &str,
-        cover_rel: Option<String>,
+        cover: Option<cover_preview::StoredCover>,
         gallery: &[String],
         missing: &[crate::identification::merge::MissingField],
     ) -> Result<Option<i64>, AppError> {
@@ -427,19 +444,21 @@ impl ImportManager {
         let year = sanitize_year(meta.year);
         let album_id: i64 = {
             let row = sqlx::query(
-                "INSERT INTO albums (artist_id, title, year, genre, cover_path, created_at) \
-                 VALUES (?, ?, ?, ?, ?, ?) \
+                "INSERT INTO albums (artist_id, title, year, genre, cover_path, cover_preview_path, created_at) \
+                 VALUES (?, ?, ?, ?, ?, ?, ?) \
                  ON CONFLICT(artist_id, title) DO UPDATE SET \
                    year = COALESCE(albums.year, excluded.year), \
                    genre = COALESCE(albums.genre, excluded.genre), \
-                   cover_path = COALESCE(albums.cover_path, excluded.cover_path) \
+                   cover_path = COALESCE(albums.cover_path, excluded.cover_path), \
+                   cover_preview_path = COALESCE(albums.cover_preview_path, excluded.cover_preview_path) \
                  RETURNING id",
             )
             .bind(artist_id)
             .bind(album_title)
             .bind(year)
             .bind(meta.genre.as_deref())
-            .bind(cover_rel.as_deref())
+            .bind(cover.as_ref().map(|c| c.original_rel.as_str()))
+            .bind(cover.as_ref().and_then(|c| c.preview_rel.as_deref()))
             .bind(now_rfc3339())
             .fetch_one(&mut *tx)
             .await?;

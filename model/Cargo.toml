@@ -10,6 +10,7 @@ blake3.workspace = true
 chrono.workspace = true
 dirs.workspace = true
 ebur128.workspace = true
+image.workspace = true
 imagesize.workspace = true
 lofty.workspace = true
 reqwest.workspace = true

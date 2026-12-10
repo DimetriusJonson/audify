@@ -904,19 +904,25 @@ impl IdentificationManager {
             {
                 Ok(Some(bytes)) => {
                     let name = blake3::hash(&bytes).to_hex().to_string();
-                    if let Some(rel) = crate::importer::covers::store_cover_bytes(
+                    if let Some(stored) = crate::importer::cover_preview::store_cover_and_preview(
                         &self.paths.covers_dir,
+                        "albums",
                         &name,
                         cover_ext(&bytes),
                         &bytes,
                     ) {
                         if let Some(album_id) = album_id {
-                            sqlx::query("UPDATE albums SET cover_path = ? WHERE id = ?")
-                                .bind(&rel)
-                                .bind(album_id)
-                                .execute(&mut *tx)
-                                .await
-                                .map_err(|e| e.to_string())?;
+                            sqlx::query(
+                                "UPDATE albums SET cover_path = ?, \
+                                 cover_preview_path = COALESCE(?, cover_preview_path) \
+                                 WHERE id = ?",
+                            )
+                            .bind(&stored.original_rel)
+                            .bind(stored.preview_rel.as_deref())
+                            .bind(album_id)
+                            .execute(&mut *tx)
+                            .await
+                            .map_err(|e| e.to_string())?;
                         }
                         cover_bytes = Some(bytes);
                     }

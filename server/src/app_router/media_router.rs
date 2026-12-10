@@ -1,9 +1,10 @@
 use axum::{
     body::Body,
-    extract::{Path, Request, State},
+    extract::{Path, Query, Request, State},
     http::{HeaderMap, HeaderValue, StatusCode, header},
     response::{IntoResponse, Response},
 };
+use serde::Deserialize;
 use tokio::io::{AsyncReadExt, AsyncSeekExt};
 use tokio_util::io::ReaderStream;
 
@@ -128,25 +129,52 @@ fn content_type_for(path: &std::path::Path) -> &'static str {
 }
 
 /// `GET /api/media/covers/:kind/:id` — cover image; a 404 makes the UI show a
-/// placeholder. `kind` is `artist|album|playlist`.
+/// placeholder. `kind` is `album|artist|playlist`.
+///
+/// Query `size`: `preview` (default) serves the small JPEG derivative when one
+/// exists, `full` the original; a missing/undecodable preview always falls back
+/// to the original (plan `doc/cover-preview-plan.md`).
 pub async fn serve_cover(
     State(state): State<AppState>,
     Path((kind, id)): Path<(String, i64)>,
+    Query(query): Query<CoverQuery>,
     headers: HeaderMap,
 ) -> Response {
-    let rel = match kind.as_str() {
-        "album" => album_cover_rel(&state, id).await,
-        "artist" => artist_cover_rel(&state, id).await,
-        "playlist" => playlist_cover_rel(&state, id).await,
+    let want_full = query.size.as_deref().is_some_and(|s| s.eq_ignore_ascii_case("full"));
+    let pair = match kind.as_str() {
+        "album" => album_cover_pair(&state, id).await,
+        "artist" => artist_cover_pair(&state, id).await,
+        "playlist" => playlist_cover_pair(&state, id).await,
         _ => None,
     };
 
-    match rel {
-        Some(rel) => serve_image(&state, &rel, "обложка", &headers).await,
+    let pair = match pair {
+        Some(pair) => pair,
         None => {
-            problem(StatusCode::NOT_FOUND, "not_found", format!("обложка {kind}/{id} не найдена"))
+            return problem(
+                StatusCode::NOT_FOUND,
+                "not_found",
+                format!("обложка {kind}/{id} не найдена"),
+            )
         }
-    }
+    };
+
+    // preview → original fallback: any preview that is not (yet) on disk is skipped.
+    let rel = if !want_full {
+        pair.0
+            .as_deref()
+            .filter(|p| media_path_for(&state.paths, p).is_some_and(|path| path.exists()))
+            .map(str::to_string)
+            .unwrap_or(pair.1.clone())
+    } else {
+        pair.1
+    };
+    serve_image(&state, &rel, "обложка", &headers).await
+}
+
+#[derive(Deserialize)]
+pub struct CoverQuery {
+    pub size: Option<String>,
 }
 
 /// `GET /api/media/album-images/:id` — one image of the album gallery.
@@ -214,31 +242,33 @@ async fn serve_image(state: &AppState, rel: &str, what: &str, req: &HeaderMap) -
         .unwrap_or_else(|_| problem(StatusCode::INTERNAL_SERVER_ERROR, "io_error", "сбой ответа"))
 }
 
-async fn album_cover_rel(state: &AppState, album_id: i64) -> Option<String> {
+/// `(preview_rel, original_rel)` of an album cover.
+async fn album_cover_pair(state: &AppState, album_id: i64) -> Option<(Option<String>, String)> {
     let detail = model::repo::library::get_album(&state.pool, album_id).await.ok()?;
-    detail.album.cover_path
+    Some((detail.album.cover_preview_path, detail.album.cover_path?))
 }
 
-async fn artist_cover_rel(state: &AppState, artist_id: i64) -> Option<String> {
+/// `(preview_rel, original_rel)` of an artist image.
+async fn artist_cover_pair(state: &AppState, artist_id: i64) -> Option<(Option<String>, String)> {
     let detail = model::repo::library::get_artist(&state.pool, artist_id).await.ok()?;
-    detail.artist.image_path
+    Some((detail.artist.image_preview_path, detail.artist.image_path?))
 }
 
 /// A playlist has no own cover file: derive one from its tracks — the first
 /// album cover among them, else the first artist image, else nothing (the UI
 /// shows its placeholder).
-async fn playlist_cover_rel(state: &AppState, playlist_id: i64) -> Option<String> {
+async fn playlist_cover_pair(state: &AppState, playlist_id: i64) -> Option<(Option<String>, String)> {
     let tracks = model::repo::playlists::tracks_of(&state.pool, playlist_id).await.ok()?;
     for track in &tracks {
         if let Some(album_id) = track.album_id
-            && let Some(rel) = album_cover_rel(state, album_id).await
+            && let Some(pair) = album_cover_pair(state, album_id).await
         {
-            return Some(rel);
+            return Some(pair);
         }
     }
     for track in &tracks {
-        if let Some(rel) = artist_cover_rel(state, track.artist_id).await {
-            return Some(rel);
+        if let Some(pair) = artist_cover_pair(state, track.artist_id).await {
+            return Some(pair);
         }
     }
     None

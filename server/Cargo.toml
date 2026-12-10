@@ -30,3 +30,4 @@ tracing-subscriber.workspace = true
 tokio = { workspace = true, features = ["macros", "rt-multi-thread", "test-util"] }
 tower = { workspace = true, features = ["util"] }
 sqlx.workspace = true
+image.workspace = true

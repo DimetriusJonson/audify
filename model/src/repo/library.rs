@@ -83,7 +83,7 @@ pub async fn recent(pool: &DbPool, limit: i64) -> Result<RecentPlayed, AppError>
 
     let albums: Vec<AlbumWithArtist> = sqlx::query_as(
         "SELECT al.id AS id, al.artist_id AS artist_id, ar.name AS artist_name, \
-         al.title AS title, al.year AS year, al.genre AS genre, al.cover_path AS cover_path, \
+         al.title AS title, al.year AS year, al.genre AS genre, al.cover_path AS cover_path, al.cover_preview_path AS cover_preview_path, \
          al.created_at AS created_at, \
          (SELECT COUNT(*) FROM tracks t WHERE t.album_id = al.id) AS track_count \
          FROM albums al \
@@ -99,7 +99,7 @@ pub async fn recent(pool: &DbPool, limit: i64) -> Result<RecentPlayed, AppError>
 
     let artists: Vec<ArtistWithCounts> = sqlx::query_as(
         "SELECT a.id AS id, a.name AS name, a.genre AS genre, a.bio AS bio, \
-         a.image_path AS image_path, a.created_at AS created_at, \
+         a.image_path AS image_path, a.image_preview_path AS image_preview_path, a.created_at AS created_at, \
          (SELECT COUNT(*) FROM tracks t WHERE t.artist_id = a.id) AS track_count, \
          (SELECT COUNT(*) FROM albums al WHERE al.artist_id = a.id) AS album_count \
          FROM artists a \
@@ -161,7 +161,7 @@ pub async fn get_track(pool: &DbPool, id: i64) -> Result<crate::models::Track, A
 pub async fn list_artists(pool: &DbPool) -> Result<Vec<ArtistWithCounts>, AppError> {
     Ok(sqlx::query_as(
         "SELECT a.id AS id, a.name AS name, a.genre AS genre, a.bio AS bio, \
-         a.image_path AS image_path, a.created_at AS created_at, \
+         a.image_path AS image_path, a.image_preview_path AS image_preview_path, a.created_at AS created_at, \
          (SELECT COUNT(*) FROM tracks t WHERE t.artist_id = a.id) AS track_count, \
          (SELECT COUNT(*) FROM albums al WHERE al.artist_id = a.id) AS album_count \
          FROM artists a ORDER BY a.name COLLATE NOCASE",
@@ -173,7 +173,7 @@ pub async fn list_artists(pool: &DbPool) -> Result<Vec<ArtistWithCounts>, AppErr
 pub async fn get_artist(pool: &DbPool, id: i64) -> Result<ArtistDetail, AppError> {
     let artist: ArtistWithCounts = sqlx::query_as(
         "SELECT a.id AS id, a.name AS name, a.genre AS genre, a.bio AS bio, \
-         a.image_path AS image_path, a.created_at AS created_at, \
+         a.image_path AS image_path, a.image_preview_path AS image_preview_path, a.created_at AS created_at, \
          (SELECT COUNT(*) FROM tracks t WHERE t.artist_id = a.id) AS track_count, \
          (SELECT COUNT(*) FROM albums al WHERE al.artist_id = a.id) AS album_count \
          FROM artists a WHERE a.id = ?",
@@ -195,7 +195,7 @@ pub async fn artist_albums(
 ) -> Result<Vec<AlbumWithArtist>, AppError> {
     Ok(sqlx::query_as(
         "SELECT al.id AS id, al.artist_id AS artist_id, ar.name AS artist_name, \
-         al.title AS title, al.year AS year, al.genre AS genre, al.cover_path AS cover_path, \
+         al.title AS title, al.year AS year, al.genre AS genre, al.cover_path AS cover_path, al.cover_preview_path AS cover_preview_path, \
          al.created_at AS created_at, \
          (SELECT COUNT(*) FROM tracks t WHERE t.album_id = al.id) AS track_count \
          FROM albums al JOIN artists ar ON ar.id = al.artist_id \
@@ -222,7 +222,7 @@ pub async fn artist_tracks(pool: &DbPool, artist_id: i64) -> Result<Vec<TrackVie
 pub async fn get_album(pool: &DbPool, id: i64) -> Result<crate::models::AlbumDetail, AppError> {
     let album: AlbumWithArtist = sqlx::query_as(
         "SELECT al.id AS id, al.artist_id AS artist_id, ar.name AS artist_name, \
-         al.title AS title, al.year AS year, al.genre AS genre, al.cover_path AS cover_path, \
+         al.title AS title, al.year AS year, al.genre AS genre, al.cover_path AS cover_path, al.cover_preview_path AS cover_preview_path, \
          al.created_at AS created_at, \
          (SELECT COUNT(*) FROM tracks t WHERE t.album_id = al.id) AS track_count \
          FROM albums al JOIN artists ar ON ar.id = al.artist_id WHERE al.id = ?",
@@ -277,18 +277,19 @@ pub async fn album_tracks(pool: &DbPool, album_id: i64) -> Result<Vec<TrackView>
 /// audio files, album covers, gallery images and the artist image — so the caller
 /// can remove them from disk.
 pub async fn delete_artist(pool: &DbPool, id: i64) -> Result<Vec<String>, AppError> {
-    let image: (Option<String>,) = sqlx::query_as("SELECT image_path FROM artists WHERE id = ?")
-        .bind(id)
-        .fetch_optional(pool)
-        .await?
-        .ok_or_else(|| AppError::not_found(format!("артист {id}")))?;
+    let image: (Option<String>, Option<String>) =
+        sqlx::query_as("SELECT image_path, image_preview_path FROM artists WHERE id = ?")
+            .bind(id)
+            .fetch_optional(pool)
+            .await?
+            .ok_or_else(|| AppError::not_found(format!("артист {id}")))?;
 
     let tracks: Vec<(String,)> = sqlx::query_as("SELECT path FROM tracks WHERE artist_id = ?")
         .bind(id)
         .fetch_all(pool)
         .await?;
-    let covers: Vec<(Option<String>,)> =
-        sqlx::query_as("SELECT cover_path FROM albums WHERE artist_id = ?")
+    let covers: Vec<(Option<String>, Option<String>)> =
+        sqlx::query_as("SELECT cover_path, cover_preview_path FROM albums WHERE artist_id = ?")
             .bind(id)
             .fetch_all(pool)
             .await?;
@@ -308,32 +309,41 @@ pub async fn delete_artist(pool: &DbPool, id: i64) -> Result<Vec<String>, AppErr
     let mut files: Vec<String> = tracks
         .into_iter()
         .map(|(path,)| path)
-        .chain(covers.into_iter().filter_map(|(cover,)| cover))
+        .chain(
+            covers
+                .into_iter()
+                .flat_map(|(cover, preview)| [cover, preview].into_iter().flatten()),
+        )
         .chain(gallery.into_iter().map(|(path,)| path))
         .collect();
     files.extend(image.0);
+    files.extend(image.1);
     Ok(files)
 }
 
-/// Sets the artist's cover image. Returns the previous data-dir-relative path (if
-/// any) so the caller can remove the old file from disk.
+/// Sets the artist's cover image and its preview. Returns the previous
+/// data-dir-relative paths (image + preview, if any) so the caller can remove
+/// the old files from disk.
 pub async fn set_artist_image(
     pool: &DbPool,
     id: i64,
     path: &str,
-) -> Result<Option<String>, AppError> {
-    let old: (Option<String>,) = sqlx::query_as("SELECT image_path FROM artists WHERE id = ?")
-        .bind(id)
-        .fetch_optional(pool)
-        .await?
-        .ok_or_else(|| AppError::not_found(format!("артист {id}")))?;
+    preview_path: &str,
+) -> Result<Vec<String>, AppError> {
+    let old: (Option<String>, Option<String>) =
+        sqlx::query_as("SELECT image_path, image_preview_path FROM artists WHERE id = ?")
+            .bind(id)
+            .fetch_optional(pool)
+            .await?
+            .ok_or_else(|| AppError::not_found(format!("артист {id}")))?;
 
-    sqlx::query("UPDATE artists SET image_path = ? WHERE id = ?")
+    sqlx::query("UPDATE artists SET image_path = ?, image_preview_path = ? WHERE id = ?")
         .bind(path)
+        .bind(preview_path)
         .bind(id)
         .execute(pool)
         .await?;
-    Ok(old.0)
+    Ok([old.0, old.1].into_iter().flatten().collect())
 }
 
 /// Deletes an album together with its tracks (playlist memberships and listen
@@ -342,11 +352,12 @@ pub async fn set_artist_image(
 /// Returns the data-dir-relative paths of the audio files, the cover and the
 /// gallery images to remove from disk.
 pub async fn delete_album(pool: &DbPool, id: i64) -> Result<Vec<String>, AppError> {
-    let cover: (Option<String>,) = sqlx::query_as("SELECT cover_path FROM albums WHERE id = ?")
-        .bind(id)
-        .fetch_optional(pool)
-        .await?
-        .ok_or_else(|| AppError::not_found(format!("альбом {id}")))?;
+    let cover: (Option<String>, Option<String>) =
+        sqlx::query_as("SELECT cover_path, cover_preview_path FROM albums WHERE id = ?")
+            .bind(id)
+            .fetch_optional(pool)
+            .await?
+            .ok_or_else(|| AppError::not_found(format!("альбом {id}")))?;
 
     let tracks: Vec<(String,)> = sqlx::query_as("SELECT path FROM tracks WHERE album_id = ?")
         .bind(id)
@@ -370,6 +381,7 @@ pub async fn delete_album(pool: &DbPool, id: i64) -> Result<Vec<String>, AppErro
 
     let mut files: Vec<String> = tracks.into_iter().map(|(path,)| path).collect();
     files.extend(cover.0);
+    files.extend(cover.1);
     files.extend(gallery.into_iter().map(|(path,)| path));
     Ok(files)
 }
