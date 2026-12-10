@@ -332,7 +332,13 @@ pub fn observe_width(
 /// page through the remaining cards.
 #[component]
 pub fn PagedShelf(
-    title: &'static str,
+    /// Shelf title; `None` hides the title row's text (for pages that render
+    /// their own header above the shelf).
+    #[prop(optional)]
+    title: Option<&'static str>,
+    /// Turns the shelf title into a link to `href` (client-side navigation).
+    #[prop(optional)]
+    title_href: Option<&'static str>,
     /// Total number of cards on the shelf.
     total: usize,
     /// Builds the card for item `i`; called once per visible card. Wrapped in
@@ -396,7 +402,15 @@ pub fn PagedShelf(
                     }
                 }
             >
-                <h2 class="text-xl font-semibold text-ink">{title}</h2>
+                {title.map(|title| view! {
+                    <h2 class="text-xl font-semibold text-ink">
+                        {title_href.map(|href| view! {
+                            <A href=href attr:class="transition-colors hover:text-primary hover:underline">
+                                {title}
+                            </A>
+                        })}
+                    </h2>
+                })}
                 <div class="flex items-center gap-1">
                     <button
                         class="inline-flex h-8 w-8 items-center justify-center rounded-lg border border-line text-ink-muted transition-colors hover:bg-surface-alt hover:text-ink disabled:pointer-events-none disabled:opacity-40"

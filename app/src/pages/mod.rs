@@ -1,5 +1,6 @@
 pub mod album;
 pub mod artist;
+pub mod artists;
 pub mod home;
 pub mod library;
 pub mod playlist;

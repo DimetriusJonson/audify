@@ -1,0 +1,88 @@
+//! The dedicated "Артисты" page: the same card shelf as the artists block on
+//! the home page — the paged grid of `ArtistCard`s with the ‹ / › buttons.
+
+use std::sync::Arc;
+
+use send_wrapper::SendWrapper;
+
+use leptos::prelude::*;
+
+use crate::api::{self, ArtistWithCounts};
+use crate::components::cards::{ArtistCard, PagedShelf};
+use crate::components::ui::{EmptyState, Spinner};
+use crate::state::PlayerState;
+
+#[component]
+pub fn ArtistsPage(player: Arc<PlayerState>) -> impl IntoView {
+    let (artists, set_artists) = signal(Option::<Vec<ArtistWithCounts>>::None);
+    // Same retry pattern as the home page: a failed fetch turns the spinner
+    // into a prompt instead of an endless spinner; bumping `reload` re-runs
+    // the effect below.
+    let (error, set_error) = signal(false);
+    let (reload, set_reload) = signal(0u32);
+
+    // Also depends on `imports.finished()`: a completed import bumps it, so
+    // the shelf refreshes right after the import settles.
+    let import_store = crate::app::stores().imports;
+    Effect::new(move |_| {
+        let (set_artists, set_error) = (set_artists, set_error);
+        let _ = reload.get();
+        let _ = import_store.finished().get();
+        wasm_bindgen_futures::spawn_local(async move {
+            match api::list_artists().await {
+                Ok(list) => set_artists.set(Some(list)),
+                Err(_) => set_error.set(true),
+            }
+        });
+    });
+
+    view! {
+        // Page header: the title and the description. The "Назад" button above
+        // the content is rendered globally by `BackUnlessHome` in app.rs.
+        <div class="mb-6">
+            <h1 class="text-3xl font-bold text-ink">"Артисты"</h1>
+            <p class="mt-1 max-w-2xl text-sm text-ink-muted">
+                "Все исполнители из вашей библиотеки. Откройте карточку артиста, чтобы увидеть его альбомы и треки, или нажмите кнопку воспроизведения на карточке, чтобы слушать."
+            </p>
+        </div>
+        {move || match artists.get() {
+            None if error.get() => view! {
+                <div class="py-16 text-center text-sm text-ink-soft">
+                    "Не удалось загрузить список артистов. "
+                    <button
+                        class="font-medium text-accent hover:underline"
+                        on:click=move |_| set_reload.update(|n| *n += 1)
+                    >
+                        "Повторить"
+                    </button>
+                </div>
+            }
+                .into_any(),
+            None => view! { <Spinner /> }.into_any(),
+            Some(list) if list.is_empty() => view! {
+                <EmptyState
+                    title="Артистов пока нет"
+                    hint="Импортируйте музыкальные файлы — артисты появятся здесь автоматически."
+                />
+            }
+                .into_any(),
+            Some(list) => {
+                // Two rows of artist cards, paged with ‹ / ›; each builder gets
+                // its own owned handle of the player and of the list — exactly
+                // like the home-page artists block. The shelf has no title of
+                // its own: the page header above already says «Артисты».
+                let total = list.len();
+                let player = player.clone();
+                let item: SendWrapper<Arc<dyn Fn(usize) -> AnyView>> = SendWrapper::new(
+                    Arc::new(move |i| {
+                        view! {
+                            <ArtistCard artist=list[i].clone() player=player.clone() />
+                        }
+                        .into_any()
+                    }),
+                );
+                view! { <PagedShelf total item card_width=176 /> }.into_any()
+            }
+        }}
+    }
+}

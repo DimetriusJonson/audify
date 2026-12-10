@@ -272,7 +272,7 @@ pub fn HomePage(
                             .into_any()
                         }),
                     );
-                    view! { <PagedShelf title="Артисты" total item card_width=176 /> }
+                    view! { <PagedShelf title="Артисты" title_href="/artists" total item card_width=176 /> }
                 })
             })}
 

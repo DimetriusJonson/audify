@@ -15,6 +15,7 @@ use crate::components::toast::ToastHost;
 use crate::components::ui::BackButton;
 use crate::pages::album::AlbumPage;
 use crate::pages::artist::ArtistPage;
+use crate::pages::artists::ArtistsPage;
 use crate::pages::home::HomePage;
 use crate::pages::library::LibraryPage;
 use crate::pages::playlist::PlaylistPage;
@@ -70,6 +71,7 @@ pub fn App() -> impl IntoView {
                         <Routes fallback=NotFound>
                             <Route path=path!("/") view=HomePageView />
                             <ParentRoute path=path!("/artists") view=Outlet>
+                                <Route path=path!("/") view=ArtistsPageView />
                                 <Route path=path!(":id") view=ArtistPageView />
                             </ParentRoute>
                             <ParentRoute path=path!("/albums") view=Outlet>
@@ -124,6 +126,12 @@ pub struct Stores {
 fn HomePageView() -> impl IntoView {
     let s = stores();
     view! { <HomePage player=s.player toasts=s.toasts imports=s.imports /> }
+}
+
+#[component]
+fn ArtistsPageView() -> impl IntoView {
+    let s = stores();
+    view! { <ArtistsPage player=s.player /> }
 }
 
 #[component]
