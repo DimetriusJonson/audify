@@ -10,6 +10,8 @@ use crate::state::{ImportStore, QueueSource, ThemeMode, ThemeStore, ToastStore};
 
 use crate::components::icons::{IconClose, IconImport, IconMoon, IconSearch, IconSettings, IconTheme};
 use crate::components::import::{is_desktop, pick_and_start_import};
+use crate::components::update_icons::{NAV_ICON, DownloadIcon, RefreshIcon};
+use crate::update_store::UpdateStore;
 
 /// Header height from the design system. The bar itself spans the full window;
 /// its controls live in a `max-w-6xl` column so they line up with the page
@@ -23,6 +25,7 @@ pub fn Header(
     imports: Arc<ImportStore>,
     toasts: Arc<ToastStore>,
     theme: Arc<ThemeStore>,
+    update: Arc<UpdateStore>,
 ) -> impl IntoView {
     view! {
         <header class=HEADER_CLASS>
@@ -57,6 +60,9 @@ pub fn Header(
                     </button>
                 })}
 
+                // Updates are a desktop capability: the browser build has no update path.
+                {update.is_supported().then(|| view! { <UpdateCheckButton update=update /> })}
+
                 <A
                     href="/settings"
                     attr:class="inline-flex h-9 w-9 items-center justify-center rounded-lg text-nav-ink nav-ink-dark transition-opacity hover:opacity-80"
@@ -69,6 +75,28 @@ pub fn Header(
                 <ThemeToggle theme=theme />
             </div>
         </header>
+    }
+}
+
+/// «Check for updates»: spins while a check runs, answers with the release notes banner.
+#[component]
+fn UpdateCheckButton(update: Arc<UpdateStore>) -> impl IntoView {
+    let state = update.signal();
+    let busy = move || state.get().phase.is_busy();
+    view! {
+        <button
+            class="inline-flex h-9 w-9 items-center justify-center rounded-lg text-nav-ink nav-ink-dark transition-opacity hover:opacity-80 disabled:opacity-60"
+            title=move || if busy() { "Проверка обновлений…" } else { "Проверить обновления" }
+            aria-label="Проверить обновления"
+            disabled=busy
+            on:click=move |_| update.check(true)
+        >
+            {move || if busy() {
+                view! { <RefreshIcon class=NAV_ICON spinning=true /> }.into_any()
+            } else {
+                view! { <DownloadIcon class=NAV_ICON /> }.into_any()
+            }}
+        </button>
     }
 }
 

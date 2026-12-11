@@ -1,0 +1,10 @@
+{
+  "identifier": "loopback-updates",
+  "description": "Lets the app page, served by the embedded server, drive the updater.",
+  "windows": ["main"],
+  "local": false,
+  "remote": {
+    "urls": ["http://127.0.0.1:*"]
+  },
+  "permissions": ["allow-check-update", "allow-install-update", "allow-restart-app"]
+}

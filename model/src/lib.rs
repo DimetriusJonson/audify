@@ -10,3 +10,4 @@ pub mod repo;
 pub mod sanitize;
 pub mod smart;
 pub mod sqlsafe;
+pub mod update;

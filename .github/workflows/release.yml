@@ -24,10 +24,13 @@ jobs:
       fail-fast: false
       matrix:
         include:
+          # `app` is the bundle the updater package (`*.app.tar.gz` + `.sig`) is made from. With
+          # `bundle.targets: "all"` the macOS bundler keeps only the dmg and deletes the app as an
+          # intermediate step, which leaves macOS with no updater artifact at all.
           - platform: 'macos-latest'
-            args: '--target aarch64-apple-darwin' # M1/M2/M3 Silicon Macs
+            args: '--target aarch64-apple-darwin --bundles app,dmg' # M1/M2/M3 Silicon Macs
           - platform: 'macos-latest'
-            args: '--target x86_64-apple-darwin'  # Intel Macs
+            args: '--target x86_64-apple-darwin --bundles app,dmg'  # Intel Macs
           - platform: 'ubuntu-latest'
             args: '--target x86_64-unknown-linux-gnu'
           - platform: 'windows-latest'
@@ -83,10 +86,13 @@ jobs:
             src-tauri -> target
 
       # No npm: the frontend is built by cargo-leptos (`beforeBuildCommand` in tauri.conf.json)
-      # and `public/` is committed. The app has no updater plugin, so no signing key is needed.
+      # and `public/` is committed.
       - uses: tauri-apps/tauri-action@v1
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          # The key has no passphrase, like `just build` reading `~/.tauri/audiofy.key`; add
+          # TAURI_SIGNING_PRIVATE_KEY_PASSWORD if the key ever gets one.
+          TAURI_SIGNING_PRIVATE_KEY: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY }}
         with:
           tagName: ${{ env.TAG }}
           releaseName: ${{ env.TAG }}
@@ -94,6 +100,9 @@ jobs:
           releaseDraft: true
           prerelease: false
           args: ${{ matrix.args }}
+          # Every job would read and rewrite the same `latest.json`, so concurrent builds lose each
+          # other's platforms. The `publish` job writes the manifest once, after all builds.
+          uploadUpdaterJson: false
 
   publish:
     name: Publish release
@@ -138,5 +147,39 @@ jobs:
           check '(-setup\.exe|\.msi)$' 'Windows'
           [ "$fail" = 0 ]
 
+      - name: Build the updater manifest
+        run: |
+          TAG=${{ steps.tag.outputs.tag }}
+          mkdir -p /tmp/updater
+          gh release download "$TAG" --pattern '*.sig' --dir /tmp/updater/sigs
+          # Not `releases/tags/$TAG`: that endpoint hides drafts, and the release is a draft until
+          # the next step. `apiUrl` is the asset's stable id, the same form tauri-action writes.
+          gh release view "$TAG" --json assets \
+            --jq '[.assets[] | select(.name != "latest.json") | select(.name | endswith(".sig") | not) | {name, url: .apiUrl}]' \
+            > /tmp/updater/assets.json
+          gh release view "$TAG" --json body --jq '.body // ""' > /tmp/updater/notes.txt
+          CREATED=$(gh release view "$TAG" --json createdAt --jq '.createdAt')
+          VERSION=$(python3 -c "import tomllib;print(tomllib.load(open('Cargo.toml','rb'))['workspace']['package']['version'])")
+          python3 .github/scripts/updater_manifest.py \
+            --assets /tmp/updater/assets.json \
+            --sigs /tmp/updater/sigs \
+            --notes-file /tmp/updater/notes.txt \
+            --notes-i18n release-notes.json \
+            --version "$VERSION" \
+            --pub-date "$CREATED" \
+            --out latest.json
+
       - name: Publish
-        run: gh release edit "${{ steps.tag.outputs.tag }}" --draft=false
+        run: |
+          TAG=${{ steps.tag.outputs.tag }}
+          gh release upload "$TAG" latest.json --clobber
+          gh release edit "$TAG" --draft=false
+
+      # The endpoint is `releases/latest/download/latest.json`: a draft, a stale version or a
+      # missing platform means the app can never update itself on that OS.
+      - name: Verify the published release
+        run: |
+          python3 .github/scripts/verify_release.py \
+            --repo "${{ github.repository }}" \
+            --tag "${{ steps.tag.outputs.tag }}" \
+            --expected darwin-aarch64,darwin-x86_64,linux-x86_64,windows-x86_64

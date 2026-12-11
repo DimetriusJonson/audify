@@ -13,6 +13,7 @@ use crate::components::layout::Header;
 use crate::components::player::PlayerPanel;
 use crate::components::toast::ToastHost;
 use crate::components::ui::BackButton;
+use crate::components::update_banner::UpdateBanner;
 use crate::pages::album::AlbumPage;
 use crate::pages::artist::ArtistPage;
 use crate::pages::artists::ArtistsPage;
@@ -24,6 +25,7 @@ use crate::pages::smart::{SmartIndexPage, SmartPlaylistPage};
 use crate::state::{
     AnalysisStore, ImportStore, MetadataStore, PlayerState, SharedEvents, ThemeStore, ToastStore,
 };
+use crate::update_store::UpdateStore;
 
 #[component]
 pub fn App() -> impl IntoView {
@@ -38,6 +40,7 @@ pub fn App() -> impl IntoView {
     let analysis = Arc::new(AnalysisStore::new(events.clone()));
     let metadata = Arc::new(MetadataStore::new(events));
     let dialog = Arc::new(CreatePlaylistStore::new());
+    let update = Arc::new(UpdateStore::new(toasts.clone()));
 
     // One-time wiring: ticker, shortcuts, settings mirror, SSE subscriptions.
     player.clone().install(toasts.clone());
@@ -63,7 +66,14 @@ pub fn App() -> impl IntoView {
 
         <Router>
             <div class="flex h-screen flex-col bg-app text-ink">
-                <Header imports=imports.clone() toasts=toasts.clone() theme=theme />
+                <Header
+                    imports=imports.clone()
+                    toasts=toasts.clone()
+                    theme=theme
+                    update=update.clone()
+                />
+
+                <UpdateBanner update=update />
 
                 <main class="min-h-0 flex-1 overflow-y-auto">
                     <div class="mx-auto w-full max-w-6xl px-4 py-8 md:px-6">

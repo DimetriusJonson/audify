@@ -13,6 +13,7 @@ leptos_meta.workspace = true
 leptos_router.workspace = true
 serde.workspace = true
 serde_json.workspace = true
+serde-wasm-bindgen = "0.6"
 send_wrapper = "0.6"
 urlencoding.workspace = true
 wasm-bindgen.workspace = true

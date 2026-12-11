@@ -15,3 +15,5 @@ pub mod smart;
 pub mod table;
 pub mod toast;
 pub mod ui;
+pub mod update_banner;
+pub mod update_icons;

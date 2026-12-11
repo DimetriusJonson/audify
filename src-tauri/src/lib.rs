@@ -5,6 +5,8 @@
 use std::net::SocketAddr;
 use std::path::PathBuf;
 
+mod update;
+
 use log::info;
 use tauri::{AppHandle, Manager, WebviewUrl, WebviewWindowBuilder, WindowEvent};
 use tauri::menu::{Menu, MenuItem};
@@ -113,7 +115,13 @@ pub fn run() {
         }))
         .plugin(tauri_plugin_log::Builder::new().build())
         .plugin(tauri_plugin_dialog::init())
-        .invoke_handler(tauri::generate_handler![pick_folder])
+        .plugin(tauri_plugin_updater::Builder::new().build())
+        .invoke_handler(tauri::generate_handler![
+            pick_folder,
+            update::check_update,
+            update::install_update,
+            update::restart_app
+        ])
         .on_window_event(|window, event| {
             // «Close» hides to the tray; only the tray's «Quit» really exits.
             if let WindowEvent::CloseRequested { api, .. } = event {
