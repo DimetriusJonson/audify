@@ -6,5 +6,9 @@
   "0.1.1": {
     "en": "Fix packaged desktop launch: resolve bundled frontend assets correctly so the app window loads.",
     "ru": "Исправлен запуск desktop-сборки: корректно определяется путь к упакованным frontend-ресурсам, окно приложения загружается."
+  },
+  "0.1.2": {
+    "en": "Fix a player crash on page navigation while playing (\"Tried to access a reactive value that has already been disposed\").",
+    "ru": "Исправлен краш плеера при переходе между страницами во время воспроизведения («Tried to access a reactive value that has already been disposed»)."
   }
 }
