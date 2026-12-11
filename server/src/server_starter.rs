@@ -30,6 +30,11 @@ pub async fn start_axum_server(addr: Option<SocketAddr>) -> anyhow::Result<()> {
         .with(filter)
         .with(fmt::layer().with_ansi(true).with_line_number(true))
         .with(LogBridge);
+    // Release builds never emit DEBUG/TRACE, even if `RUST_LOG` asks for them.
+    #[cfg(debug_assertions)]
+    let subscriber = subscriber.with(tracing::level_filters::LevelFilter::TRACE);
+    #[cfg(not(debug_assertions))]
+    let subscriber = subscriber.with(tracing::level_filters::LevelFilter::INFO);
     let _ = tracing::subscriber::set_global_default(subscriber);
 
     let mut conf = get_configuration(None).context("not reading leptos configuration")?;
