@@ -1,0 +1,142 @@
+name: Release
+
+on:
+  push:
+    tags: ["v*"]
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+# A force-pushed tag rebuilds the same release; two runs of one tag must not upload at once.
+concurrency:
+  group: release-${{ github.ref }}
+  cancel-in-progress: false
+
+env:
+  # cargo-leptos otherwise fetches its own default Tailwind, so the shipped CSS would be built by
+  # a different compiler than every local build (`just build`, `just watch`).
+  LEPTOS_TAILWIND_VERSION: v4.3.3
+
+jobs:
+  build:
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - platform: 'macos-latest'
+            args: '--target aarch64-apple-darwin' # M1/M2/M3 Silicon Macs
+          - platform: 'macos-latest'
+            args: '--target x86_64-apple-darwin'  # Intel Macs
+          - platform: 'ubuntu-latest'
+            args: '--target x86_64-unknown-linux-gnu'
+          - platform: 'windows-latest'
+            args: ''
+
+    runs-on: ${{ matrix.platform }}
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v4
+
+      # A tag that disagrees with `[workspace.package] version` makes the app announce a version
+      # no release provides.
+      - name: Check the tag against the app version
+        shell: bash
+        run: |
+          VERSION=$(python3 -c "import tomllib;print(tomllib.load(open('Cargo.toml','rb'))['workspace']['package']['version'])")
+          if [ "$GITHUB_EVENT_NAME" = "push" ]; then
+            TAG="$GITHUB_REF_NAME"
+          else
+            TAG="v$VERSION"
+          fi
+          if [ "$TAG" != "v$VERSION" ]; then
+            echo "Tag '$TAG' does not match the app version 'v$VERSION'."
+            exit 1
+          fi
+          echo "TAG=$TAG" >> "$GITHUB_ENV"
+          echo "VERSION=$VERSION" >> "$GITHUB_ENV"
+
+      - name: Install Linux deps
+        if: matrix.platform == 'ubuntu-latest'
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y libwebkit2gtk-4.1-dev libappindicator3-dev librsvg2-dev patchelf xdg-utils curl rpm libdbus-1-dev
+
+      - name: Setup Rust toolchain
+        uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: ${{ matrix.platform == 'macos-latest' && 'aarch64-apple-darwin,x86_64-apple-darwin,wasm32-unknown-unknown' || 'wasm32-unknown-unknown' }}
+
+      - name: Install cargo-leptos Linux and Mac
+        if: ${{ matrix.platform == 'macos-latest' || matrix.platform == 'ubuntu-latest' }}
+        run: curl --proto '=https' --tlsv1.2 -LsSf https://github.com/leptos-rs/cargo-leptos/releases/download/v0.3.11/cargo-leptos-installer.sh | sh
+
+      - name: Install cargo-leptos Windows
+        if: ${{ matrix.platform == 'windows-latest' }}
+        run: powershell -ExecutionPolicy Bypass -c "irm https://github.com/leptos-rs/cargo-leptos/releases/download/v0.3.11/cargo-leptos-installer.ps1 | iex"
+
+      - name: Rust cache
+        uses: swatinem/rust-cache@v2
+        with:
+          workspaces: |
+            . -> target
+            src-tauri -> target
+
+      # No npm: the frontend is built by cargo-leptos (`beforeBuildCommand` in tauri.conf.json)
+      # and `public/` is committed. The app has no updater plugin, so no signing key is needed.
+      - uses: tauri-apps/tauri-action@v1
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        with:
+          tagName: ${{ env.TAG }}
+          releaseName: ${{ env.TAG }}
+          releaseBody: 'See the assets to download this version and install.'
+          releaseDraft: true
+          prerelease: false
+          args: ${{ matrix.args }}
+
+  publish:
+    name: Publish release
+    needs: build
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    env:
+      GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Resolve the release tag
+        id: tag
+        run: |
+          VERSION=$(python3 -c "import tomllib;print(tomllib.load(open('Cargo.toml','rb'))['workspace']['package']['version'])")
+          if [ "$GITHUB_EVENT_NAME" = "push" ]; then
+            TAG="$GITHUB_REF_NAME"
+          else
+            TAG="v$VERSION"
+          fi
+          if ! gh release view "$TAG" --json isDraft > /dev/null; then
+            echo "No release for '$TAG': every build job failed, so there is nothing to publish."
+            exit 1
+          fi
+          echo "tag=$TAG" >> "$GITHUB_OUTPUT"
+
+      # A partial release (a failed platform) would leave users without that installer, so the
+      # draft is only un-drafted once every platform contributed its bundle.
+      - name: Verify the release covers every platform
+        run: |
+          gh release view "${{ steps.tag.outputs.tag }}" --json assets --jq '.assets[].name' > /tmp/assets.txt
+          fail=0
+          check() {
+            if ! grep -Eq "$1" /tmp/assets.txt; then
+              echo "::error::missing $2 bundle"
+              fail=1
+            fi
+          }
+          check 'aarch64.*\.dmg$' 'macOS arm64'
+          check '(x64|x86_64).*\.dmg$' 'macOS Intel'
+          check '\.(deb|rpm|AppImage)$' 'Linux'
+          check '(-setup\.exe|\.msi)$' 'Windows'
+          [ "$fail" = 0 ]
+
+      - name: Publish
+        run: gh release edit "${{ steps.tag.outputs.tag }}" --draft=false
