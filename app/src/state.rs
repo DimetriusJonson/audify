@@ -725,7 +725,9 @@ impl PlayerState {
         let original = tracks;
         let mut start = start.min(original.len() - 1);
         let mut queue = original.clone();
-        if self.shuffle.get() {
+        // Command path (event handlers, SSE callbacks): the read is never part
+        // of a reactive graph, so read it untracked to keep the console quiet.
+        if self.shuffle.get_untracked() {
             // Shuffle, but keep the requested track first.
             let first = queue.swap_remove(start);
             shuffle_in_place(&mut queue);
@@ -1220,7 +1222,11 @@ impl Default for PlayerState {
 
 fn apply_volume(state: &PlayerState) {
     if let Some(audio) = state.audio.get() {
-        let v = if state.muted.get() { 0.0 } else { state.volume.get() };
+        let v = if state.muted.get_untracked() {
+            0.0
+        } else {
+            state.volume.get_untracked()
+        };
         audio.set_volume(v);
     }
 }

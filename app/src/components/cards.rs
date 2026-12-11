@@ -303,12 +303,21 @@ pub fn observe_width(
 
     Effect::new(move |_| {
         let Some(el) = target.get() else { return };
+        // Detach the observer of a previous run first: this effect re-runs
+        // whenever the NodeRef's element is replaced, and an orphaned observer
+        // would stay alive after the component is cleaned up.
+        if let Some(old) = slot_for_effect.lock().unwrap_or_else(|e| e.into_inner()).take() {
+            old.disconnect();
+        }
         on_width(el.client_width() as f64);
         let cb_on_width = Arc::clone(&on_width);
+        // The JS callback captures the element itself, not the NodeRef: a
+        // queued resize notification can fire after the component is disposed,
+        // and reading a disposed NodeRef signal panics. A detached element
+        // measures 0, which every `on_width` caller already ignores.
+        let cb_el = el.clone();
         let cb = Closure::wrap(Box::new(move |_entries: js_sys::Array| {
-            if let Some(el) = target.get() {
-                cb_on_width(el.client_width() as f64);
-            }
+            cb_on_width(cb_el.client_width() as f64);
         }) as Box<dyn FnMut(js_sys::Array)>);
         let Ok(function) = cb.into_js_value().dyn_into::<js_sys::Function>() else {
             return;
