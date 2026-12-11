@@ -98,6 +98,8 @@ web-sys = { version = "0.3", features = [
   "BiquadFilterType",
   "GainNode",
   "HtmlMediaElement",
+  "MediaError",
+  "console",
 ]}
 
 [[workspace.metadata.leptos]]

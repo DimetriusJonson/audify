@@ -757,6 +757,17 @@ impl PlayerState {
         if self.is_playing.get_untracked() {
             let _ = audio.pause();
         } else {
+            // An element that hit a media error stays broken: `play()` on it
+            // just rejects, so the button looks dead. Reload instead — the
+            // current track, or the queue from the top if the errors drained
+            // it (`index` ends up `None`).
+            if audio.error().is_some() {
+                if self.current().get_untracked().is_none() && !self.queue.get_untracked().is_empty() {
+                    self.index.set(Some(0));
+                }
+                self.load_and_play();
+                return;
+            }
             // Resuming while the panel is closed brings it back.
             if !self.panel_visible.get_untracked() {
                 self.panel_visible.set(true);
@@ -1121,6 +1132,12 @@ impl PlayerState {
         let element = document.create_element("audio").expect("create audio");
         let audio: HtmlAudioElement = element.dyn_into().expect("audio element");
         audio.set_preload("auto");
+        // Keep the element in the document: some WebKitGTK builds never start
+        // the media pipeline for an element that was never attached, so the
+        // `error`/`play` events simply never fire and the track stays silent.
+        if let (Some(body), Some(node)) = (document.body(), audio.dyn_ref::<web_sys::Node>()) {
+            let _ = body.append_child(node);
+        }
 
         let st = self.me.get().expect("install before use").clone();
         let ended = Closure::wrap(Box::new(move |_e: web_sys::Event| {
@@ -1169,8 +1186,23 @@ impl PlayerState {
         let st = self.me.get().expect("install before use").clone();
         let error_cb = Closure::wrap(Box::new(move |_e: web_sys::Event| {
             st.is_playing.set(false);
+            // Log the media error details: the code distinguishes a decode
+            // failure (3) / src not supported (4, usually a missing GStreamer
+            // decoder in WebKitGTK) from a network failure (2), which a plain
+            // toast never tells us.
+            let detail = st
+                .audio
+                .get()
+                .and_then(|a| a.error())
+                .map(|e| format!("код {}, {}: {}", e.code(), e.message(), st.current().get_untracked().map(|t| t.title).unwrap_or_default()))
+                .unwrap_or_default();
+            web_sys::console::error_1(&format!("audio error: {detail}").into());
             if let Some(toasts) = st.toasts.get() {
-                toasts.error("Не удалось воспроизвести трек");
+                toasts.error(if detail.is_empty() {
+                    "Не удалось воспроизвести трек".into()
+                } else {
+                    format!("Не удалось воспроизвести трек: {detail}")
+                });
             }
             // Skip to the next track so one broken file does not stall the queue.
             st.next();
