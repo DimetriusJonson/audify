@@ -64,6 +64,7 @@ pub async fn build_app_router(
 /// and falls back to the CSR shell for everything else.
 async fn file_or_index(uri: Uri, State(state): State<AppState>) -> Response {
     let root = state.leptos_options.site_root.clone();
+    let path = uri.path().to_owned();
     let req = axum::http::Request::builder().uri(uri).body(Body::empty());
     if let Ok(req) = req {
         match ServeDir::new(std::path::Path::new(root.as_ref())).oneshot(req).await {
@@ -76,6 +77,10 @@ async fn file_or_index(uri: Uri, State(state): State<AppState>) -> Response {
                 tracing::error!("static file serving failed: {err}");
             }
         }
+    }
+    // Don't mask missing static assets with the SPA shell.
+    if path.starts_with("/pkg/") || path.rsplit('/').next().is_some_and(|name| name.contains('.')) {
+        return (StatusCode::NOT_FOUND, format!("not found: {path}")).into_response();
     }
     index_handler(State(state)).await
 }

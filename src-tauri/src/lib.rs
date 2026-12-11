@@ -29,19 +29,39 @@ async fn pick_folder(app: AppHandle) -> Result<Option<String>, String> {
     Ok(path.and_then(|pb| pb.into_path().ok()).map(|p| p.display().to_string()))
 }
 
-/// Dev builds read the site from the workspace `site/` dir; packaged builds from
-/// the resources bundled next to the executable.
-fn site_dir() -> PathBuf {
+/// Dev builds read the site from the workspace `site/` dir; packaged builds resolve
+/// the bundled `site/` resource from the Tauri resource directory.
+fn site_dir(app: &AppHandle) -> PathBuf {
     if cfg!(debug_assertions) {
-        PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../site")
-    } else {
-        std::env::current_exe()
-            .ok()
-            .and_then(|exe| exe.parent().map(|p| p.to_path_buf()))
-            .unwrap_or_else(|| PathBuf::from("."))
-            .join("_up_")
-            .join("site")
+        return PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../site");
     }
+
+    let has_site = |dir: &PathBuf| dir.join("pkg").join("audify.js").is_file();
+
+    let mut candidates: Vec<PathBuf> = Vec::new();
+    if let Ok(dir) = app.path().resource_dir() {
+        candidates.push(dir.join("site"));
+        candidates.push(dir.join("_up_").join("site"));
+        candidates.push(dir);
+    }
+    if let Some(exe_dir) = std::env::current_exe().ok().and_then(|exe| exe.parent().map(|p| p.to_path_buf())) {
+        candidates.push(exe_dir.join("site"));
+        candidates.push(exe_dir.join("_up_").join("site"));
+        candidates.push(exe_dir.join("../lib/Audify/site"));
+        candidates.push(exe_dir.join("../share/Audify/site"));
+    }
+
+    for candidate in candidates {
+        if has_site(&candidate) {
+            return candidate;
+        }
+    }
+
+    // Last resort: resource_dir/site even if incomplete, so logs show the intent.
+    app.path()
+        .resource_dir()
+        .map(|d| d.join("site"))
+        .unwrap_or_else(|_| PathBuf::from("site"))
 }
 
 /// Restores the main window: un-hide, un-minimize, focus. Used by the tray menu
@@ -96,15 +116,7 @@ fn build_tray(app: &AppHandle) -> tauri::Result<()> {
 
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
-    let site_dir = site_dir();
     let addr: SocketAddr = format!("127.0.0.1:{PORT}").parse().expect("valid addr");
-
-    // The embedded server reads its configuration from the environment.
-    unsafe {
-        std::env::set_var("LEPTOS_OUTPUT_NAME", "audify");
-        std::env::set_var("LEPTOS_SITE_ADDR", addr.to_string());
-        std::env::set_var("LEPTOS_SITE_ROOT", site_dir);
-    }
 
     let server_url = format!("http://{addr}");
 
@@ -132,6 +144,15 @@ pub fn run() {
         .setup(move |app| {
             let handle: AppHandle = app.handle().clone();
             let url: String = server_url.clone();
+            let site_dir = site_dir(&handle);
+            info!("site dir: {}", site_dir.display());
+
+            // The embedded server reads its configuration from the environment.
+            unsafe {
+                std::env::set_var("LEPTOS_OUTPUT_NAME", "audify");
+                std::env::set_var("LEPTOS_SITE_ADDR", addr.to_string());
+                std::env::set_var("LEPTOS_SITE_ROOT", site_dir);
+            }
 
             if let Err(err) = build_tray(&handle) {
                 log::error!("tray failed: {err}");
@@ -146,11 +167,9 @@ pub fn run() {
             // Open the window only once the embedded server is reachable.
             tauri::async_runtime::spawn(async move {
                 let mut ready = false;
-                let probe_addr: std::net::SocketAddr =
-                    format!("127.0.0.1:{PORT}").parse().expect("valid addr");
                 for _ in 0..100 {
                     if std::net::TcpStream::connect_timeout(
-                        &probe_addr,
+                        &addr,
                         std::time::Duration::from_millis(50),
                     )
                     .is_ok()
