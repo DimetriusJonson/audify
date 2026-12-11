@@ -442,7 +442,14 @@ pub struct PlayerState {
     /// The one shared "current track" memo (CODE_REVIEW №29). Every caller used
     /// to build its own `Memo::new`, so a shelf of cards held dozens of
     /// subscriptions to `queue`/`index` that were rebuilt on every re-render.
-    current_memo: OnceLock<Memo<Option<TrackView>>>,
+    /// Created in [`PlayerState::new`] — which runs inside `App`'s render, so
+    /// the memo is owned by the app-root owner that lives for the whole session.
+    /// A lazily created memo bound to whichever page happened to call
+    /// [`Self::current`] first, and was then disposed by page navigation: the
+    /// stale handle survived in this `Arc<PlayerState>` and any later access
+    /// from the audio event closures or another page's render panicked with
+    /// "Tried to access a reactive value that has already been disposed."
+    current_memo: Memo<Option<TrackView>>,
     /// Toasts for player-side errors, wired by [`PlayerState::install`].
     toasts: OnceLock<Arc<ToastStore>>,
 }
@@ -471,11 +478,21 @@ impl PlayerState {
         let eq_gains_db: [f64; 10] =
             LocalStorage::get(EQ_BANDS_KEY).unwrap_or([0.0; 10]).map(clamp_eq_db);
 
+        let queue: RwSignal<Vec<TrackView>> = RwSignal::new(Vec::new());
+        let index: RwSignal<Option<usize>> = RwSignal::new(None);
+        // Created here, not on the first `current()` call: this runs during
+        // `App`'s render, so the memo is bound to the app-root owner and never
+        // disposed by page navigation (see `current_memo` field docs).
+        let current_memo = Memo::new(move |_| {
+            let index = index.get()?;
+            queue.get().get(index).cloned()
+        });
+
         PlayerState {
-            queue: RwSignal::new(Vec::new()),
+            queue,
             original_queue: RwSignal::new(Vec::new()),
             context_source: RwSignal::new(QueueSource::Plain),
-            index: RwSignal::new(None),
+            index,
             is_playing: RwSignal::new(false),
             volume: RwSignal::new(volume.clamp(0.0, 1.0)),
             muted: RwSignal::new(false),
@@ -499,7 +516,7 @@ impl PlayerState {
             audio: OnceLock::new(),
             reported: Mutex::new(std::collections::HashSet::new()),
             me: OnceLock::new(),
-            current_memo: OnceLock::new(),
+            current_memo,
             toasts: OnceLock::new(),
         }
     }
@@ -683,22 +700,10 @@ impl PlayerState {
         self.panel_y
     }
 
-    /// The track currently on the decks. One memo shared by every caller — the
-    /// first call creates it, later ones clone the handle (CODE_REVIEW №29).
+    /// The track currently on the decks. The one memo shared by every caller,
+    /// created in [`PlayerState::new`] under the app-root owner (CODE_REVIEW №29).
     pub fn current(&self) -> Memo<Option<TrackView>> {
-        if let Some(memo) = self.current_memo.get() {
-            return memo.clone();
-        }
-        let memo = Memo::new({
-            let queue = self.queue;
-            let index = self.index;
-            move |_| {
-                let index = index.get()?;
-                queue.get().get(index).cloned()
-            }
-        });
-        let _ = self.current_memo.set(memo.clone());
-        memo
+        self.current_memo
     }
 
     // -- controls --------------------------------------------------------------
