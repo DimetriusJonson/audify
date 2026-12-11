@@ -2,5 +2,9 @@
   "0.1.0": {
     "en": "First public release: local music library with tag import, search, playlists, covers and streaming playback.",
     "ru": "Первый публичный релиз: локальная музыкальная библиотека с импортом тегов, поиском, плейлистами, обложками и потоковым воспроизведением."
+  },
+  "0.1.1": {
+    "en": "Fix packaged desktop launch: resolve bundled frontend assets correctly so the app window loads.",
+    "ru": "Исправлен запуск desktop-сборки: корректно определяется путь к упакованным frontend-ресурсам, окно приложения загружается."
   }
 }
