@@ -10,5 +10,9 @@
   "0.1.2": {
     "en": "Fix a player crash on page navigation while playing (\"Tried to access a reactive value that has already been disposed\").",
     "ru": "Исправлен краш плеера при переходе между страницами во время воспроизведения («Tried to access a reactive value that has already been disposed»)."
+  },
+  "0.1.3": {
+    "en": "Fix playback inside the desktop app on Linux: the audio element is attached to the document, a failed element is reloaded on retry instead of failing silently, and playback errors now report their MediaError code.",
+    "ru": "Исправлено воспроизведение в desktop-приложении на Linux: audio-элемент добавляется в документ, сбойный элемент перезагружается при повторной попытке вместо молчаливого отказа, ошибки воспроизведения теперь показывают код MediaError."
   }
 }
