@@ -134,14 +134,23 @@ pub struct SmartRecent {
     pub icon: String,
 }
 
-/// The "recent" shelf: smart playlists, albums, artists and playlists by last
-/// listen. Listens from a smart playlist register the playlist itself.
+/// One card on the home-page «Недавние» shelf: a smart playlist, album, artist
+/// or regular playlist, plus the time it was last played. The shelf lists all
+/// items sorted by `played_at`, newest first, regardless of their kind.
+#[derive(Debug, Clone, Deserialize)]
+pub enum RecentItem {
+    Smart { played_at: String, item: SmartRecent },
+    Album { played_at: String, item: AlbumWithArtist },
+    Artist { played_at: String, item: ArtistWithCounts },
+    Playlist { played_at: String, item: PlaylistSummary },
+}
+
+/// The "recent" shelf: everything played recently — smart playlists, albums,
+/// artists and playlists — as one list sorted by the last listen, newest
+/// first. Listens from a smart playlist register the playlist itself.
 #[derive(Debug, Clone, Deserialize)]
 pub struct RecentPlayed {
-    pub smart: Vec<SmartRecent>,
-    pub albums: Vec<AlbumWithArtist>,
-    pub artists: Vec<ArtistWithCounts>,
-    pub playlists: Vec<PlaylistSummary>,
+    pub items: Vec<RecentItem>,
 }
 
 #[derive(Debug, Clone, Deserialize)]

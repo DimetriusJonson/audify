@@ -245,16 +245,36 @@ pub struct SmartRecent {
     pub icon: String,
 }
 
-/// The "recent" shelf on the home page: albums, artists and playlists ordered by
-/// the time their tracks were last played, plus the smart playlists played most
-/// recently. Listens from a smart playlist register the playlist itself — they
-/// never reach the album/artist shelves.
+/// One card on the home-page «Недавние» shelf: a smart playlist, album, artist
+/// or regular playlist, plus the time it was last played. The shelf lists all
+/// items sorted by `played_at`, newest first, regardless of their kind.
+#[derive(Debug, Clone, Serialize)]
+pub enum RecentItem {
+    Smart { played_at: String, item: SmartRecent },
+    Album { played_at: String, item: AlbumWithArtist },
+    Artist { played_at: String, item: ArtistWithCounts },
+    Playlist { played_at: String, item: PlaylistSummary },
+}
+
+impl RecentItem {
+    /// The time this item was last played (RFC3339 UTC).
+    pub fn played_at(&self) -> &str {
+        match self {
+            RecentItem::Smart { played_at, .. }
+            | RecentItem::Album { played_at, .. }
+            | RecentItem::Artist { played_at, .. }
+            | RecentItem::Playlist { played_at, .. } => played_at,
+        }
+    }
+}
+
+/// The "recent" shelf on the home page: everything played recently — smart
+/// playlists, albums, artists and playlists — as one list sorted by the time
+/// of the last listen, newest first. Listens from a smart playlist register
+/// the playlist itself — they never reach the album/artist shelves.
 #[derive(Debug, Clone, Serialize)]
 pub struct RecentPlayed {
-    pub smart: Vec<SmartRecent>,
-    pub albums: Vec<AlbumWithArtist>,
-    pub artists: Vec<ArtistWithCounts>,
-    pub playlists: Vec<PlaylistSummary>,
+    pub items: Vec<RecentItem>,
 }
 
 #[derive(Debug, Clone, Serialize)]

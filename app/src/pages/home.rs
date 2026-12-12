@@ -6,7 +6,7 @@ use send_wrapper::SendWrapper;
 
 use leptos::prelude::*;
 
-use crate::api::{self, ArtistWithCounts, PlaylistSummary, RecentPlayed, SmartIndex};
+use crate::api::{self, ArtistWithCounts, PlaylistSummary, RecentItem, RecentPlayed, SmartIndex};
 use crate::components::cards::{
     AlbumCard, ArtistCard, PagedShelf, PlaylistCard, Section, cols_for_width, observe_width,
 };
@@ -187,9 +187,7 @@ pub fn HomePage(
                 }
                     .into_any(),
                 None => view! { <Spinner /> }.into_any(),
-                Some(recent) if recent.smart.is_empty() && recent.albums.is_empty()
-                    && recent.artists.is_empty() && recent.playlists.is_empty() =>
-                {
+                Some(recent) if recent.items.is_empty() => {
                     // Nothing played yet: greet an empty library, hide the block
                     // when the library already has content.
                     match artists.get() {
@@ -219,35 +217,34 @@ pub fn HomePage(
                     // Cards are built on demand, one per visible slot: the shelf
                     // keeps at most two rows on screen and pages through the
                     // rest with its ‹ / › buttons. Each builder needs its own
-                    // owned handle of the shared player. Smart playlists come
-                    // first — they are what was played most recently.
-                    let (smart, albums, artists, playlists) = (
-                        recent.smart.clone(),
-                        recent.albums.clone(),
-                        recent.artists.clone(),
-                        recent.playlists.clone(),
-                    );
-                    let total = smart.len() + albums.len() + artists.len() + playlists.len();
+                    // owned handle of the shared player. All kinds are one
+                    // interleaved list, newest listen first — whatever was
+                    // played last comes first, whatever kind it is.
+                    let items = recent.items.clone();
+                    let total = items.len();
                     let shelf_player = recent_player.clone();
                     let shelf_toasts = recent_toasts.clone();
                     let item: SendWrapper<Arc<dyn Fn(usize) -> AnyView>> = SendWrapper::new(
                         Arc::new(move |i| {
                             let player = shelf_player.clone();
                             let toasts = shelf_toasts.clone();
-                            if i < smart.len() {
-                                view! { <SmartCard smart=smart[i].clone() player toasts /> }
-                                    .into_any()
-                            } else if i < smart.len() + albums.len() {
-                                let album = albums[i - smart.len()].clone();
-                                view! { <AlbumCard album player /> }.into_any()
-                            } else if i < smart.len() + albums.len() + artists.len() {
-                                let artist = artists[i - smart.len() - albums.len()].clone();
-                                view! { <ArtistCard artist player /> }.into_any()
-                            } else {
-                                let playlist =
-                                    playlists[i - smart.len() - albums.len() - artists.len()]
-                                        .clone();
-                                view! { <PlaylistCard playlist player /> }.into_any()
+                            match &items[i] {
+                                RecentItem::Smart { item, .. } => {
+                                    view! { <SmartCard smart=item.clone() player toasts /> }
+                                        .into_any()
+                                }
+                                RecentItem::Album { item, .. } => {
+                                    let album = item.clone();
+                                    view! { <AlbumCard album player /> }.into_any()
+                                }
+                                RecentItem::Artist { item, .. } => {
+                                    let artist = item.clone();
+                                    view! { <ArtistCard artist player /> }.into_any()
+                                }
+                                RecentItem::Playlist { item, .. } => {
+                                    let playlist = item.clone();
+                                    view! { <PlaylistCard playlist player /> }.into_any()
+                                }
                             }
                         }),
                     );

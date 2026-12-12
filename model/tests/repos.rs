@@ -221,34 +221,47 @@ async fn recent_returns_played_albums_artists_and_playlists() {
 
     // Nothing played: the shelf is empty.
     let recent = repo::library::recent(&pool, 20).await.unwrap();
-    assert!(
-        recent.smart.is_empty()
-            && recent.albums.is_empty()
-            && recent.artists.is_empty()
-            && recent.playlists.is_empty()
-    );
+    assert!(recent.items.is_empty());
 
     // A listen outside any playlist reaches the album and artist shelves, but not
     // the playlist one.
     repo::history::mark_played(&pool, t1, None, &Default::default()).await.unwrap();
 
     let recent = repo::library::recent(&pool, 20).await.unwrap();
-    assert_eq!(recent.albums.len(), 1);
-    assert_eq!(recent.albums[0].id, album_id.0);
-    assert_eq!(recent.artists.len(), 1);
-    assert_eq!(recent.artists[0].id, artist_id.0);
-    assert!(recent.playlists.is_empty());
+    assert_eq!(recent.items.len(), 2);
+    assert!(
+        recent
+            .items
+            .iter()
+            .any(|i| matches!(i, models::RecentItem::Album { item, .. } if item.id == album_id.0))
+    );
+    assert!(
+        recent.items.iter().any(
+            |i| matches!(i, models::RecentItem::Artist { item, .. } if item.id == artist_id.0)
+        )
+    );
+    assert!(!recent.items.iter().any(|i| matches!(i, models::RecentItem::Playlist { .. })));
 
-    // Playing from the playlist attributes the listen to it.
+    // Playing from a playlist registers it, and the merged list is ordered by
+    // recency: the most recent listen comes first, whatever its kind.
+    std::thread::sleep(std::time::Duration::from_millis(5));
     repo::history::mark_played(&pool, t2, Some(playlist.id), &Default::default()).await.unwrap();
+    std::thread::sleep(std::time::Duration::from_millis(5));
+    repo::history::mark_played(&pool, t2, None, &Default::default()).await.unwrap();
 
     let recent = repo::library::recent(&pool, 20).await.unwrap();
-    assert_eq!(recent.playlists.len(), 1);
-    assert_eq!(recent.playlists[0].id, playlist.id);
-    assert_eq!(recent.albums.len(), 1);
+    assert!(!matches!(recent.items.first(), Some(models::RecentItem::Playlist { .. })));
+    assert!(
+        recent.items.iter().any(
+            |i| matches!(i, models::RecentItem::Playlist { item, .. } if item.id == playlist.id)
+        )
+    );
+    assert_eq!(
+        recent.items.iter().filter(|i| matches!(i, models::RecentItem::Album { .. })).count(),
+        1
+    );
 
     // play_count and history still work as before.
-    repo::history::mark_played(&pool, t2, None, &Default::default()).await.unwrap();
     let track = repo::library::get_track(&pool, t2).await.unwrap();
     assert_eq!(track.play_count, 2);
     assert!(track.last_played_at.is_some());
@@ -291,15 +304,33 @@ async fn recent_returns_played_albums_artists_and_playlists() {
     repo::history::mark_played(&pool, smart_track.0, None, &context).await.unwrap();
 
     let recent = repo::library::recent(&pool, 20).await.unwrap();
-    assert_eq!(recent.smart.len(), 1);
-    assert_eq!(recent.smart[0].key, "evening");
-    assert_eq!(recent.smart[0].title, "Вечер");
+    assert!(
+        recent
+            .items
+            .iter()
+            .any(|i| matches!(i, models::RecentItem::Smart { item, .. } if item.key == "evening"))
+    );
     // The smart listen's album and artist stay out of the shelves.
-    assert!(!recent.albums.iter().any(|a| a.title == "Смарт-альбом"));
-    assert!(!recent.artists.iter().any(|a| a.name == "Смарт-артист"));
-    // …while the regular listens from above are still there.
-    assert_eq!(recent.albums.len(), 1);
-    assert_eq!(recent.artists.len(), 1);
+    assert!(!recent.items.iter().any(
+        |i| matches!(i, models::RecentItem::Album { item, .. } if item.title == "Смарт-альбом")
+    ));
+    assert!(!recent.items.iter().any(
+        |i| matches!(i, models::RecentItem::Artist { item, .. } if item.name == "Смарт-артист")
+    ));
+    // …while the regular listens are still there.
+    assert_eq!(
+        recent.items.iter().filter(|i| matches!(i, models::RecentItem::Album { .. })).count(),
+        1
+    );
+    assert_eq!(
+        recent.items.iter().filter(|i| matches!(i, models::RecentItem::Artist { .. })).count(),
+        1
+    );
+    // The newest listen is the smart one — it comes first, whatever the kind.
+    assert!(matches!(
+        recent.items.first(),
+        Some(models::RecentItem::Smart { item, .. }) if item.key == "evening"
+    ));
 }
 
 #[tokio::test]
