@@ -218,16 +218,13 @@ pub fn CardShelf(
     }
 }
 
-/// Wraps a section: title + optional "view all" link + shelf.
+/// Wraps a section: title + shelf.
 #[component]
 pub fn Section(
     title: &'static str,
     /// Turns the section title into a link (rendered before `href`).
     #[prop(optional)]
     title_href: Option<&'static str>,
-    /// Renders the "Показать все" link at the right of the title row.
-    #[prop(optional)]
-    href: Option<&'static str>,
     /// Fits the title row to this many `w-44` cards + `gap-4` gaps, so the
     /// right-hand controls sit exactly above the last card's right edge
     /// instead of floating past the end of the card grid.
@@ -261,11 +258,6 @@ pub fn Section(
                         </A>
                     })}
                 </h2>
-                {href.map(|href| view! {
-                    <A href=href attr:class="text-sm font-medium text-primary hover:text-primary-hover">
-                        "Показать все"
-                    </A>
-                })}
             </div>
             <CardShelf shelf_ref=shelf_ref>{children()}</CardShelf>
         </section>
