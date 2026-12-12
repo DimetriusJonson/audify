@@ -125,9 +125,20 @@ pub struct SearchResults {
     pub playlists: Vec<PlaylistSummary>,
 }
 
-/// The "recent" shelf: albums, artists and playlists by last listen.
+/// A smart playlist played recently (metadata of the code-side preset).
+#[derive(Debug, Clone, Deserialize)]
+pub struct SmartRecent {
+    pub key: String,
+    pub title: String,
+    pub description: String,
+    pub icon: String,
+}
+
+/// The "recent" shelf: smart playlists, albums, artists and playlists by last
+/// listen. Listens from a smart playlist register the playlist itself.
 #[derive(Debug, Clone, Deserialize)]
 pub struct RecentPlayed {
+    pub smart: Vec<SmartRecent>,
     pub albums: Vec<AlbumWithArtist>,
     pub artists: Vec<ArtistWithCounts>,
     pub playlists: Vec<PlaylistSummary>,

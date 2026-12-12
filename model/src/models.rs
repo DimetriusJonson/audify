@@ -235,10 +235,23 @@ pub struct SearchResults {
     pub playlists: Vec<PlaylistSummary>,
 }
 
+/// A smart playlist the user played recently, derived from `play_history.smart_key`
+/// (presets live in code, so only key + metadata travel over the wire).
+#[derive(Debug, Clone, Serialize)]
+pub struct SmartRecent {
+    pub key: String,
+    pub title: String,
+    pub description: String,
+    pub icon: String,
+}
+
 /// The "recent" shelf on the home page: albums, artists and playlists ordered by
-/// the time their tracks were last played.
+/// the time their tracks were last played, plus the smart playlists played most
+/// recently. Listens from a smart playlist register the playlist itself — they
+/// never reach the album/artist shelves.
 #[derive(Debug, Clone, Serialize)]
 pub struct RecentPlayed {
+    pub smart: Vec<SmartRecent>,
     pub albums: Vec<AlbumWithArtist>,
     pub artists: Vec<ArtistWithCounts>,
     pub playlists: Vec<PlaylistSummary>,

@@ -221,7 +221,12 @@ async fn recent_returns_played_albums_artists_and_playlists() {
 
     // Nothing played: the shelf is empty.
     let recent = repo::library::recent(&pool, 20).await.unwrap();
-    assert!(recent.albums.is_empty() && recent.artists.is_empty() && recent.playlists.is_empty());
+    assert!(
+        recent.smart.is_empty()
+            && recent.albums.is_empty()
+            && recent.artists.is_empty()
+            && recent.playlists.is_empty()
+    );
 
     // A listen outside any playlist reaches the album and artist shelves, but not
     // the playlist one.
@@ -251,6 +256,50 @@ async fn recent_returns_played_albums_artists_and_playlists() {
     // The untouched track never shows up.
     let all = repo::library::list_tracks(&pool, 10, 0).await.unwrap();
     assert!(all.tracks.iter().any(|t| t.id == t3));
+
+    // A smart-playlist listen registers the preset itself: its album and
+    // artist never reach the shelves, and the playlist joins the smart group.
+    sqlx::query("INSERT INTO artists (name) VALUES ('Смарт-артист')").execute(&pool).await.unwrap();
+    let smart_artist: (i64,) = sqlx::query_as("SELECT id FROM artists WHERE name = 'Смарт-артист'")
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+    sqlx::query("INSERT INTO albums (artist_id, title) VALUES (?, 'Смарт-альбом')")
+        .bind(smart_artist.0)
+        .execute(&pool)
+        .await
+        .unwrap();
+    sqlx::query(
+        "INSERT INTO tracks (artist_id, album_id, title, duration_ms, path, file_hash, added_at) \
+         VALUES (?, (SELECT id FROM albums WHERE title = 'Смарт-альбом'), 'Т смат', 1000, 'media/s.wav', 'hs', ?)",
+    )
+    .bind(smart_artist.0)
+    .bind(models::now_rfc3339())
+    .execute(&pool)
+    .await
+    .unwrap();
+    let smart_track: (i64,) = sqlx::query_as("SELECT id FROM tracks WHERE path = 'media/s.wav'")
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+
+    let context = repo::history::PlayContext {
+        smart_key: Some("evening".to_string()),
+        source: Some("smart".to_string()),
+        ..Default::default()
+    };
+    repo::history::mark_played(&pool, smart_track.0, None, &context).await.unwrap();
+
+    let recent = repo::library::recent(&pool, 20).await.unwrap();
+    assert_eq!(recent.smart.len(), 1);
+    assert_eq!(recent.smart[0].key, "evening");
+    assert_eq!(recent.smart[0].title, "Вечер");
+    // The smart listen's album and artist stay out of the shelves.
+    assert!(!recent.albums.iter().any(|a| a.title == "Смарт-альбом"));
+    assert!(!recent.artists.iter().any(|a| a.name == "Смарт-артист"));
+    // …while the regular listens from above are still there.
+    assert_eq!(recent.albums.len(), 1);
+    assert_eq!(recent.artists.len(), 1);
 }
 
 #[tokio::test]

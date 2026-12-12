@@ -5,8 +5,8 @@ use crate::{
     error::AppError,
     models::{
         AlbumSummary, AlbumWithArtist, ArtistDetail, ArtistSummary, ArtistWithCounts,
-        PlaylistSummary, RecentPlayed, SearchResults, TRACK_VIEW_COLUMNS, TRACK_VIEW_FROM,
-        TrackPage, TrackView,
+        PlaylistSummary, RecentPlayed, SearchResults, SmartRecent, TRACK_VIEW_COLUMNS,
+        TRACK_VIEW_FROM, TrackPage, TrackView,
     },
 };
 
@@ -74,12 +74,41 @@ pub async fn search(pool: &DbPool, q: &str, limit: i64) -> Result<SearchResults,
     Ok(SearchResults { tracks, artists, albums, playlists })
 }
 
-/// The "recent" shelf: the albums, artists and playlists whose tracks were played
-/// most recently. An album or artist counts as played when any of its tracks is in
-/// the history; a playlist only when it was the source of the queue. Ordering is by
+/// The "recent" shelf: the smart playlists, albums, artists and playlists whose
+/// tracks were played most recently. A smart playlist counts as played through
+/// `play_history.smart_key`; listens that came from a smart playlist register
+/// the playlist itself and never reach the album/artist shelves. An album or
+/// artist counts as played when any of its tracks is in the history; a playlist
+/// only when it was the source of the queue. Ordering is by
 /// the newest listen in each group, `play_history.id` breaking exact-time ties.
 pub async fn recent(pool: &DbPool, limit: i64) -> Result<RecentPlayed, AppError> {
     let limit = limit.clamp(1, 100);
+
+    // Smart playlist keys, newest listen first. Unknown keys (a preset renamed
+    // or removed since) are dropped below.
+    let smart_keys: Vec<(String,)> = sqlx::query_as(
+        "SELECT ph.smart_key AS smart_key \
+         FROM play_history ph \
+         WHERE ph.smart_key IS NOT NULL \
+         GROUP BY ph.smart_key \
+         ORDER BY MAX(ph.played_at) DESC, MAX(ph.id) DESC LIMIT ?",
+    )
+    .bind(limit)
+    .fetch_all(pool)
+    .await?;
+
+    let smart: Vec<SmartRecent> = smart_keys
+        .into_iter()
+        .filter_map(|(key,)| {
+            let preset = crate::smart::presets::by_key(&key)?;
+            Some(SmartRecent {
+                key: key.clone(),
+                title: preset.title.to_string(),
+                description: preset.description.to_string(),
+                icon: preset.icon.to_string(),
+            })
+        })
+        .collect();
 
     let albums: Vec<AlbumWithArtist> = sqlx::query_as(
         "SELECT al.id AS id, al.artist_id AS artist_id, ar.name AS artist_name, \
@@ -89,7 +118,7 @@ pub async fn recent(pool: &DbPool, limit: i64) -> Result<RecentPlayed, AppError>
          FROM albums al \
          JOIN artists ar ON ar.id = al.artist_id \
          JOIN tracks pl ON pl.album_id = al.id \
-         JOIN play_history ph ON ph.track_id = pl.id \
+         JOIN play_history ph ON ph.track_id = pl.id AND ph.smart_key IS NULL \
          GROUP BY al.id \
          ORDER BY MAX(ph.played_at) DESC, MAX(ph.id) DESC LIMIT ?",
     )
@@ -104,7 +133,7 @@ pub async fn recent(pool: &DbPool, limit: i64) -> Result<RecentPlayed, AppError>
          (SELECT COUNT(*) FROM albums al WHERE al.artist_id = a.id) AS album_count \
          FROM artists a \
          JOIN tracks pl ON pl.artist_id = a.id \
-         JOIN play_history ph ON ph.track_id = pl.id \
+         JOIN play_history ph ON ph.track_id = pl.id AND ph.smart_key IS NULL \
          GROUP BY a.id \
          ORDER BY MAX(ph.played_at) DESC, MAX(ph.id) DESC LIMIT ?",
     )
@@ -125,7 +154,7 @@ pub async fn recent(pool: &DbPool, limit: i64) -> Result<RecentPlayed, AppError>
     .fetch_all(pool)
     .await?;
 
-    Ok(RecentPlayed { albums, artists, playlists })
+    Ok(RecentPlayed { smart, albums, artists, playlists })
 }
 
 pub async fn list_tracks(pool: &DbPool, limit: i64, offset: i64) -> Result<TrackPage, AppError> {

@@ -10,7 +10,7 @@ use crate::api::{self, ArtistWithCounts, PlaylistSummary, RecentPlayed, SmartInd
 use crate::components::cards::{
     AlbumCard, ArtistCard, PagedShelf, PlaylistCard, Section, cols_for_width, observe_width,
 };
-use crate::components::smart::{PresetCard, play_smart, preset_icon, stored_activity};
+use crate::components::smart::{PresetCard, SmartCard, play_smart, preset_icon, stored_activity};
 use crate::components::ui::{EmptyState, Spinner};
 use crate::state::{ImportStore, PlayerState, ToastStore};
 
@@ -175,6 +175,7 @@ pub fn HomePage(
     // Each shelf renders its cards inside its own view closure, so every closure
     // needs its own handle of the shared player and of the dialog opener.
     let recent_player = player.clone();
+    let recent_toasts = toasts.clone();
     let artists_player = player.clone();
     let playlists_player = player.clone();
     let open_for_recent = open_dialog.clone();
@@ -196,8 +197,8 @@ pub fn HomePage(
                 }
                     .into_any(),
                 None => view! { <Spinner /> }.into_any(),
-                Some(recent) if recent.albums.is_empty() && recent.artists.is_empty()
-                    && recent.playlists.is_empty() =>
+                Some(recent) if recent.smart.is_empty() && recent.albums.is_empty()
+                    && recent.artists.is_empty() && recent.playlists.is_empty() =>
                 {
                     // Nothing played yet: greet an empty library, hide the block
                     // when the library already has content.
@@ -228,21 +229,34 @@ pub fn HomePage(
                     // Cards are built on demand, one per visible slot: the shelf
                     // keeps at most two rows on screen and pages through the
                     // rest with its ‹ / › buttons. Each builder needs its own
-                    // owned handle of the shared player.
-                    let (albums, artists, playlists) =
-                        (recent.albums.clone(), recent.artists.clone(), recent.playlists.clone());
-                    let total = albums.len() + artists.len() + playlists.len();
+                    // owned handle of the shared player. Smart playlists come
+                    // first — they are what was played most recently.
+                    let (smart, albums, artists, playlists) = (
+                        recent.smart.clone(),
+                        recent.albums.clone(),
+                        recent.artists.clone(),
+                        recent.playlists.clone(),
+                    );
+                    let total = smart.len() + albums.len() + artists.len() + playlists.len();
                     let shelf_player = recent_player.clone();
+                    let shelf_toasts = recent_toasts.clone();
                     let item: SendWrapper<Arc<dyn Fn(usize) -> AnyView>> = SendWrapper::new(
                         Arc::new(move |i| {
                             let player = shelf_player.clone();
-                            if i < albums.len() {
-                                view! { <AlbumCard album=albums[i].clone() player /> }.into_any()
-                            } else if i < albums.len() + artists.len() {
-                                let artist = artists[i - albums.len()].clone();
+                            let toasts = shelf_toasts.clone();
+                            if i < smart.len() {
+                                view! { <SmartCard smart=smart[i].clone() player toasts /> }
+                                    .into_any()
+                            } else if i < smart.len() + albums.len() {
+                                let album = albums[i - smart.len()].clone();
+                                view! { <AlbumCard album player /> }.into_any()
+                            } else if i < smart.len() + albums.len() + artists.len() {
+                                let artist = artists[i - smart.len() - albums.len()].clone();
                                 view! { <ArtistCard artist player /> }.into_any()
                             } else {
-                                let playlist = playlists[i - albums.len() - artists.len()].clone();
+                                let playlist =
+                                    playlists[i - smart.len() - albums.len() - artists.len()]
+                                        .clone();
                                 view! { <PlaylistCard playlist player /> }.into_any()
                             }
                         }),

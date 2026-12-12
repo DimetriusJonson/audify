@@ -5,6 +5,8 @@ use std::sync::Arc;
 use leptos::prelude::*;
 use leptos_router::components::A;
 
+use crate::api::SmartRecent;
+use crate::components::icons::{IconPause, IconPlay};
 use crate::state::{AnalysisStore, PlayerState, QueueSource, ToastStore};
 
 /// The activity currently selected on the smart pages (chips store it); rides
@@ -326,6 +328,94 @@ pub fn PresetCard(
             >
                 <svg class="h-4 w-4" viewBox="0 0 24 24" fill="currentColor"><path d="M8 5.5v13l11-6.5z"/></svg>
             </button>
+        </A>
+    }
+}
+
+/// Cover-style card of a recently played smart playlist for the «Недавние»
+/// shelf: the preset glyph on a tile, title and description, and the usual
+/// centred play button — pressing it (re)generates the playlist and plays it
+/// with the smart context; pressing again while it is on the decks toggles
+/// playback. The card links to the playlist page.
+#[component]
+pub fn SmartCard(
+    smart: SmartRecent,
+    player: Arc<PlayerState>,
+    toasts: Arc<ToastStore>,
+) -> impl IntoView {
+    let key = smart.key.clone();
+    let is_playing = player.is_playing();
+    let context_source = player.context_source();
+
+    // Is this smart playlist the one currently loaded? Shared as an Arc so
+    // every reactive closure below holds its own owned, `Send + Sync` handle.
+    let decks_key = key.clone();
+    let is_on_decks: Arc<dyn Fn() -> bool + Send + Sync> =
+        Arc::new(move || context_source.get() == QueueSource::Smart(decks_key.clone()));
+
+    let on_click = {
+        let is_on_decks = Arc::clone(&is_on_decks);
+        let player = player.clone();
+        let toasts = toasts.clone();
+        let play_key = key.clone();
+        move |e: web_sys::MouseEvent| {
+            // The card is a link: the button must not navigate away.
+            e.stop_propagation();
+            e.prevent_default();
+            if is_on_decks() {
+                player.toggle_play();
+                return;
+            }
+            // The stored activity personalizes the generated playlist (№23).
+            let activity = stored_activity();
+            play_smart(player.clone(), toasts.clone(), play_key.clone(), activity);
+        }
+    };
+
+    let decks_for_class = Arc::clone(&is_on_decks);
+    let decks_for_label = Arc::clone(&is_on_decks);
+    let decks_for_icon = Arc::clone(&is_on_decks);
+
+    view! {
+        <A href=format!("/smart/{key}") attr:class="group block w-44 shrink-0 snap-start">
+            <div class="relative">
+                <div class="flex aspect-square w-full items-center justify-center rounded-xl border border-line bg-surface-alt text-primary">
+                    {preset_icon(&smart.icon, "h-14 w-14")}
+                </div>
+                <button
+                    class=move || {
+                        let playing = decks_for_class() && is_playing.get();
+                        format!(
+                            "absolute left-1/2 top-1/2 flex h-11 w-11 -translate-x-1/2 -translate-y-1/2 items-center justify-center rounded-full bg-primary text-primary-ink transition-transform hover:scale-105{}",
+                            if playing { "" } else { " play-pulse" },
+                        )
+                    }
+                    aria-label=move || {
+                        if decks_for_label() && is_playing.get() {
+                            "Пауза"
+                        } else {
+                            "Играть"
+                        }
+                    }
+                    on:click=on_click
+                >
+                    {move || {
+                        if decks_for_icon() && is_playing.get() {
+                            view! { <IconPause class="h-5 w-5" /> }.into_any()
+                        } else {
+                            view! { <IconPlay class="h-5 w-5" /> }.into_any()
+                        }
+                    }}
+                </button>
+            </div>
+            <div class="mt-2 h-14 overflow-hidden">
+                <span class="block truncate text-sm font-medium text-ink transition-colors group-hover:text-primary">
+                    {smart.title.clone()}
+                </span>
+                <span class="block truncate text-xs text-ink-muted">
+                    {smart.description.clone()}
+                </span>
+            </div>
         </A>
     }
 }
