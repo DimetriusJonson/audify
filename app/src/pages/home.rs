@@ -10,7 +10,7 @@ use crate::api::{self, ArtistWithCounts, PlaylistSummary, RecentPlayed, SmartInd
 use crate::components::cards::{
     AlbumCard, ArtistCard, PagedShelf, PlaylistCard, Section, cols_for_width, observe_width,
 };
-use crate::components::smart::{PresetCard, SmartCard, play_smart, preset_icon, stored_activity};
+use crate::components::smart::{PresetCard, SmartCard, SuggestionCard, stored_activity};
 use crate::components::ui::{EmptyState, Spinner};
 use crate::state::{ImportStore, PlayerState, ToastStore};
 
@@ -64,6 +64,14 @@ fn SmartShelf(player: Arc<PlayerState>, toasts: Arc<ToastStore>) -> impl IntoVie
             });
             picks.truncate(cols.get().saturating_sub(1));
             let suggestion = index.suggestion.clone();
+            // The suggestion's preset icon when the key matches a preset,
+            // sparkles otherwise.
+            let suggestion_icon = index
+                .presets
+                .iter()
+                .find(|p| p.key == suggestion.key)
+                .map(|p| p.icon.clone())
+                .unwrap_or_else(|| "sparkles".to_string());
             let shelf_player = player.clone();
             let shelf_toasts = toasts.clone();
             let cards: Vec<_> = picks.into_iter().map(|preset| view! {
@@ -82,31 +90,13 @@ fn SmartShelf(player: Arc<PlayerState>, toasts: Arc<ToastStore>) -> impl IntoVie
 
             view! {
                 <Section title="Умные плейлисты" title_href="/smart" fit_cards=fit_cards shelf_ref=shelf_ref>
-                    // Карточка «Сейчас» — первой, с кнопкой мгновенного запуска.
-                    <div class="flex w-44 shrink-0 snap-start flex-col gap-1 rounded-xl border border-line bg-surface p-4">
-                        <span class="text-primary">{preset_icon("sparkles", "h-7 w-7")}</span>
-                        <span class="truncate font-semibold text-ink">{suggestion.title.clone()}</span>
-                        <span class="line-clamp-2 text-xs text-ink-muted">{suggestion.reason.clone()}</span>
-                        <button
-                            class="mt-auto self-start rounded-full bg-primary px-3 py-1.5 text-xs font-medium text-primary-ink transition-colors hover:bg-primary-hover"
-                            on:click={
-                                let shelf_player = shelf_player.clone();
-                                let shelf_toasts = shelf_toasts.clone();
-                                let suggestion_key = suggestion.key.clone();
-                                move |_| {
-                                    let activity = stored_activity();
-                                    play_smart(
-                                        shelf_player.clone(),
-                                        shelf_toasts.clone(),
-                                        suggestion_key.clone(),
-                                        activity,
-                                    );
-                                }
-                            }
-                        >
-                            "Играть"
-                        </button>
-                    </div>
+                    // Карточка «Сейчас уместно» — первой, в общем cover-стиле.
+                    <SuggestionCard
+                        player=shelf_player.clone()
+                        toasts=shelf_toasts.clone()
+                        suggestion=suggestion
+                        icon=suggestion_icon
+                    />
                     {cards}
                 </Section>
             }

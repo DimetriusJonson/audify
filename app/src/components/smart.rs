@@ -5,7 +5,7 @@ use std::sync::Arc;
 use leptos::prelude::*;
 use leptos_router::components::A;
 
-use crate::api::SmartRecent;
+use crate::api::{SmartRecent, SmartSuggestion};
 use crate::components::icons::{IconPause, IconPlay};
 use crate::state::{AnalysisStore, PlayerState, QueueSource, ToastStore};
 
@@ -462,6 +462,27 @@ pub fn PresetCard(
         "Мало треков".to_string()
     };
     smart_preset_card(player, toasts, key, title, description, icon, tip)
+}
+
+/// The "Сейчас уместно" suggestion card on the home shelf: the very same
+/// cover-style card as the preset ones — the description is the suggestion's
+/// reason and the tooltip says why this card is here.
+#[component]
+pub fn SuggestionCard(
+    player: Arc<PlayerState>,
+    toasts: Arc<ToastStore>,
+    suggestion: SmartSuggestion,
+    icon: String,
+) -> impl IntoView {
+    smart_preset_card(
+        player,
+        toasts,
+        suggestion.key.clone(),
+        suggestion.title.clone(),
+        suggestion.reason.clone(),
+        icon,
+        "Сейчас уместно".to_string(),
+    )
 }
 
 /// Cover-style card of a recently played smart playlist for the «Недавние»
