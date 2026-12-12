@@ -171,7 +171,12 @@ impl ToastStore {
 
         let toasts = self.toasts;
         wasm_bindgen_futures::spawn_local(async move {
-            gloo_timers::future::TimeoutFuture::new(4_000).await;
+            // Ошибки висят дольше: текст обычно длинный и его нужно успеть прочитать.
+            let timeout = match kind {
+                ToastKind::Error => 30_000,
+                _ => 4_000,
+            };
+            gloo_timers::future::TimeoutFuture::new(timeout).await;
             toasts.update(|list| list.retain(|t| t.id != id));
         });
     }
