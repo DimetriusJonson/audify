@@ -22,10 +22,12 @@ enum CardQueue {
     Playlist(i64),
 }
 
-/// The centred Play/Pause button on a card. While the card's own collection is
-/// the one on the decks it shows Pause and stops pulsing; pressing it then
-/// toggles playback. Otherwise it fetches the collection's tracks, starts the
-/// first one — which opens the player panel — and attributes playlist queues.
+/// The centred Play/Pause button on a card: visible only while the card is
+/// hovered, or while its own collection is on the decks — then it shows Pause
+/// and stops pulsing; pressing it toggles playback. Otherwise it fetches the
+/// collection's tracks, starts the first one — which opens the player panel —
+/// and attributes playlist queues. While hidden it takes no clicks, so the
+/// cover link underneath stays clickable.
 #[component]
 fn CardPlayButton(player: Arc<PlayerState>, queue: CardQueue) -> impl IntoView {
     let is_playing = player.is_playing();
@@ -84,9 +86,18 @@ fn CardPlayButton(player: Arc<PlayerState>, queue: CardQueue) -> impl IntoView {
     view! {
         <button
             class=move || {
-                let playing = decks_for_class() && is_playing.get();
+                let on_decks = decks_for_class();
+                let playing = on_decks && is_playing.get();
                 format!(
-                    "absolute left-1/2 top-1/2 flex h-11 w-11 -translate-x-1/2 -translate-y-1/2 items-center justify-center rounded-full bg-primary text-primary-ink transition-transform hover:scale-105{}",
+                    "absolute left-1/2 top-1/2 flex h-11 w-11 -translate-x-1/2 -translate-y-1/2 items-center justify-center rounded-full bg-primary text-primary-ink shadow-lg transition-all hover:scale-105 {}{}",
+                    // Visible on hover or while this card's collection is on the
+                    // decks (then the Pause state must stay visible). While
+                    // hidden the button must not eat clicks meant for the cover.
+                    if on_decks {
+                        ""
+                    } else {
+                        "opacity-0 pointer-events-none group-hover:opacity-100 group-hover:pointer-events-auto"
+                    },
                     if playing { "" } else { " play-pulse" },
                 )
             }
@@ -120,7 +131,7 @@ pub fn AlbumCard(album: AlbumWithArtist, player: Arc<PlayerState>) -> impl IntoV
     let title = album.title.clone();
     let title_cover = album.title.clone();
     view! {
-        <div class="w-44 shrink-0 snap-start">
+        <div class="group w-44 shrink-0 snap-start">
             <div class="relative">
                 <A href=format!("/albums/{}", album.id) attr:class="block group">
                     <Cover
@@ -148,7 +159,7 @@ pub fn AlbumCard(album: AlbumWithArtist, player: Arc<PlayerState>) -> impl IntoV
 #[component]
 pub fn ArtistCard(artist: ArtistWithCounts, player: Arc<PlayerState>) -> impl IntoView {
     view! {
-        <A href=format!("/artists/{}", artist.id) attr:class="w-44 shrink-0 snap-start text-center">
+        <A href=format!("/artists/{}", artist.id) attr:class="group w-44 shrink-0 snap-start text-center">
             <div class="relative">
                 <Cover
                     kind="artist"
@@ -173,7 +184,7 @@ pub fn ArtistCard(artist: ArtistWithCounts, player: Arc<PlayerState>) -> impl In
 #[component]
 pub fn PlaylistCard(playlist: PlaylistSummary, player: Arc<PlayerState>) -> impl IntoView {
     view! {
-        <A href=format!("/playlists/{}", playlist.id) attr:class="w-44 shrink-0 snap-start">
+        <A href=format!("/playlists/{}", playlist.id) attr:class="group w-44 shrink-0 snap-start">
             <div class="relative">
                 <Cover
                     kind="playlist"

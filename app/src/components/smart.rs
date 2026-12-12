@@ -345,6 +345,14 @@ pub fn PresetCard(
         }
     };
 
+    // Is this preset the one currently loaded? The Play button stays visible
+    // while its playlist is on the decks, not only on hover.
+    let context_source = player.context_source();
+    let decks_key = key.clone();
+    let is_on_decks: Arc<dyn Fn() -> bool + Send + Sync> =
+        Arc::new(move || context_source.get() == QueueSource::Smart(decks_key.clone()));
+    let decks_for_class = Arc::clone(&is_on_decks);
+
     view! {
         // Fixed `w-44` like every other card in the app, so the shelf and the
         // /smart grid show identically sized cards whatever the text length.
@@ -371,7 +379,19 @@ pub fn PresetCard(
                 {provisional.then_some(" · предварительно")}
             </span>
             <button
-                class="absolute right-3 top-3 flex h-9 w-9 items-center justify-center rounded-full bg-primary text-primary-ink opacity-0 transition-opacity hover:scale-105 group-hover:opacity-100"
+                class=move || {
+                    let base = "absolute right-3 top-3 flex h-9 w-9 items-center justify-center rounded-full bg-primary text-primary-ink shadow-lg transition-all hover:scale-105";
+                    if decks_for_class() {
+                        // On the decks: stay visible even without hover.
+                        base.to_string()
+                    } else {
+                        // Hidden until hover — and not clickable while hidden,
+                        // so the card link underneath stays reachable.
+                        format!(
+                            "{base} opacity-0 pointer-events-none group-hover:opacity-100 group-hover:pointer-events-auto"
+                        )
+                    }
+                }
                 aria-label="Играть"
                 title="Играть"
                 on:click=on_play
