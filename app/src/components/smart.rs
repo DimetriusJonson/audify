@@ -113,6 +113,50 @@ pub fn preset_icon(icon: &str, class: &'static str) -> AnyView {
     .into_any()
 }
 
+/// Themed tile background of a smart playlist: the palette follows the mood
+/// of the preset (sunrise for «Утро», deep indigo for «Ночь»…). Unknown keys
+/// get a deterministic gradient derived from the key, so a renamed preset
+/// never falls back to a flat grey.
+pub fn preset_background(key: &str) -> String {
+    let gradient = match key {
+        // Soft sunrise: amber → orange → rose.
+        "morning" => "linear-gradient(135deg, #f59e0b, #ea580c 50%, #be185d)",
+        // Steady, concentrated teal.
+        "focus" => "linear-gradient(135deg, #2dd4bf, #0d9488 55%, #134e4a)",
+        // Push hard: orange → red.
+        "workout" => "linear-gradient(135deg, #f97316, #dc2626 60%, #991b1b)",
+        // Daytime road: sky → indigo.
+        "commute" => "linear-gradient(135deg, #38bdf8, #3b82f6 55%, #312e81)",
+        // Dusk violet.
+        "evening" => "linear-gradient(135deg, #a78bfa, #7c3aed 55%, #4c1d95)",
+        // Starry midnight indigo.
+        "night" => "linear-gradient(135deg, #6366f1, #3730a3 50%, #1e1b4b)",
+        // Neon party: magenta → violet.
+        "party" => "linear-gradient(135deg, #e879f9, #c026d3 45%, #6d28d9)",
+        // Grey rain: warm slate.
+        "rainy_day" => "linear-gradient(135deg, #a8a29e, #78716c 50%, #44403c)",
+        // Nostalgic bronze.
+        "rediscover" => "linear-gradient(135deg, #d97706, #92400e 60%, #57200a)",
+        // Fresh sprout green.
+        "discover" => "linear-gradient(135deg, #4ade80, #16a34a 55%, #14532d)",
+        _ => {
+            // FNV-1a over the key picks a hue family, like the cover
+            // placeholders do for cover-less albums.
+            let mut hash: u32 = 2166136261;
+            for b in key.as_bytes() {
+                hash ^= *b as u32;
+                hash = hash.wrapping_mul(16777619);
+            }
+            let hue = hash % 360;
+            return format!(
+                "linear-gradient(135deg, hsl({hue} 55% 42%), hsl({} 60% 26%))",
+                (hue + 40) % 360
+            );
+        }
+    };
+    gradient.to_string()
+}
+
 /// Small secondary action button used across the smart pages.
 pub fn secondary_button_class(active: bool) -> &'static str {
     if active {
@@ -305,7 +349,13 @@ pub fn PresetCard(
         // Fixed `w-44` like every other card in the app, so the shelf and the
         // /smart grid show identically sized cards whatever the text length.
         <A href=format!("/smart/{key}") attr:class="group relative flex w-44 shrink-0 snap-start flex-col gap-2 rounded-xl border border-line bg-surface p-4 transition-colors hover:border-primary">
-            <span class="text-primary">{preset_icon(&icon, "h-7 w-7")}</span>
+            // Themed tile: the preset glyph over its mood gradient.
+            <span
+                class="flex h-14 w-14 items-center justify-center rounded-xl text-white"
+                style=format!("background: {}", preset_background(&key))
+            >
+                {preset_icon(&icon, "h-7 w-7")}
+            </span>
             <span class="truncate font-semibold text-ink">{title}</span>
             <span class="line-clamp-2 text-xs text-ink-muted">{description}</span>
             <span class="mt-auto pt-2 text-xs text-ink-faint">
@@ -333,10 +383,13 @@ pub fn PresetCard(
 }
 
 /// Cover-style card of a recently played smart playlist for the «Недавние»
-/// shelf: the preset glyph on a tile, title and description, and the usual
-/// centred play button — pressing it (re)generates the playlist and plays it
-/// with the smart context; pressing again while it is on the decks toggles
-/// playback. The card links to the playlist page.
+/// shelf: just the preset glyph, enlarged, on its themed tile — no text, the
+/// title rides along as a tooltip. The card links to the playlist page; the
+/// centred play button (shown on hover, always visible while this playlist is
+/// on the decks) (re)generates the playlist and plays it with the smart
+/// context, and pressing it again toggles playback. The button is a sibling of
+/// the link — never its child — so the click can never bubble into the anchor
+/// and navigate away (the arrangement AlbumCard uses).
 #[component]
 pub fn SmartCard(
     smart: SmartRecent,
@@ -359,7 +412,8 @@ pub fn SmartCard(
         let toasts = toasts.clone();
         let play_key = key.clone();
         move |e: web_sys::MouseEvent| {
-            // The card is a link: the button must not navigate away.
+            // Safety net: the button is a sibling of the link now, but keep the
+            // event contained so a future layout change can never navigate.
             e.stop_propagation();
             e.prevent_default();
             if is_on_decks() {
@@ -377,16 +431,35 @@ pub fn SmartCard(
     let decks_for_icon = Arc::clone(&is_on_decks);
 
     view! {
-        <A href=format!("/smart/{key}") attr:class="group block w-44 shrink-0 snap-start">
+        // Fixed `w-44` like every other card in the app. The link covers the
+        // tile only; the play button sits next to it (outside the anchor), so
+        // clicking it can never navigate to the playlist page.
+        <div class="group w-44 shrink-0 snap-start">
             <div class="relative">
-                <div class="flex aspect-square w-full items-center justify-center rounded-xl border border-line bg-surface-alt text-primary">
-                    {preset_icon(&smart.icon, "h-14 w-14")}
-                </div>
+                <A href=format!("/smart/{key}") attr:class="block">
+                    <div
+                        class="flex aspect-square w-full items-center justify-center rounded-xl text-white shadow-md"
+                        style=format!("background: {}", preset_background(&smart.key))
+                        title=smart.title.clone()
+                    >
+                        {preset_icon(&smart.icon, "h-24 w-24")}
+                    </div>
+                </A>
                 <button
                     class=move || {
-                        let playing = decks_for_class() && is_playing.get();
+                        let on_decks = decks_for_class();
+                        let playing = on_decks && is_playing.get();
                         format!(
-                            "absolute left-1/2 top-1/2 flex h-11 w-11 -translate-x-1/2 -translate-y-1/2 items-center justify-center rounded-full bg-primary text-primary-ink transition-transform hover:scale-105{}",
+                            "absolute left-1/2 top-1/2 flex h-12 w-12 -translate-x-1/2 -translate-y-1/2 items-center justify-center rounded-full bg-primary text-primary-ink shadow-lg transition-all hover:scale-105 {}{}",
+                            // Hidden until hover, unless this playlist is on the
+                            // decks — then the Pause state must stay visible.
+                            // While hidden the button must not eat clicks meant
+                            // for the link underneath it.
+                            if on_decks {
+                                ""
+                            } else {
+                                "opacity-0 pointer-events-none group-hover:opacity-100 group-hover:pointer-events-auto"
+                            },
                             if playing { "" } else { " play-pulse" },
                         )
                     }
@@ -408,15 +481,7 @@ pub fn SmartCard(
                     }}
                 </button>
             </div>
-            <div class="mt-2 h-14 overflow-hidden">
-                <span class="block truncate text-sm font-medium text-ink transition-colors group-hover:text-primary">
-                    {smart.title.clone()}
-                </span>
-                <span class="block truncate text-xs text-ink-muted">
-                    {smart.description.clone()}
-                </span>
-            </div>
-        </A>
+        </div>
     }
 }
 
