@@ -407,20 +407,16 @@ pub fn PagedShelf(
         next_start >= total
     };
 
-    // The grid-width cap only makes sense next to a title: with a title the
-    // arrows sit above the last card's right edge, without one (dedicated
-    // pages like «Артисты») they go to the container's right edge instead.
-    let has_title = title.is_some();
-
     view! {
         <section>
             <div
                 class="mb-3 flex items-center justify-between"
                 style=move || {
                     // Cap to the measured grid width, so the arrows sit exactly
-                    // above the last card's right edge at any window width.
+                    // above the last card's right edge at any window width —
+                    // with or without a shelf title.
                     let w = grid_w.get();
-                    if has_title && w > 0.0 {
+                    if w > 0.0 {
                         format!("max-width: {w:.0}px")
                     } else {
                         String::new()
