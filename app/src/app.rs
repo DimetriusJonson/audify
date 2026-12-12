@@ -111,7 +111,7 @@ pub fn App() -> impl IntoView {
 
                 <PlayerPanel player=player.clone() />
                 <ImportProgress imports=imports.clone() />
-                <LibraryMoveCard library=library.clone() />
+                <LibraryMoveCard library=library.clone() toasts=toasts.clone() />
                 <CreatePlaylistHost store=dialog toasts=toasts.clone() />
                 <ToastHost toasts=toasts.clone() />
             </div>

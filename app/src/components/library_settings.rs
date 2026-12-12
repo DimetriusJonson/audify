@@ -300,7 +300,7 @@ pub fn LibrarySettingsSection(
 // ---------------------------------------------------------------------------
 
 #[component]
-pub fn LibraryMoveCard(library: Arc<LibraryStore>) -> impl IntoView {
+pub fn LibraryMoveCard(library: Arc<LibraryStore>, toasts: Arc<ToastStore>) -> impl IntoView {
     let job = library.move_job();
 
     view! {
@@ -345,11 +345,16 @@ pub fn LibraryMoveCard(library: Arc<LibraryStore>) -> impl IntoView {
             };
             let job_id = job.id;
             let cancel = {
-                let library = library.clone();
+                let (library, toasts) = (library.clone(), toasts.clone());
                 move || {
-                    let library = library.clone();
+                    let (library, toasts) = (library.clone(), toasts.clone());
                     wasm_bindgen_futures::spawn_local(async move {
-                        let _ = library.cancel_move(job_id).await;
+                        if let Err(e) = library.cancel_move(job_id).await {
+                            // Задание могло завершиться раньше: синхронизируем
+                            // карточку из REST и показываем ошибку.
+                            toasts.error(format!("не удалось отменить перенос: {e}"));
+                            library.refresh();
+                        }
                     });
                 }
             };

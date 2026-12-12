@@ -1552,6 +1552,9 @@ impl LibraryStore {
             }
         }) as Box<dyn FnMut(web_sys::MessageEvent)>);
         source.add_event_listener_with_callback("message", cb.as_ref().unchecked_ref()).ok();
+        // Иначе closure роняется вместе с `connect` и каждый кадр SSE падает
+        // с «closure invoked recursively or after being dropped».
+        cb.forget();
 
         // Переподключение: статус переполучаем из REST.
         let open_store = Arc::clone(self);
@@ -1559,6 +1562,7 @@ impl LibraryStore {
             open_store.refresh();
         }) as Box<dyn FnMut(web_sys::Event)>);
         source.add_event_listener_with_callback("open", open_cb.as_ref().unchecked_ref()).ok();
+        open_cb.forget();
     }
 
     /// Переполучает статус из REST (в отдельной задаче). Вызывается при старте,
