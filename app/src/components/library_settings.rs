@@ -147,7 +147,7 @@ pub fn LibrarySettingsSection(
                         </p>
                         <div class="mt-2 flex gap-2">
                             <button
-                                class="rounded-lg bg-primary px-3 py-1.5 text-sm font-medium text-white hover:opacity-90"
+                                class="rounded-lg bg-primary px-3 py-1.5 text-sm font-medium text-primary-ink transition-colors hover:bg-primary-hover"
                                 on:click=attach1
                             >
                                 "Подключить существующую"
@@ -164,7 +164,7 @@ pub fn LibrarySettingsSection(
 
                 <div class="flex flex-wrap gap-2">
                     <button
-                        class="rounded-lg bg-primary px-3 py-2 text-sm font-medium text-white transition-opacity hover:opacity-90"
+                        class="rounded-lg bg-primary px-3 py-2 text-sm font-medium text-primary-ink transition-colors hover:bg-primary-hover"
                         on:click=choose
                     >
                         "Изменить папку…"
@@ -271,7 +271,7 @@ pub fn LibrarySettingsSection(
                             "Отмена"
                         </button>
                         <button
-                            class="rounded-lg bg-primary px-3 py-2 text-sm font-medium text-white hover:opacity-90"
+                            class="rounded-lg bg-primary px-3 py-2 text-sm font-medium text-primary-ink transition-colors hover:bg-primary-hover"
                             on:click=move_btn
                         >
                             "Перенести"
@@ -400,7 +400,7 @@ pub fn LibraryBanner(library: Arc<LibraryStore>, toasts: Arc<ToastStore>) -> imp
                     </p>
                     <div class="ml-auto flex gap-2">
                         <button
-                            class="rounded-lg bg-primary px-3 py-1.5 text-sm font-medium text-white hover:opacity-90"
+                            class="rounded-lg bg-primary px-3 py-1.5 text-sm font-medium text-primary-ink transition-colors hover:bg-primary-hover"
                             on:click=attach
                         >
                             "Выбрать другую папку"
