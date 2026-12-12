@@ -20,7 +20,7 @@ use crate::update_store::UpdateStore;
 /// content (and the card shelves) below.
 const HEADER_CLASS: &str = "sticky top-0 z-40 shrink-0 bg-nav shadow-nav";
 const HEADER_INNER_CLASS: &str =
-    "mx-auto flex h-[76px] w-full max-w-6xl items-center gap-4 px-4 md:px-6";
+    "mx-auto flex h-[68px] w-full max-w-6xl items-center gap-4 px-4 md:px-6";
 
 #[component]
 pub fn Header(
