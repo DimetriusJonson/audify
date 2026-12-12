@@ -353,6 +353,10 @@ pub fn PagedShelf(
     /// survives navigating to a detail page and back.
     #[prop(optional)]
     storage_key: Option<String>,
+    /// Extra content rendered at the left of the header row, next to the
+    /// paging arrows (e.g. a page description on a title-less shelf).
+    #[prop(optional)]
+    children: Option<Children>,
 ) -> impl IntoView {
     let card_width = if card_width == 0 { 176 } else { card_width };
     let rows = rows.max(1);
@@ -432,6 +436,7 @@ pub fn PagedShelf(
                         }.into_any()).unwrap_or_else(|| view! { <span>{title}</span> }.into_any())}
                     </h2>
                 })}
+                {children.map(|content| content())}
                 <div class="flex items-center gap-1 ml-auto">
                     <button
                         class="inline-flex h-8 w-8 items-center justify-center rounded-lg border border-line text-ink-muted transition-colors hover:bg-surface-alt hover:text-ink disabled:pointer-events-none disabled:opacity-40"

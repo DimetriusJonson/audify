@@ -37,13 +37,12 @@ pub fn ArtistsPage(player: Arc<PlayerState>) -> impl IntoView {
     });
 
     view! {
-        // Page header: the title and the description. The "Назад" button above
-        // the content is rendered globally by `BackUnlessHome` in app.rs.
-        <div class="mb-6">
+        // Page header: the title. The "Назад" button above the content is
+        // rendered globally by `BackUnlessHome` in app.rs. The description
+        // lives in the shelf's header row, next to the paging arrows, so no
+        // empty strip is left between the two.
+        <div class="mb-4">
             <h1 class="text-3xl font-bold text-ink">"Артисты"</h1>
-            <p class="mt-1 max-w-2xl text-sm text-ink-muted">
-                "Все исполнители из вашей библиотеки. Откройте карточку артиста, чтобы увидеть его альбомы и треки, или нажмите кнопку воспроизведения на карточке, чтобы слушать."
-            </p>
         </div>
         {move || match artists.get() {
             None if error.get() => view! {
@@ -70,7 +69,9 @@ pub fn ArtistsPage(player: Arc<PlayerState>) -> impl IntoView {
                 // Three rows of artist cards, paged with ‹ / ›; each builder
                 // gets its own owned handle of the player and of the list —
                 // the same cards as the home-page artists block. The shelf has
-                // no title of its own: the page header above says «Артисты».
+                // no title of its own: the page header above says «Артисты»,
+                // and the description shares the shelf's header row with the
+                // arrows.
                 let total = list.len();
                 let player = player.clone();
                 let item: SendWrapper<Arc<dyn Fn(usize) -> AnyView>> = SendWrapper::new(
@@ -81,7 +82,13 @@ pub fn ArtistsPage(player: Arc<PlayerState>) -> impl IntoView {
                         .into_any()
                     }),
                 );
-                view! { <PagedShelf total item card_width=176 rows=3 storage_key="audify.shelf.page.artists".to_string() /> }.into_any()
+                view! {
+                    <PagedShelf total item card_width=176 rows=3 storage_key="audify.shelf.page.artists".to_string()>
+                        <p class="max-w-2xl text-sm text-ink-muted">
+                            "Все исполнители из вашей библиотеки. Откройте карточку артиста, чтобы увидеть его альбомы и треки, или нажмите кнопку воспроизведения на карточке, чтобы слушать."
+                        </p>
+                    </PagedShelf>
+                }.into_any()
             }
         }}
     }
