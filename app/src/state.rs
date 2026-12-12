@@ -7,7 +7,7 @@
 
 use std::collections::HashMap;
 use std::sync::atomic::{AtomicU32, Ordering};
-use std::sync::{Arc, Mutex, OnceLock};
+use std::sync::{Arc, OnceLock};
 
 use gloo_storage::{LocalStorage, Storage};
 use leptos::prelude::*;
@@ -520,8 +520,6 @@ pub struct PlayerState {
     /// without a manual reload.
     pub history_version: RwSignal<u32>,
     audio: OnceLock<SendWrapper<HtmlAudioElement>>,
-    /// Tracks whose `played` hit already went out this session.
-    reported: Mutex<std::collections::HashSet<i64>>,
     /// Self handle installed by [`PlayerState::install`], captured by the event
     /// closures so they can drive the player after it is behind a reference.
     me: OnceLock<Arc<PlayerState>>,
@@ -599,7 +597,6 @@ impl PlayerState {
             eq_filters: OnceLock::new(),
             history_version: RwSignal::new(0),
             audio: OnceLock::new(),
-            reported: Mutex::new(std::collections::HashSet::new()),
             me: OnceLock::new(),
             current_memo,
             toasts: OnceLock::new(),
@@ -1198,12 +1195,10 @@ impl PlayerState {
         self.ensure_eq_if_enabled();
         self.resume_audio_ctx();
         self.play_promise_with(audio.play(), move || {
-            // Report exactly once per track per session, attributed to the
-            // queue's source (playlist / smart / plain).
-            let fresh = me.reported.lock().map(|mut set| set.insert(id)).unwrap_or(false);
-            if !fresh {
-                return;
-            }
+            // Every start of playback is reported — including a replay of a
+            // track already played this session — so the home «Недавние» shelf
+            // moves the played item's card to the front each time. Attributed
+            // to the queue's source (playlist / smart / plain).
             wasm_bindgen_futures::spawn_local(async move {
                 api::mark_played(
                     id,
