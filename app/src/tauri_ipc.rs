@@ -53,9 +53,7 @@ fn invoke_promise(cmd: &str, args: &JsValue) -> Result<JsValue, String> {
         .dyn_into::<Function>()
         .map_err(|_| "Tauri IPC is not available".to_owned())?;
 
-    invoke
-        .call2(&JsValue::NULL, &JsValue::from_str(cmd), args)
-        .map_err(error_text)
+    invoke.call2(&JsValue::NULL, &JsValue::from_str(cmd), args).map_err(error_text)
 }
 
 /// A promise that rejects after `ms`, used to cap a command that never answers.
@@ -143,7 +141,5 @@ fn progress_from_js(message: &JsValue) -> Option<UpdateProgress> {
     if let Ok(progress) = serde_wasm_bindgen::from_value::<UpdateProgress>(message.clone()) {
         return Some(progress);
     }
-    message
-        .as_string()
-        .and_then(|text| serde_json::from_str::<UpdateProgress>(&text).ok())
+    message.as_string().and_then(|text| serde_json::from_str::<UpdateProgress>(&text).ok())
 }

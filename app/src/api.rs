@@ -349,12 +349,8 @@ pub async fn run_metadata(
     retry_no_match: bool,
     retry_failed: bool,
 ) -> Result<IdentificationJob, ApiError> {
-    let body = MetadataRunBody {
-        track_ids: track_ids.to_vec(),
-        force,
-        retry_no_match,
-        retry_failed,
-    };
+    let body =
+        MetadataRunBody { track_ids: track_ids.to_vec(), force, retry_no_match, retry_failed };
     send_json("POST", "/metadata/run", &body).await
 }
 
@@ -393,8 +389,7 @@ pub async fn reject_identification(track_id: i64) -> Result<(), ApiError> {
 
 pub async fn lock_identification(track_id: i64, locked: bool) -> Result<(), ApiError> {
     let body = MetadataLockBody { locked };
-    send_json_no_content("POST", &format!("/tracks/{track_id}/identification/lock"), &body)
-        .await
+    send_json_no_content("POST", &format!("/tracks/{track_id}/identification/lock"), &body).await
 }
 
 // ---------------------------------------------------------------------------
@@ -775,6 +770,120 @@ pub async fn mark_played(
         path.push_str(&query.join("&"));
     }
     let _ = send_empty("POST", &path).await;
+}
+
+// ---------------------------------------------------------------------------
+// Library folder (план §7, §8.5)
+// ---------------------------------------------------------------------------
+
+#[derive(Debug, Clone, Deserialize)]
+pub struct LibraryStatus {
+    pub current: String,
+    #[serde(default)]
+    pub default: String,
+    #[serde(default)]
+    pub is_default: bool,
+    pub available: bool,
+    pub problem: Option<String>,
+    pub library_id: Option<String>,
+    #[serde(default)]
+    pub track_count: i64,
+    #[serde(default)]
+    pub total_bytes: u64,
+    #[serde(default)]
+    pub free_bytes: u64,
+    #[serde(default)]
+    pub active_move: Option<LibraryMoveJob>,
+}
+
+#[derive(Debug, Clone, Deserialize)]
+pub struct LibraryMoveJob {
+    pub id: i64,
+    pub from_path: String,
+    pub to_path: String,
+    pub phase: String,
+    #[serde(default)]
+    pub total_files: i64,
+    #[serde(default)]
+    pub copied_files: i64,
+    #[serde(default)]
+    pub total_bytes: i64,
+    #[serde(default)]
+    pub copied_bytes: i64,
+    pub current_path: Option<String>,
+    #[serde(default)]
+    pub delete_source: bool,
+    #[serde(default)]
+    pub verify_hashes: bool,
+    pub error: Option<String>,
+    pub started_at: String,
+    pub finished_at: Option<String>,
+}
+
+impl LibraryMoveJob {
+    pub fn is_active(&self) -> bool {
+        !matches!(self.phase.as_str(), "done" | "failed" | "canceled")
+    }
+}
+
+/// Один кадр `GET /api/library/events`; `kind` отделён от `/api/events`.
+#[derive(Debug, Clone, Deserialize)]
+pub struct LibraryMoveEvent {
+    #[allow(dead_code)]
+    pub kind: String,
+    pub job: LibraryMoveJob,
+}
+
+#[derive(Serialize)]
+struct LibraryMoveBody {
+    target: String,
+    delete_source: bool,
+    verify_hashes: bool,
+}
+
+#[derive(Serialize)]
+struct LibraryAttachBody {
+    target: String,
+    force: bool,
+}
+
+pub async fn library_status() -> Result<LibraryStatus, ApiError> {
+    get_json("/library").await
+}
+
+/// Запускает перенос; `202 Accepted`, job приходит сразу.
+pub async fn start_library_move(
+    target: &str,
+    delete_source: bool,
+    verify_hashes: bool,
+) -> Result<LibraryMoveJob, ApiError> {
+    let body = LibraryMoveBody { target: target.to_string(), delete_source, verify_hashes };
+    send_json("POST", "/library/move", &body).await
+}
+
+pub async fn library_move_status(id: i64) -> Result<LibraryMoveJob, ApiError> {
+    get_json(&format!("/library/moves/{id}")).await
+}
+
+pub async fn cancel_library_move(id: i64) -> Result<(), ApiError> {
+    send_empty("POST", &format!("/library/moves/{id}/cancel")).await
+}
+
+/// Подключает существующую библиотеку без копирования (§6.9).
+pub async fn attach_library(target: &str, force: bool) -> Result<LibraryStatus, ApiError> {
+    let body = LibraryAttachBody { target: target.to_string(), force };
+    send_json("POST", "/library/attach", &body).await
+}
+
+/// Тот же перенос, но в папку по умолчанию (`data_dir`).
+pub async fn move_library_default(
+    delete_source: bool,
+    verify_hashes: bool,
+) -> Result<LibraryMoveJob, ApiError> {
+    let body =
+        serde_json::json!({ "delete_source": delete_source, "verify_hashes": verify_hashes });
+    // `target` сервером не используется, но поле структуры обязательно.
+    send_json("POST", "/library/default", &body).await
 }
 
 pub async fn get_settings() -> Result<std::collections::HashMap<String, String>, ApiError> {

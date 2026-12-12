@@ -21,6 +21,11 @@ pub async fn stream_track(
     Path(id): Path<i64>,
     req: Request,
 ) -> Response {
+    // Библиотека отключена/недоступна — воспроизведение невозможно (§5.4).
+    if !state.paths.library_available() {
+        return library_unavailable();
+    }
+
     let track = match model::repo::library::get_track(&state.pool, id).await {
         Ok(track) => track,
         Err(e) => return app_error_response(e),
@@ -140,6 +145,11 @@ pub async fn serve_cover(
     Query(query): Query<CoverQuery>,
     headers: HeaderMap,
 ) -> Response {
+    // Библиотека недоступна — обложки не раздаём (§5.4).
+    if !state.paths.library_available() {
+        return library_unavailable();
+    }
+
     let want_full = query.size.as_deref().is_some_and(|s| s.eq_ignore_ascii_case("full"));
     let pair = match kind.as_str() {
         "album" => album_cover_pair(&state, id).await,
@@ -155,7 +165,7 @@ pub async fn serve_cover(
                 StatusCode::NOT_FOUND,
                 "not_found",
                 format!("обложка {kind}/{id} не найдена"),
-            )
+            );
         }
     };
 
@@ -193,12 +203,18 @@ pub async fn serve_album_image(
     Query(query): Query<CoverQuery>,
     headers: HeaderMap,
 ) -> Response {
+    // Библиотека недоступна — изображения не раздаём (§5.4).
+    if !state.paths.library_available() {
+        return library_unavailable();
+    }
+
     let image = match model::repo::library::album_image(&state.pool, id).await {
         Ok(image) => image,
         Err(e) => return app_error_response(e),
     };
     let want_full = query.size.as_deref().is_some_and(|s| s.eq_ignore_ascii_case("full"));
-    let rel = pick_preview_or_original(&state, want_full, image.preview_path.as_deref(), &image.path);
+    let rel =
+        pick_preview_or_original(&state, want_full, image.preview_path.as_deref(), &image.path);
     serve_image(&state, rel, "изображение альбома", &headers).await
 }
 
@@ -269,7 +285,10 @@ async fn artist_cover_pair(state: &AppState, artist_id: i64) -> Option<(Option<S
 /// A playlist has no own cover file: derive one from its tracks — the first
 /// album cover among them, else the first artist image, else nothing (the UI
 /// shows its placeholder).
-async fn playlist_cover_pair(state: &AppState, playlist_id: i64) -> Option<(Option<String>, String)> {
+async fn playlist_cover_pair(
+    state: &AppState,
+    playlist_id: i64,
+) -> Option<(Option<String>, String)> {
     let tracks = model::repo::playlists::tracks_of(&state.pool, playlist_id).await.ok()?;
     for track in &tracks {
         if let Some(album_id) = track.album_id
@@ -298,4 +317,10 @@ fn image_content_type(path: &std::path::Path) -> HeaderValue {
             _ => "image/jpeg",
         };
     HeaderValue::from_static(mime)
+}
+
+/// 503 `library_unavailable` — медиа не раздаётся, пока папка библиотеки
+/// недоступна (§5.4). Код совпадает с `AppError::library("library_unavailable")`.
+fn library_unavailable() -> Response {
+    problem(StatusCode::SERVICE_UNAVAILABLE, "library_unavailable", "папка библиотеки недоступна")
 }

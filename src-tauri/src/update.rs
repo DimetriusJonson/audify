@@ -1,8 +1,8 @@
 //! In-app updater commands the frontend banner drives through `window.__TAURI__`.
 
 use model::update::{UpdateCheck, UpdateInfo, UpdateProgress, normalize_update_notes};
-use tauri::ipc::Channel;
 use tauri::AppHandle;
+use tauri::ipc::Channel;
 use tauri_plugin_updater::UpdaterExt;
 
 /// Reads the announce endpoint. `Ok(None)` means the installed version is already the newest.
@@ -56,13 +56,9 @@ pub async fn install_update(
             |chunk_length, content_length| {
                 if first_chunk {
                     first_chunk = false;
-                    let _ = on_progress.send(UpdateProgress::Started {
-                        total: content_length,
-                    });
+                    let _ = on_progress.send(UpdateProgress::Started { total: content_length });
                 }
-                let _ = on_progress.send(UpdateProgress::Progress {
-                    chunk: chunk_length as u64,
-                });
+                let _ = on_progress.send(UpdateProgress::Progress { chunk: chunk_length as u64 });
             },
             || {
                 let _ = on_progress.send(UpdateProgress::Finished);

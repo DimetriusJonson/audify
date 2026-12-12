@@ -46,13 +46,19 @@ pub async fn start_axum_server(addr: Option<SocketAddr>) -> anyhow::Result<()> {
     let paths = AppPaths::resolve();
     let pool = db::create_pool(&paths).await.context("open library db")?;
 
+    // Recovery of an interrupted library move and deferred cleanup (§6.8) must
+    // finish before anything else touches the database rows.
+    let library = model::library::LibraryMoveManager::new(pool.clone(), paths.clone());
+    library.recover().await;
+
     // Idempotent one-off backfill of cover previews for rows that predate the
     // feature (plan §9). Runs in the background: startup must not wait for it.
     {
         let bg_pool = pool.clone();
         let bg_paths = paths.clone();
         tokio::spawn(async move {
-            let updated = model::importer::cover_preview::backfill_cover_previews(&bg_pool, &bg_paths).await;
+            let updated =
+                model::importer::cover_preview::backfill_cover_previews(&bg_pool, &bg_paths).await;
             if updated > 0 {
                 info!(updated, "cover preview backfill complete");
             }
@@ -60,19 +66,29 @@ pub async fn start_axum_server(addr: Option<SocketAddr>) -> anyhow::Result<()> {
     }
 
     let analysis = Arc::new(model::analysis::AnalysisManager::new(pool.clone(), paths.clone()));
-    analysis.resume().await.context("resume background analysis")?;
+    // Background work only makes sense while the library folder is reachable;
+    // while it is unavailable the managers stay idle and the UI shows the banner.
+    if paths.library_available() {
+        analysis.resume().await.context("resume background analysis")?;
+    }
     let identification =
         Arc::new(model::identification::IdentificationManager::new(pool.clone(), paths.clone()));
-    identification
-        .resume()
-        .await
-        .context("resume metadata identification")?;
+    if paths.library_available() {
+        identification.resume().await.context("resume metadata identification")?;
+    }
     let importer =
         ImportManager::new(pool.clone(), paths.clone(), analysis.clone(), identification.clone());
 
-    let app =
-        build_app_router(pool, paths, importer, analysis, identification, conf.leptos_options)
-            .await;
+    let app = build_app_router(
+        pool,
+        paths,
+        importer,
+        library,
+        analysis,
+        identification,
+        conf.leptos_options,
+    )
+    .await;
 
     info!("Audify listening on http://{addr}");
     let listener = tokio::net::TcpListener::bind(addr).await?;

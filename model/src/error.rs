@@ -30,6 +30,10 @@ pub enum AppError {
 
     #[error("неверный запрос: {0}")]
     InvalidInput(String),
+
+    /// Библиотека/перенос: код из §6.3 плана `doc/library-folder-plan.md`.
+    #[error("{message}")]
+    Library { code: &'static str, message: String },
 }
 
 impl AppError {
@@ -41,6 +45,7 @@ impl AppError {
             AppError::Db(_) | AppError::Io(_) | AppError::Migrate(_) => 500,
             // Provider/network problems are infrastructure, not the client's fault.
             AppError::Network(_) | AppError::Provider(_) => 502,
+            AppError::Library { code, .. } => library_status(code),
         }
     }
 
@@ -54,6 +59,7 @@ impl AppError {
             AppError::Io(_) => "io_error",
             AppError::Network(_) => "network_error",
             AppError::Provider(_) => "provider_error",
+            AppError::Library { code, .. } => code,
         }
     }
 
@@ -63,5 +69,25 @@ impl AppError {
 
     pub fn invalid(what: impl Into<String>) -> Self {
         AppError::InvalidInput(what.into())
+    }
+
+    /// Ошибка переноса/библиотеки с кодом из §6.3.
+    pub fn library(code: &'static str, message: impl Into<String>) -> Self {
+        AppError::Library { code, message: message.into() }
+    }
+}
+
+fn library_status(code: &str) -> u16 {
+    match code {
+        // Конфликты состояния: занятость, вложенность, непустая папка, чужой маркер.
+        "library_busy" | "same_location" | "target_not_empty" | "marker_mismatch"
+        | "not_enough_space" => 409,
+        // Подключение библиотеки с отсутствующими файлами — только с подтверждением.
+        "files_missing" => 409,
+        // Целевая папка не записываема — это ошибка выбора, а не сервера.
+        "target_not_writable" => 400,
+        // Библиотека отключена/недоступна сейчас.
+        "library_unavailable" => 503,
+        _ => 500,
     }
 }

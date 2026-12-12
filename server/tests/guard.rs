@@ -50,14 +50,8 @@ async fn foreign_origin_is_forbidden() {
 
 #[tokio::test]
 async fn same_origin_and_tauri_pass() {
-    assert_eq!(
-        check("127.0.0.1:3000", Some("http://127.0.0.1:3000")).await,
-        StatusCode::OK
-    );
+    assert_eq!(check("127.0.0.1:3000", Some("http://127.0.0.1:3000")).await, StatusCode::OK);
     // The desktop webview.
     assert_eq!(check("127.0.0.1:38471", Some("tauri://localhost")).await, StatusCode::OK);
-    assert_eq!(
-        check("127.0.0.1:38471", Some("http://tauri.localhost")).await,
-        StatusCode::OK
-    );
+    assert_eq!(check("127.0.0.1:38471", Some("http://tauri.localhost")).await, StatusCode::OK);
 }

@@ -8,9 +8,11 @@ use leptos_router::components::A;
 use crate::api::{SearchResults, TrackView};
 use crate::state::{ImportStore, QueueSource, ThemeMode, ThemeStore, ToastStore};
 
-use crate::components::icons::{IconClose, IconImport, IconMoon, IconSearch, IconSettings, IconTheme};
+use crate::components::icons::{
+    IconClose, IconImport, IconMoon, IconSearch, IconSettings, IconTheme,
+};
 use crate::components::import::{is_desktop, pick_and_start_import};
-use crate::components::update_icons::{NAV_ICON, DownloadIcon, RefreshIcon};
+use crate::components::update_icons::{DownloadIcon, NAV_ICON, RefreshIcon};
 use crate::update_store::UpdateStore;
 
 /// Header height from the design system. The bar itself spans the full window;

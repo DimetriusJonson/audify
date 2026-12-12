@@ -5,6 +5,7 @@ pub mod db;
 pub mod error;
 pub mod identification;
 pub mod importer;
+pub mod library;
 pub mod models;
 pub mod repo;
 pub mod sanitize;

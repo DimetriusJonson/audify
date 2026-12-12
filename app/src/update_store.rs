@@ -31,13 +31,7 @@ pub struct UpdateState {
 
 impl UpdateState {
     fn idle() -> Self {
-        Self {
-            phase: UpdatePhase::Idle,
-            version: None,
-            notes: None,
-            notes_i18n: None,
-            percent: 0,
-        }
+        Self { phase: UpdatePhase::Idle, version: None, notes: None, notes_i18n: None, percent: 0 }
     }
 }
 
@@ -63,10 +57,7 @@ pub struct UpdateStore {
 
 impl UpdateStore {
     pub fn new(toasts: Arc<ToastStore>) -> Self {
-        Self {
-            state: RwSignal::new(UpdateState::idle()),
-            toasts,
-        }
+        Self { state: RwSignal::new(UpdateState::idle()), toasts }
     }
 
     /// Updates are a desktop capability: the browser build has no signed artifacts to install.
@@ -91,10 +82,7 @@ impl UpdateStore {
             return;
         }
 
-        self.state.set(UpdateState {
-            phase: UpdatePhase::Checking,
-            ..UpdateState::idle()
-        });
+        self.state.set(UpdateState { phase: UpdatePhase::Checking, ..UpdateState::idle() });
 
         let store = self.clone();
         spawn_local(async move {

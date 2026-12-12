@@ -65,10 +65,7 @@ pub enum UpdatePhase {
 impl UpdatePhase {
     /// Phases that already own a running check, download or installer.
     pub fn is_busy(&self) -> bool {
-        matches!(
-            self,
-            UpdatePhase::Checking | UpdatePhase::Downloading | UpdatePhase::Installing
-        )
+        matches!(self, UpdatePhase::Checking | UpdatePhase::Downloading | UpdatePhase::Installing)
     }
 }
 
@@ -159,11 +156,7 @@ pub fn classify_update_failure(message: &str) -> UpdateFailure {
 /// Text of whatever the updater reported, so an empty error still reads as a failure.
 pub fn update_failure_message(error: &str, fallback: &str) -> String {
     let text = error.trim();
-    if text.is_empty() {
-        fallback.to_owned()
-    } else {
-        text.to_owned()
-    }
+    if text.is_empty() { fallback.to_owned() } else { text.to_owned() }
 }
 
 /// Windows installers are launched after the app exits and relaunch it themselves, so the UI
@@ -194,7 +187,9 @@ mod tests {
 
     #[test]
     fn notes_follow_locale_then_english_then_manifest() {
-        let notes = normalize_update_notes(Some(&json!({ "ru": "<p>Добавлено</p>", "en": "<p>Added</p>" })));
+        let notes = normalize_update_notes(Some(
+            &json!({ "ru": "<p>Добавлено</p>", "en": "<p>Added</p>" }),
+        ));
         assert_eq!(
             localized_update_notes(notes.as_ref(), Some("fallback"), "ru"),
             Some("Добавлено".to_owned())
@@ -240,10 +235,7 @@ mod tests {
             ),
             UpdateFailure::NotFound
         );
-        assert_eq!(
-            classify_update_failure("File not found: /tmp/x"),
-            UpdateFailure::Failed
-        );
+        assert_eq!(classify_update_failure("File not found: /tmp/x"), UpdateFailure::Failed);
         assert_eq!(update_failure_message("  ", "Error"), "Error");
         assert_eq!(update_failure_message(" broken ", "Error"), "broken");
     }

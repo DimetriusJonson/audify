@@ -88,7 +88,7 @@ async fn imports_wav_files_with_fallback_names() {
     assert_eq!(song.album_title.as_deref(), Some("Синглы"));
 
     // The media was copied into the library.
-    let copied = std::fs::read_dir(&paths.media_dir).unwrap().count();
+    let copied = std::fs::read_dir(paths.media_dir()).unwrap().count();
     assert_eq!(copied, 2);
 }
 

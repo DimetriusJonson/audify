@@ -8,9 +8,9 @@ use std::path::PathBuf;
 mod update;
 
 use log::info;
-use tauri::{AppHandle, Manager, WebviewUrl, WebviewWindowBuilder, WindowEvent};
 use tauri::menu::{Menu, MenuItem};
 use tauri::tray::{MouseButton, MouseButtonState, TrayIconBuilder, TrayIconEvent};
+use tauri::{AppHandle, Manager, WebviewUrl, WebviewWindowBuilder, WindowEvent};
 
 /// Fixed production port; the guard middleware allows it explicitly.
 const PORT: u16 = 38471;
@@ -44,7 +44,9 @@ fn site_dir(app: &AppHandle) -> PathBuf {
         candidates.push(dir.join("_up_").join("site"));
         candidates.push(dir);
     }
-    if let Some(exe_dir) = std::env::current_exe().ok().and_then(|exe| exe.parent().map(|p| p.to_path_buf())) {
+    if let Some(exe_dir) =
+        std::env::current_exe().ok().and_then(|exe| exe.parent().map(|p| p.to_path_buf()))
+    {
         candidates.push(exe_dir.join("site"));
         candidates.push(exe_dir.join("_up_").join("site"));
         candidates.push(exe_dir.join("../lib/Audify/site"));
@@ -58,10 +60,7 @@ fn site_dir(app: &AppHandle) -> PathBuf {
     }
 
     // Last resort: resource_dir/site even if incomplete, so logs show the intent.
-    app.path()
-        .resource_dir()
-        .map(|d| d.join("site"))
-        .unwrap_or_else(|_| PathBuf::from("site"))
+    app.path().resource_dir().map(|d| d.join("site")).unwrap_or_else(|_| PathBuf::from("site"))
 }
 
 /// Restores the main window: un-hide, un-minimize, focus. Used by the tray menu

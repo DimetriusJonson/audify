@@ -21,11 +21,8 @@ pub fn AlbumGallery(images: Vec<AlbumImage>) -> impl IntoView {
     // The track: every photo plus a copy of the first one at the end, so the
     // page after the last photo still shows two photos (last + first peeking).
     // With a single photo there is nothing to peek at, so no copy is added.
-    let track: Vec<&AlbumImage> = if multi {
-        images.iter().chain(images.first()).collect()
-    } else {
-        images.iter().collect()
-    };
+    let track: Vec<&AlbumImage> =
+        if multi { images.iter().chain(images.first()).collect() } else { images.iter().collect() };
     // Id of the photo shown in the lightbox; `None` while it is closed. The
     // lightbox `<img>` (and thus the original file) exists only while open.
     let (zoomed, set_zoomed) = signal::<Option<i64>>(None);

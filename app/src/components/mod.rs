@@ -7,6 +7,7 @@ pub mod gallery;
 pub mod icons;
 pub mod import;
 pub mod layout;
+pub mod library_settings;
 pub mod lightbox;
 pub mod menu;
 pub mod metadata;

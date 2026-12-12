@@ -163,9 +163,8 @@ mod tests {
 
     #[test]
     fn band_labels_match_the_audio_frequencies() {
-        let expected = EQ_BANDS_HZ.map(|hz| {
-            if hz >= 1_000 { format!("{}K", hz / 1_000) } else { hz.to_string() }
-        });
+        let expected = EQ_BANDS_HZ
+            .map(|hz| if hz >= 1_000 { format!("{}K", hz / 1_000) } else { hz.to_string() });
         assert_eq!(BAND_LABELS.map(str::to_string), expected);
     }
 }

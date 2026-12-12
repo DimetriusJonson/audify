@@ -14,12 +14,14 @@ use server::app_router::media_router;
 use tower::ServiceExt;
 
 fn router(state: server::AppState) -> Router {
-    Router::new()
-        .route("/media/tracks/{id}", get(media_router::stream_track))
-        .with_state(state)
+    Router::new().route("/media/tracks/{id}", get(media_router::stream_track)).with_state(state)
 }
 
-async fn get_with(state: server::AppState, uri: &str, range: Option<&str>) -> axum::response::Response {
+async fn get_with(
+    state: server::AppState,
+    uri: &str,
+    range: Option<&str>,
+) -> axum::response::Response {
     let mut builder = Request::get(uri);
     if let Some(range) = range {
         builder = builder.header(header::RANGE, range);
@@ -106,10 +108,7 @@ fn covers_router(state: server::AppState) -> Router {
 }
 
 async fn get_cover(state: server::AppState, uri: &str) -> axum::response::Response {
-    covers_router(state)
-        .oneshot(Request::get(uri).body(Body::empty()).unwrap())
-        .await
-        .unwrap()
+    covers_router(state).oneshot(Request::get(uri).body(Body::empty()).unwrap()).await.unwrap()
 }
 
 /// Writes a real PNG into `covers_dir` and registers it as the artist's image.
@@ -118,9 +117,7 @@ async fn artist_with_image(state: &server::AppState, dir: &std::path::Path, prev
         image::Rgba([(x % 256) as u8, (y % 256) as u8, 200, 255])
     });
     let mut png = std::io::Cursor::new(Vec::new());
-    image::DynamicImage::ImageRgba8(img)
-        .write_to(&mut png, image::ImageFormat::Png)
-        .unwrap();
+    image::DynamicImage::ImageRgba8(img).write_to(&mut png, image::ImageFormat::Png).unwrap();
     let original = dir.join("covers/artists/abc.png");
     std::fs::create_dir_all(original.parent().unwrap()).unwrap();
     std::fs::write(&original, png.into_inner()).unwrap();
@@ -170,11 +167,13 @@ async fn cover_falls_back_to_the_original_when_the_preview_is_missing() {
     // The DB references a preview that was never written (or was removed).
     let (state, _dir) = env("cover-fallback").await;
     let id = artist_with_image(&state, &_dir, false).await;
-    sqlx::query("UPDATE artists SET image_preview_path = 'covers/artists/previews/ghost.jpg' WHERE id = ?")
-        .bind(id)
-        .execute(&state.pool)
-        .await
-        .unwrap();
+    sqlx::query(
+        "UPDATE artists SET image_preview_path = 'covers/artists/previews/ghost.jpg' WHERE id = ?",
+    )
+    .bind(id)
+    .execute(&state.pool)
+    .await
+    .unwrap();
 
     let resp = get_cover(state, &format!("/media/covers/artist/{id}")).await;
     assert_eq!(resp.status(), StatusCode::OK);
@@ -200,10 +199,7 @@ fn gallery_router(state: server::AppState) -> Router {
 }
 
 async fn get_image(state: server::AppState, uri: &str) -> axum::response::Response {
-    gallery_router(state)
-        .oneshot(Request::get(uri).body(Body::empty()).unwrap())
-        .await
-        .unwrap()
+    gallery_router(state).oneshot(Request::get(uri).body(Body::empty()).unwrap()).await.unwrap()
 }
 
 /// Creates an album with one gallery image whose `preview_path` points at

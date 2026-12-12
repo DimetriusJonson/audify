@@ -88,6 +88,51 @@ pub struct ImportEvent {
 }
 
 // ---------------------------------------------------------------------------
+// Library move (plan: doc/library-folder-plan.md §6)
+// ---------------------------------------------------------------------------
+
+/// One library-move job. `active` is 1 while the job runs and NULL in terminal
+/// phases; the partial unique index in migration 0015 enforces one active move.
+#[derive(Debug, Clone, Serialize, Deserialize, FromRow)]
+pub struct LibraryMoveJob {
+    pub id: i64,
+    pub from_path: String,
+    pub to_path: String,
+    pub phase: String,
+    pub active: Option<i64>,
+    pub total_files: i64,
+    pub copied_files: i64,
+    pub total_bytes: i64,
+    pub copied_bytes: i64,
+    pub current_path: Option<String>,
+    pub delete_source: bool,
+    pub verify_hashes: bool,
+    pub error: Option<String>,
+    pub started_at: String,
+    pub finished_at: Option<String>,
+}
+
+impl LibraryMoveJob {
+    pub fn is_active(&self) -> bool {
+        !matches!(self.phase.as_str(), "done" | "failed" | "canceled")
+    }
+}
+
+/// One SSE frame of `GET /api/library/events`. The `kind` tag keeps this stream
+/// separate from `/api/events`, whose frames deserialize as `{ job }`.
+#[derive(Debug, Clone, Serialize)]
+pub struct LibraryMoveEvent {
+    pub kind: &'static str,
+    pub job: LibraryMoveJob,
+}
+
+impl LibraryMoveEvent {
+    pub fn new(job: LibraryMoveJob) -> Self {
+        Self { kind: "library_move", job }
+    }
+}
+
+// ---------------------------------------------------------------------------
 // Read models (query DTOs)
 // ---------------------------------------------------------------------------
 

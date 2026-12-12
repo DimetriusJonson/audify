@@ -56,7 +56,8 @@ fn field_label(field: &str) -> &str {
 pub fn MetadataSection(metadata: Arc<MetadataStore>, toasts: Arc<ToastStore>) -> impl IntoView {
     // Local mirror of the raw settings map (the status DTO only carries the
     // derived booleans).
-    let (settings, set_settings) = signal(Option::<std::collections::HashMap<String, String>>::None);
+    let (settings, set_settings) =
+        signal(Option::<std::collections::HashMap<String, String>>::None);
     let (key_draft, set_key_draft) = signal(String::new());
     let (busy, set_busy) = signal(false);
 
@@ -102,10 +103,7 @@ pub fn MetadataSection(metadata: Arc<MetadataStore>, toasts: Arc<ToastStore>) ->
             if key == "metadata.enabled" && on {
                 values.insert(
                     "metadata.consent_at".to_string(),
-                    js_sys::Date::new_0()
-                        .to_iso_string()
-                        .as_string()
-                        .unwrap_or_default(),
+                    js_sys::Date::new_0().to_iso_string().as_string().unwrap_or_default(),
                 );
             }
             save(values);
@@ -506,8 +504,7 @@ pub fn MetadataProgress(status: MetadataStatus) -> impl IntoView {
     let processed = status.done + status.no_match + status.skipped + status.failed;
     // Counters can briefly overshoot `total` (tracks re-queued into an active
     // job), so clamp instead of showing a broken bar.
-    let percent =
-        (processed as f64 / total as f64 * 100.0).round().clamp(0.0, 100.0) as i64;
+    let percent = (processed as f64 / total as f64 * 100.0).round().clamp(0.0, 100.0) as i64;
     let active = status.status == "running";
 
     view! {

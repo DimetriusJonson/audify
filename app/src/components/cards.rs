@@ -6,8 +6,8 @@ use gloo_storage::Storage as _;
 use leptos::prelude::*;
 use leptos_router::components::A;
 use send_wrapper::SendWrapper;
-use wasm_bindgen::closure::Closure;
 use wasm_bindgen::JsCast;
+use wasm_bindgen::closure::Closure;
 
 use crate::api::{self, AlbumWithArtist, ArtistWithCounts, PlaylistSummary};
 use crate::components::cover::Cover;
@@ -281,9 +281,7 @@ const CARD_W_PX: f64 = 176.0;
 /// How many `card_width`-wide cards (plus `gap-4` gaps) fit into `width`
 /// pixels — at least one, even on a narrower-than-card shelf.
 pub fn cols_for_width(width: f64, card_width: u32) -> usize {
-    let cols = ((width + SHELF_GAP_PX) / (card_width as f64 + SHELF_GAP_PX))
-        .floor()
-        .max(1.0);
+    let cols = ((width + SHELF_GAP_PX) / (card_width as f64 + SHELF_GAP_PX)).floor().max(1.0);
     cols as usize
 }
 
@@ -292,10 +290,7 @@ pub fn cols_for_width(width: f64, card_width: u32) -> usize {
 /// being built is cleaned up. The observer lives in a slot so `on_cleanup`
 /// can reach it (the JS callback stays alive through the observer's own
 /// reference).
-pub fn observe_width(
-    target: NodeRef<leptos::html::Div>,
-    on_width: impl Fn(f64) + 'static,
-) {
+pub fn observe_width(target: NodeRef<leptos::html::Div>, on_width: impl Fn(f64) + 'static) {
     let on_width = Arc::new(on_width);
     let observer_slot: Arc<std::sync::Mutex<Option<web_sys::ResizeObserver>>> =
         Arc::new(std::sync::Mutex::new(None));
@@ -371,9 +366,12 @@ pub fn PagedShelf(
     let rows = rows.max(1);
     // Restored page: the shelf is re-created on every navigation, so the page
     // index comes from storage when a key is configured.
-    let (page, set_page) = signal(storage_key.as_deref().and_then(|key| {
-        gloo_storage::LocalStorage::get(key).ok()
-    }).unwrap_or(0));
+    let (page, set_page) = signal(
+        storage_key
+            .as_deref()
+            .and_then(|key| gloo_storage::LocalStorage::get(key).ok())
+            .unwrap_or(0),
+    );
     // Persist every page change (including the width-measurement clamping).
     if let Some(key) = storage_key.clone() {
         Effect::new(move |_| {

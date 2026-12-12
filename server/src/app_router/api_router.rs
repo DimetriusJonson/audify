@@ -79,6 +79,31 @@ pub struct ImportBody {
 }
 
 #[derive(Deserialize)]
+pub struct LibraryMoveBody {
+    pub target: String,
+    #[serde(default)]
+    pub delete_source: bool,
+    #[serde(default)]
+    pub verify_hashes: bool,
+}
+
+#[derive(Deserialize)]
+pub struct LibraryAttachBody {
+    pub target: String,
+    #[serde(default)]
+    pub force: bool,
+}
+
+/// `POST /api/library/default` — the same move, but back to `data_dir`.
+#[derive(Deserialize)]
+pub struct LibraryDefaultBody {
+    #[serde(default)]
+    pub delete_source: bool,
+    #[serde(default)]
+    pub verify_hashes: bool,
+}
+
+#[derive(Deserialize)]
 struct ArtistCoverBody {
     pub path: String,
 }
@@ -120,6 +145,13 @@ pub fn build_api_router() -> Router<AppState> {
         .route("/imports/{id}", get(get_import))
         .route("/imports/{id}/cancel", post(cancel_import))
         .route("/events", get(events))
+        .route("/library", get(library_status))
+        .route("/library/move", post(library_move))
+        .route("/library/moves/{id}", get(library_move_status))
+        .route("/library/moves/{id}/cancel", post(library_move_cancel))
+        .route("/library/attach", post(library_attach))
+        .route("/library/default", post(library_default))
+        .route("/library/events", get(library_events))
         .route("/settings", get(get_settings).put(put_settings))
 }
 
@@ -244,10 +276,7 @@ async fn run_metadata(
         retry_no_match: body.retry_no_match,
         retry_failed: body.retry_failed,
     };
-    let job = state
-        .identification
-        .start("manual", &body.track_ids, options)
-        .await?;
+    let job = state.identification.start("manual", &body.track_ids, options).await?;
     Ok((StatusCode::ACCEPTED, Json(job)))
 }
 
@@ -266,9 +295,7 @@ async fn cancel_metadata_job(
 }
 
 /// Wipes every cached provider response (plan §11.2 "Очистить кэш").
-async fn clear_metadata_cache(
-    State(state): State<AppState>,
-) -> Result<StatusCode, ApiError> {
+async fn clear_metadata_cache(State(state): State<AppState>) -> Result<StatusCode, ApiError> {
     repo::identification::clear_cache(&state.pool).await?;
     Ok(StatusCode::NO_CONTENT)
 }
@@ -470,15 +497,14 @@ async fn set_artist_cover(
     // preview is generated from the very same bytes; here a preview failure is
     // an explicit error — the user picked the cover themselves and should see it.
     let name = blake3::hash(&bytes).to_hex().to_string();
-    let stored =
-        model::importer::cover_preview::store_cover_and_preview_strict(
-            &state.paths.covers_dir,
-            "artists",
-            &name,
-            Some(&ext),
-            &bytes,
-        )
-        .map_err(AppError::InvalidInput)?;
+    let stored = model::importer::cover_preview::store_cover_and_preview_strict(
+        &state.paths.covers_dir(),
+        "artists",
+        &name,
+        Some(&ext),
+        &bytes,
+    )
+    .map_err(AppError::InvalidInput)?;
 
     let old = repo::library::set_artist_image(
         &state.pool,
@@ -643,6 +669,99 @@ async fn events(
 
 const ACOUSTID_KEY: &str = "metadata.acoustid_key";
 
+/// `GET /api/library` — текущее состояние папки библиотеки (§7.1).
+async fn library_status(
+    State(state): State<AppState>,
+) -> Result<Json<model::library::LibraryStatus>, ApiError> {
+    Ok(Json(model::library::build_status(&state.pool, &state.paths).await?))
+}
+
+/// `POST /api/library/move` — запустить перенос; `202` + задание (§7.2).
+async fn library_move(
+    State(state): State<AppState>,
+    Json(body): Json<LibraryMoveBody>,
+) -> Result<(StatusCode, Json<models::LibraryMoveJob>), ApiError> {
+    let target = body.target.trim();
+    if target.is_empty() {
+        return Err(ApiError::from(AppError::invalid("не указана папка назначения")));
+    }
+    let job = state.library.start(target, body.delete_source, body.verify_hashes).await?;
+    Ok((StatusCode::ACCEPTED, Json(job)))
+}
+
+/// `GET /api/library/moves/:id` — прогресс задания.
+async fn library_move_status(
+    State(state): State<AppState>,
+    Path(id): Path<i64>,
+) -> Result<Json<models::LibraryMoveJob>, ApiError> {
+    Ok(Json(model::library::get_job(&state.pool, id).await?))
+}
+
+/// `POST /api/library/moves/:id/cancel` — отмена до фазы `switching` (§6.8).
+async fn library_move_cancel(
+    State(state): State<AppState>,
+    Path(id): Path<i64>,
+) -> Result<StatusCode, ApiError> {
+    state.library.cancel(id).await?;
+    Ok(StatusCode::NO_CONTENT)
+}
+
+/// `POST /api/library/attach` — подключить существующую библиотеку без
+/// копирования (§6.9); при нехватке файлов без `force` — `409 files_missing`.
+async fn library_attach(
+    State(state): State<AppState>,
+    Json(body): Json<LibraryAttachBody>,
+) -> Result<Json<model::library::LibraryStatus>, ApiError> {
+    let target = body.target.trim();
+    if target.is_empty() {
+        return Err(ApiError::from(AppError::invalid("не указана папка библиотеки")));
+    }
+    model::library::attach(&state.paths, &state.pool, target, body.force).await?;
+    Ok(Json(model::library::build_status(&state.pool, &state.paths).await?))
+}
+
+/// `POST /api/library/default` — тот же перенос, но в `data_dir` (§7.2).
+async fn library_default(
+    State(state): State<AppState>,
+    Json(body): Json<LibraryDefaultBody>,
+) -> Result<(StatusCode, Json<models::LibraryMoveJob>), ApiError> {
+    let target = state.paths.data_dir.display().to_string();
+    let job = state.library.start(&target, body.delete_source, body.verify_hashes).await?;
+    Ok((StatusCode::ACCEPTED, Json(job)))
+}
+
+/// `GET /api/library/events` — SSE переноса; кадры `{ kind: "library_move", job }`
+/// отделены от `/api/events`, чтобы не ломать его формат (§7.2).
+async fn library_events(
+    State(state): State<AppState>,
+) -> axum::response::Sse<
+    impl futures_util::stream::Stream<
+        Item = Result<axum::response::sse::Event, std::convert::Infallible>,
+    >,
+> {
+    let mut rx = state.library.events().subscribe();
+
+    let stream = async_stream::stream! {
+        loop {
+            match rx.recv().await {
+                Ok(event) => {
+                    yield Ok(axum::response::sse::Event::default()
+                        .json_data(&event)
+                        .unwrap_or_else(|_| axum::response::sse::Event::default().data("{}")));
+                }
+                Err(tokio::sync::broadcast::error::RecvError::Lagged(_)) => continue,
+                Err(tokio::sync::broadcast::error::RecvError::Closed) => break,
+            }
+        }
+    };
+
+    axum::response::Sse::new(stream).keep_alive(
+        axum::response::sse::KeepAlive::new()
+            .text("ping")
+            .interval(std::time::Duration::from_secs(15)),
+    )
+}
+
 /// Keys whose change may make the pipeline available again (plan §7.6/§16).
 const GATE_KEYS: &[&str] = &["metadata.enabled", ACOUSTID_KEY, "metadata.consent_at"];
 
@@ -665,11 +784,7 @@ async fn get_settings(
 /// `***last4`, or empty for short/empty keys (then the field is omitted).
 fn mask_key(key: &str) -> String {
     let tail: String = key.chars().rev().take(4).collect::<String>().chars().rev().collect();
-    if key.is_empty() {
-        String::new()
-    } else {
-        format!("***{tail}")
-    }
+    if key.is_empty() { String::new() } else { format!("***{tail}") }
 }
 
 async fn put_settings(

@@ -58,10 +58,9 @@ fn file_is_empty(file: &str) -> bool {
     file.is_empty()
 }
 
-/// Resolves a data-dir-relative path, rejecting traversal outside the data dir.
+/// Resolves a library-root-relative path, rejecting traversal outside the root.
 fn data_path(paths: &AppPaths, rel: &str) -> Option<PathBuf> {
-    let candidate = paths.data_dir.join(rel);
-    if crate::sanitize::is_within(&paths.data_dir, &candidate) { Some(candidate) } else { None }
+    paths.resolve_rel(rel)
 }
 
 /// Writes the original under `covers/<kind>/<name>.<ext>` (hash-based naming:
@@ -210,7 +209,7 @@ pub fn ensure_preview(paths: &AppPaths, original_rel: &str) -> Option<String> {
     let data = std::fs::read(&original).ok()?;
     let kind = original_rel.split('/').nth(1)?;
     let name = Path::new(original_rel).file_stem()?.to_str()?;
-    write_preview_file(&paths.covers_dir, kind, name, &data).ok()
+    write_preview_file(&paths.covers_dir(), kind, name, &data).ok()
 }
 
 /// One-off, idempotent backfill (plan §9): generates previews for album covers,
@@ -432,12 +431,7 @@ mod tests {
 
         // The preview file exists even though the original is undecodable:
         // it is linked in, not regenerated.
-        let paths = AppPaths {
-            data_dir: dir.clone(),
-            media_dir: dir.join("media"),
-            covers_dir: dir.join("covers"),
-            db_path: dir.join("library.db"),
-        };
+        let paths = AppPaths::build_with_library(dir.clone(), dir.clone());
         assert_eq!(
             ensure_preview(&paths, "covers/albums/abc.png").as_deref(),
             Some("covers/albums/previews/abc.jpg")

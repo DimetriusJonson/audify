@@ -916,7 +916,7 @@ impl IdentificationManager {
                 Ok(Some(bytes)) => {
                     let name = blake3::hash(&bytes).to_hex().to_string();
                     if let Some(stored) = crate::importer::cover_preview::store_cover_and_preview(
-                        &self.paths.covers_dir,
+                        &self.paths.covers_dir(),
                         "albums",
                         &name,
                         cover_ext(&bytes),

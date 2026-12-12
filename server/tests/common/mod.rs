@@ -13,19 +13,15 @@ pub async fn env(tag: &str) -> (AppState, std::path::PathBuf) {
     let dir = std::env::temp_dir().join(format!(
         "audify-server-test-{tag}-{}-{}",
         std::process::id(),
-        std::time::SystemTime::now()
-            .duration_since(std::time::UNIX_EPOCH)
-            .unwrap()
-            .as_nanos()
+        std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_nanos()
     ));
     let paths = AppPaths::build(dir.clone());
     let pool = db::create_pool(&paths).await.expect("test pool");
 
     let analysis = Arc::new(model::analysis::AnalysisManager::new(pool.clone(), paths.clone()));
-    let identification = Arc::new(model::identification::IdentificationManager::new(
-        pool.clone(),
-        paths.clone(),
-    ));
+    let identification =
+        Arc::new(model::identification::IdentificationManager::new(pool.clone(), paths.clone()));
+    let library = model::library::LibraryMoveManager::new(pool.clone(), paths.clone());
     let importer = model::importer::ImportManager::new(
         pool.clone(),
         paths.clone(),
@@ -34,14 +30,8 @@ pub async fn env(tag: &str) -> (AppState, std::path::PathBuf) {
     );
     let leptos_options = LeptosOptions::builder().output_name("test").build();
 
-    let state = AppState {
-        pool,
-        paths,
-        importer,
-        analysis,
-        identification,
-        leptos_options,
-    };
+    let state =
+        AppState { pool, paths, importer, library, analysis, identification, leptos_options };
     (state, dir)
 }
 
@@ -68,11 +58,13 @@ pub async fn add_track(pool: &db::DbPool, title: &str, rel_path: &str, analyzed:
     .await
     .unwrap();
     if analyzed {
-        sqlx::query("INSERT INTO track_analysis (track_id, status, version) VALUES (?, 'pending', 0)")
-            .bind(track_id.0)
-            .execute(pool)
-            .await
-            .unwrap();
+        sqlx::query(
+            "INSERT INTO track_analysis (track_id, status, version) VALUES (?, 'pending', 0)",
+        )
+        .bind(track_id.0)
+        .execute(pool)
+        .await
+        .unwrap();
     }
     track_id.0
 }

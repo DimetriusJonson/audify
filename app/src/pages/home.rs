@@ -48,10 +48,7 @@ fn SmartShelf(player: Arc<PlayerState>, toasts: Arc<ToastStore>) -> impl IntoVie
     // The header row is fitted to the cards actually rendered.
     let fit_cards = Signal::derive(move || {
         let slots = cols.get().saturating_sub(1);
-        1 + index
-            .get()
-            .map(|index| index.presets.len().min(slots))
-            .unwrap_or(0)
+        1 + index.get().map(|index| index.presets.len().min(slots)).unwrap_or(0)
     });
 
     view! {

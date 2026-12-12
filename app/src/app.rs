@@ -10,6 +10,7 @@ use leptos_router::path;
 use crate::components::create_playlist::{CreatePlaylistHost, CreatePlaylistStore};
 use crate::components::import::ImportProgress;
 use crate::components::layout::Header;
+use crate::components::library_settings::{LibraryBanner, LibraryMoveCard};
 use crate::components::player::PlayerPanel;
 use crate::components::toast::ToastHost;
 use crate::components::ui::BackButton;
@@ -23,7 +24,8 @@ use crate::pages::playlist::PlaylistPage;
 use crate::pages::settings::SettingsPage;
 use crate::pages::smart::{SmartIndexPage, SmartPlaylistPage};
 use crate::state::{
-    AnalysisStore, ImportStore, MetadataStore, PlayerState, SharedEvents, ThemeStore, ToastStore,
+    AnalysisStore, ImportStore, LibraryStore, MetadataStore, PlayerState, SharedEvents, ThemeStore,
+    ToastStore,
 };
 use crate::update_store::UpdateStore;
 
@@ -41,12 +43,16 @@ pub fn App() -> impl IntoView {
     let metadata = Arc::new(MetadataStore::new(events));
     let dialog = Arc::new(CreatePlaylistStore::new());
     let update = Arc::new(UpdateStore::new(toasts.clone()));
+    // Папка библиотеки и перенос (план `doc/library-folder-plan.md` §8.5).
+    let library = Arc::new(LibraryStore::new());
 
     // One-time wiring: ticker, shortcuts, settings mirror, SSE subscriptions.
     player.clone().install(toasts.clone());
     imports.connect(toasts.clone());
     analysis.connect(toasts.clone());
     metadata.connect(toasts.clone());
+    library.connect(toasts.clone());
+    library.refresh();
     // Route views are plain `fn` items (they must be `Send + Clone`), so the
     // shared stores travel through a thread-local instead of reactive context.
     STORES.with(|cell| {
@@ -57,6 +63,7 @@ pub fn App() -> impl IntoView {
             analysis: analysis.clone(),
             imports: imports.clone(),
             metadata: metadata.clone(),
+            library: library.clone(),
         })
     });
 
@@ -74,6 +81,8 @@ pub fn App() -> impl IntoView {
                 />
 
                 <UpdateBanner update=update />
+
+                <LibraryBanner library=library.clone() toasts=toasts.clone() />
 
                 <main class="min-h-0 flex-1 overflow-y-auto">
                     <div class="mx-auto w-full max-w-6xl px-4 py-8 md:px-6">
@@ -102,6 +111,7 @@ pub fn App() -> impl IntoView {
 
                 <PlayerPanel player=player.clone() />
                 <ImportProgress imports=imports.clone() />
+                <LibraryMoveCard library=library.clone() />
                 <CreatePlaylistHost store=dialog toasts=toasts.clone() />
                 <ToastHost toasts=toasts.clone() />
             </div>
@@ -130,6 +140,7 @@ pub struct Stores {
     pub analysis: Arc<AnalysisStore>,
     pub imports: Arc<ImportStore>,
     pub metadata: Arc<MetadataStore>,
+    pub library: Arc<LibraryStore>,
 }
 
 #[component]
@@ -171,7 +182,7 @@ fn LibraryPageView() -> impl IntoView {
 #[component]
 fn SettingsPageView() -> impl IntoView {
     let s = stores();
-    view! { <SettingsPage toasts=s.toasts metadata=s.metadata analysis=s.analysis /> }
+    view! { <SettingsPage toasts=s.toasts library=s.library.clone() metadata=s.metadata analysis=s.analysis /> }
 }
 
 #[component]

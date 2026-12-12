@@ -275,7 +275,7 @@ impl ImportManager {
 
         let stem = sanitize_component(&track_title, "Без названия", 120);
         let track_no_prefix = meta.track_no.map(|n| format!("{:02} - ", n)).unwrap_or_default();
-        let dest = unique_path(&self.paths.media_dir, &format!("{track_no_prefix}{stem}"), &ext);
+        let dest = unique_path(&self.paths.media_dir(), &format!("{track_no_prefix}{stem}"), &ext);
 
         std::fs::create_dir_all(dest.parent().ok_or_else(|| {
             AppError::Io(std::io::Error::new(
@@ -299,8 +299,9 @@ impl ImportManager {
             cover = self.write_cover(&meta, file_hash);
         }
 
+        // Пути в БД — относительные корня библиотеки (`media/...`, `covers/...`).
         let rel_path = dest
-            .strip_prefix(&self.paths.data_dir)
+            .strip_prefix(self.paths.library_dir())
             .map(|p| p.to_string_lossy().to_string())
             .unwrap_or_else(|_| dest.to_string_lossy().to_string());
 
@@ -380,7 +381,7 @@ impl ImportManager {
             // Every gallery image gets a preview of its own (best effort): the
             // slider serves the small derivative, the lightbox the original.
             let Some(stored) = cover_preview::store_cover_and_preview(
-                &self.paths.covers_dir,
+                &self.paths.covers_dir(),
                 "albums",
                 &name,
                 ext.as_deref(),
@@ -406,7 +407,7 @@ impl ImportManager {
     fn write_cover(&self, meta: &AudioMeta, file_hash: &str) -> Option<cover_preview::StoredCover> {
         let picture = meta.picture.as_ref()?;
         cover_preview::store_cover_and_preview(
-            &self.paths.covers_dir,
+            &self.paths.covers_dir(),
             "albums",
             file_hash,
             picture.mime_ext.as_deref(),
@@ -574,10 +575,9 @@ impl ImportManager {
             return Ok(()); // у артиста уже есть обложка или у альбома её ещё нет
         };
 
-        let source = self.paths.data_dir.join(&cover_rel);
-        if !crate::sanitize::is_within(&self.paths.data_dir, &source) {
+        let Some(source) = self.paths.resolve_rel(&cover_rel) else {
             return Ok(());
-        }
+        };
         let bytes = match std::fs::read(&source) {
             Ok(bytes) => bytes,
             Err(e) => {
@@ -591,7 +591,7 @@ impl ImportManager {
         let name = blake3::hash(&bytes).to_hex().to_string();
         let ext = Path::new(&cover_rel).extension().and_then(|e| e.to_str()).map(str::to_lowercase);
         let Some(stored) = cover_preview::store_cover_and_preview(
-            &self.paths.covers_dir,
+            &self.paths.covers_dir(),
             "artists",
             &name,
             ext.as_deref(),
@@ -635,6 +635,5 @@ pub fn audio_extensions() -> &'static [&'static str] {
 }
 
 pub fn media_path_for(paths: &AppPaths, rel_path: &str) -> Option<PathBuf> {
-    let candidate = paths.data_dir.join(rel_path);
-    if crate::sanitize::is_within(&paths.data_dir, &candidate) { Some(candidate) } else { None }
+    paths.resolve_rel(rel_path)
 }

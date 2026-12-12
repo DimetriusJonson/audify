@@ -57,6 +57,12 @@ async fn tauri_pick_folder() -> Option<String> {
     if text.is_empty() { None } else { Some(text) }
 }
 
+/// Открыть native-диалог выбора папки (`None` — отмена или не-desktop).
+/// Используется и импортом, и выбором папки библиотеки (план §8).
+pub async fn pick_folder_dialog() -> Option<String> {
+    tauri_pick_folder().await
+}
+
 /// Opens the native image file dialog and returns the picked path (`None` when
 /// cancelled or not running in the desktop shell).
 pub async fn pick_image() -> Option<String> {

@@ -17,8 +17,8 @@ use wasm_bindgen::closure::Closure;
 use web_sys::{EventSource, HtmlAudioElement};
 
 use crate::api::{
-    self, AnalysisEvent, AnalysisJob, AnalysisStatus, ImportEvent, ImportJob, IdentificationJob,
-    MetadataEvent, MetadataStatus, TrackView,
+    self, AnalysisEvent, AnalysisJob, AnalysisStatus, IdentificationJob, ImportEvent, ImportJob,
+    LibraryMoveEvent, LibraryMoveJob, LibraryStatus, MetadataEvent, MetadataStatus, TrackView,
 };
 
 // ---------------------------------------------------------------------------
@@ -473,8 +473,7 @@ impl PlayerState {
             .ok()
             .filter(|id| eq_preset_known(id))
             .unwrap_or_else(|| "flat".to_string());
-        let eq_preamp_db: f64 =
-            LocalStorage::get(EQ_PREAMP_KEY).map(clamp_eq_db).unwrap_or(0.0);
+        let eq_preamp_db: f64 = LocalStorage::get(EQ_PREAMP_KEY).map(clamp_eq_db).unwrap_or(0.0);
         let eq_gains_db: [f64; 10] =
             LocalStorage::get(EQ_BANDS_KEY).unwrap_or([0.0; 10]).map(clamp_eq_db);
 
@@ -762,7 +761,9 @@ impl PlayerState {
             // current track, or the queue from the top if the errors drained
             // it (`index` ends up `None`).
             if audio.error().is_some() {
-                if self.current().get_untracked().is_none() && !self.queue.get_untracked().is_empty() {
+                if self.current().get_untracked().is_none()
+                    && !self.queue.get_untracked().is_empty()
+                {
                     self.index.set(Some(0));
                 }
                 self.load_and_play();
@@ -908,6 +909,15 @@ impl PlayerState {
             let _ = audio.pause();
         }
         self.is_playing.set(false);
+    }
+
+    /// Явная пауза перед переносом библиотеки (план §8.2): `<audio>` не должен
+    /// удерживать файл, пока перенос копирует или удаляет старые файлы.
+    /// Сигнал `is_playing` обновится штатно — слушателем события `pause`.
+    pub fn pause(&self) {
+        if let Some(audio) = self.audio.get() {
+            let _ = audio.pause();
+        }
     }
 
     // -- equalizer --------------------------------------------------------------
@@ -1194,7 +1204,14 @@ impl PlayerState {
                 .audio
                 .get()
                 .and_then(|a| a.error())
-                .map(|e| format!("код {}, {}: {}", e.code(), e.message(), st.current().get_untracked().map(|t| t.title).unwrap_or_default()))
+                .map(|e| {
+                    format!(
+                        "код {}, {}: {}",
+                        e.code(),
+                        e.message(),
+                        st.current().get_untracked().map(|t| t.title).unwrap_or_default()
+                    )
+                })
                 .unwrap_or_default();
             web_sys::console::error_1(&format!("audio error: {detail}").into());
             if let Some(toasts) = st.toasts.get() {
@@ -1254,11 +1271,7 @@ impl Default for PlayerState {
 
 fn apply_volume(state: &PlayerState) {
     if let Some(audio) = state.audio.get() {
-        let v = if state.muted.get_untracked() {
-            0.0
-        } else {
-            state.volume.get_untracked()
-        };
+        let v = if state.muted.get_untracked() { 0.0 } else { state.volume.get_untracked() };
         audio.set_volume(v);
     }
 }
@@ -1318,7 +1331,7 @@ impl SharedEvents {
             SendWrapper::new(source)
         });
         let cb = Closure::wrap(
-            Box::new(move |_e: web_sys::Event| f()) as Box<dyn FnMut(web_sys::Event)>,
+            Box::new(move |_e: web_sys::Event| f()) as Box<dyn FnMut(web_sys::Event)>
         );
         source.add_event_listener_with_callback("open", cb.as_ref().unchecked_ref()).ok();
         cb.forget();
@@ -1463,6 +1476,136 @@ impl ImportStore {
 impl Default for ImportStore {
     fn default() -> Self {
         Self::new(Arc::new(SharedEvents::new()))
+    }
+}
+
+// ---------------------------------------------------------------------------
+// LibraryStore — состояние папки библиотеки и переноса (план §8.5)
+// ---------------------------------------------------------------------------
+
+pub struct LibraryStore {
+    status: RwSignal<Option<LibraryStatus>>,
+    /// Задание переноса, запущенное из этой сессии (обновляется SSE-кадрами).
+    move_job: RwSignal<Option<LibraryMoveJob>>,
+    /// Отдельное SSE-соединение: `/api/library/events` отдаёт кадры `{ kind, job }`
+    /// и не смешивается с общим `/api/events` (его формат менять нельзя).
+    source: OnceLock<SendWrapper<EventSource>>,
+}
+
+impl Default for LibraryStore {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+impl LibraryStore {
+    pub fn new() -> Self {
+        LibraryStore {
+            status: RwSignal::new(None),
+            move_job: RwSignal::new(None),
+            source: OnceLock::new(),
+        }
+    }
+
+    pub fn status(&self) -> RwSignal<Option<LibraryStatus>> {
+        self.status
+    }
+
+    pub fn move_job(&self) -> RwSignal<Option<LibraryMoveJob>> {
+        self.move_job
+    }
+
+    /// Подписки: SSE переноса; терминальный кадр показывает итог и переполучает
+    /// статус из REST (кадры, потерянные во время обрыва, догружаются из REST).
+    pub fn connect(self: &Arc<Self>, toasts: Arc<ToastStore>) {
+        let source = self.source.get_or_init(|| {
+            SendWrapper::new(EventSource::new("/api/library/events").expect("/api/library/events"))
+        });
+
+        let job_store = Arc::clone(self);
+        let cb = Closure::wrap(Box::new(move |e: web_sys::MessageEvent| {
+            let Some(data) = e.data().as_string() else {
+                return;
+            };
+            let Ok(event) = serde_json::from_str::<LibraryMoveEvent>(&data) else {
+                return;
+            };
+            let job = event.job;
+            let finished = !job.is_active();
+            job_store.move_job.set(Some(job.clone()));
+            if finished {
+                match job.phase.as_str() {
+                    "done" => toasts.info("Перенос библиотеки завершён"),
+                    "failed" => toasts.error(format!(
+                        "Перенос библиотеки не удался: {}",
+                        job.error.clone().unwrap_or_default()
+                    )),
+                    "canceled" => toasts.info("Перенос библиотеки отменён"),
+                    _ => {}
+                }
+                job_store.refresh();
+            }
+        }) as Box<dyn FnMut(web_sys::MessageEvent)>);
+        source.add_event_listener_with_callback("message", cb.as_ref().unchecked_ref()).ok();
+
+        // Переподключение: статус переполучаем из REST.
+        let open_store = Arc::clone(self);
+        let open_cb = Closure::wrap(Box::new(move |_e: web_sys::Event| {
+            open_store.refresh();
+        }) as Box<dyn FnMut(web_sys::Event)>);
+        source.add_event_listener_with_callback("open", open_cb.as_ref().unchecked_ref()).ok();
+    }
+
+    /// Переполучает статус из REST (в отдельной задаче). Вызывается при старте,
+    /// после переподключения и по терминальному кадру переноса.
+    pub fn refresh(&self) {
+        let status = self.status;
+        let move_job = self.move_job;
+        wasm_bindgen_futures::spawn_local(async move {
+            if let Ok(s) = api::library_status().await {
+                // Активное задание сразу показываем карточкой прогресса.
+                if let Some(job) = &s.active_move {
+                    move_job.set(Some(job.clone()));
+                }
+                status.set(Some(s));
+            }
+        });
+    }
+
+    pub async fn start_move(
+        &self,
+        target: &str,
+        delete_source: bool,
+        verify_hashes: bool,
+    ) -> Result<LibraryMoveJob, String> {
+        let job = api::start_library_move(target, delete_source, verify_hashes)
+            .await
+            .map_err(|e| e.message())?;
+        self.move_job.set(Some(job.clone()));
+        Ok(job)
+    }
+
+    /// «Вернуть по умолчанию» — тот же перенос в `data_dir` (§7.2).
+    pub async fn start_default_move(
+        &self,
+        delete_source: bool,
+        verify_hashes: bool,
+    ) -> Result<LibraryMoveJob, String> {
+        let job = api::move_library_default(delete_source, verify_hashes)
+            .await
+            .map_err(|e| e.message())?;
+        self.move_job.set(Some(job.clone()));
+        Ok(job)
+    }
+
+    pub async fn cancel_move(&self, job_id: i64) -> Result<(), String> {
+        api::cancel_library_move(job_id).await.map_err(|e| e.message())
+    }
+
+    pub async fn attach(&self, target: &str, force: bool) -> Result<LibraryStatus, String> {
+        let status = api::attach_library(target, force).await.map_err(|e| e.message())?;
+        self.status.set(Some(status.clone()));
+        Ok(status)
     }
 }
 
@@ -1782,7 +1925,9 @@ impl MetadataStore {
                             job.error.clone().unwrap_or_default()
                         ),
                     ),
-                    "canceled" => toasts.push(ToastKind::Info, "Определение метаданных отменено".to_string()),
+                    "canceled" => {
+                        toasts.push(ToastKind::Info, "Определение метаданных отменено".to_string())
+                    }
                     _ => {}
                 }
                 me.refresh_status();
@@ -1811,10 +1956,8 @@ impl MetadataStore {
             loop {
                 gloo_timers::future::TimeoutFuture::new(2_000).await;
                 let Some(pinned_job) = pinned.get_untracked() else { continue };
-                let still_active = jobs
-                    .get_untracked()
-                    .iter()
-                    .any(|j| j.id == pinned_job.id && j.is_active());
+                let still_active =
+                    jobs.get_untracked().iter().any(|j| j.id == pinned_job.id && j.is_active());
                 if !still_active {
                     continue;
                 }

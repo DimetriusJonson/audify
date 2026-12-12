@@ -24,13 +24,14 @@ struct Problem {
 }
 
 async fn get(state: server::AppState, uri: &str) -> axum::response::Response {
-    router!(state)
-        .oneshot(Request::get(uri).body(Body::empty()).unwrap())
-        .await
-        .unwrap()
+    router!(state).oneshot(Request::get(uri).body(Body::empty()).unwrap()).await.unwrap()
 }
 
-async fn post(state: server::AppState, uri: &str, body: serde_json::Value) -> axum::response::Response {
+async fn post(
+    state: server::AppState,
+    uri: &str,
+    body: serde_json::Value,
+) -> axum::response::Response {
     router!(state)
         .oneshot(
             Request::post(uri)
@@ -42,7 +43,11 @@ async fn post(state: server::AppState, uri: &str, body: serde_json::Value) -> ax
         .unwrap()
 }
 
-async fn patch(state: server::AppState, uri: &str, body: serde_json::Value) -> axum::response::Response {
+async fn patch(
+    state: server::AppState,
+    uri: &str,
+    body: serde_json::Value,
+) -> axum::response::Response {
     router!(state)
         .oneshot(
             Request::patch(uri)
@@ -92,20 +97,19 @@ async fn playlist_create_get_update_delete_roundtrip() {
 
     // Add a track, then reorder.
     let track = add_track(&state.pool, "Трек", "media/x.mp3", false).await;
-    let resp = post(state.clone(), &format!("/playlists/{id}/tracks"), json!({"track_id": track})).await;
+    let resp =
+        post(state.clone(), &format!("/playlists/{id}/tracks"), json!({"track_id": track})).await;
     assert_eq!(resp.status(), StatusCode::NO_CONTENT);
-    let resp = post(
-        state.clone(),
-        &format!("/playlists/{id}/reorder"),
-        json!({"track_ids": [track]}),
-    )
-    .await;
+    let resp =
+        post(state.clone(), &format!("/playlists/{id}/reorder"), json!({"track_ids": [track]}))
+            .await;
     assert_eq!(resp.status(), StatusCode::OK);
     let detail: serde_json::Value = body_json(resp).await;
     assert_eq!(detail["playlist"]["track_count"], 1);
 
     // Update the title.
-    let resp = patch(state.clone(), &format!("/playlists/{id}"), json!({"title": "Новый титул"})).await;
+    let resp =
+        patch(state.clone(), &format!("/playlists/{id}"), json!({"title": "Новый титул"})).await;
     assert_eq!(resp.status(), StatusCode::OK);
     let updated: serde_json::Value = body_json(resp).await;
     assert_eq!(updated["title"], "Новый титул");
@@ -113,9 +117,7 @@ async fn playlist_create_get_update_delete_roundtrip() {
     // Delete → 204, then the playlist is gone.
     let req = router!(state.clone())
         .clone()
-        .oneshot(
-            Request::delete(&format!("/playlists/{id}")).body(Body::empty()).unwrap(),
-        )
+        .oneshot(Request::delete(&format!("/playlists/{id}")).body(Body::empty()).unwrap())
         .await
         .unwrap();
     assert_eq!(req.status(), StatusCode::NO_CONTENT);
@@ -130,21 +132,22 @@ async fn mark_played_records_context_and_bumps_counters() {
 
     let resp = post(
         state.clone(),
-        &format!("/tracks/{track}/played?smart_key=focus&source=smart&local_hour=3&local_weekday=1"),
+        &format!(
+            "/tracks/{track}/played?smart_key=focus&source=smart&local_hour=3&local_weekday=1"
+        ),
         json!({}),
     )
     .await;
     assert_eq!(resp.status(), StatusCode::NO_CONTENT);
 
-    let row: (i64, Option<String>, Option<String>, Option<i64>) =
-        sqlx::query_as(
-            "SELECT time_bucket = 'night', smart_key, source, play_count FROM tracks t \
+    let row: (i64, Option<String>, Option<String>, Option<i64>) = sqlx::query_as(
+        "SELECT time_bucket = 'night', smart_key, source, play_count FROM tracks t \
              JOIN play_history h ON h.track_id = t.id WHERE t.id = ?",
-        )
-        .bind(track)
-        .fetch_one(&state.pool)
-        .await
-        .unwrap();
+    )
+    .bind(track)
+    .fetch_one(&state.pool)
+    .await
+    .unwrap();
     assert_eq!(row, (1, Some("focus".into()), Some("smart".into()), Some(1)));
 }
 
@@ -265,25 +268,19 @@ async fn settings_acoustid_key_mask_and_clear() {
     };
 
     // A real key is stored but only ever read back masked.
-    let resp = put(state.clone(), json!({"metadata.acoustid_key": "secret1234"}))
-        .await
-        .unwrap();
+    let resp = put(state.clone(), json!({"metadata.acoustid_key": "secret1234"})).await.unwrap();
     assert_eq!(resp.status(), StatusCode::NO_CONTENT);
     let values: serde_json::Value = body_json(get(state.clone(), "/settings").await).await;
     assert_eq!(values["metadata.acoustid_key"], "***1234");
 
     // A masked value coming back from the UI is ignored, not stored.
-    let resp = put(state.clone(), json!({"metadata.acoustid_key": "***1234"}))
-        .await
-        .unwrap();
+    let resp = put(state.clone(), json!({"metadata.acoustid_key": "***1234"})).await.unwrap();
     assert_eq!(resp.status(), StatusCode::NO_CONTENT);
     let values: serde_json::Value = body_json(get(state.clone(), "/settings").await).await;
     assert_eq!(values["metadata.acoustid_key"], "***1234");
 
     // An empty value deletes the stored secret.
-    let resp = put(state.clone(), json!({"metadata.acoustid_key": ""}))
-        .await
-        .unwrap();
+    let resp = put(state.clone(), json!({"metadata.acoustid_key": ""})).await.unwrap();
     assert_eq!(resp.status(), StatusCode::NO_CONTENT);
     let values: serde_json::Value = body_json(get(state.clone(), "/settings").await).await;
     assert!(values.get("metadata.acoustid_key").is_none());
@@ -313,10 +310,7 @@ async fn metadata_key_gates_collection() {
 
     // No key anywhere: startup does not start collection despite the backlog.
     state.identification.resume().await.unwrap();
-    assert!(model::repo::identification::active_job(&state.pool)
-        .await
-        .unwrap()
-        .is_none());
+    assert!(model::repo::identification::active_job(&state.pool).await.unwrap().is_none());
 
     // Key + consent + enabled: the stranded queue gets its backfill job.
     let resp = put(
@@ -338,37 +332,26 @@ async fn metadata_key_gates_collection() {
 
     // Stop whatever the workers are still doing with the backfill job, so
     // the cancel-on-clear check below is deterministic.
-    if let Some(job) = model::repo::identification::active_job(&state.pool)
-        .await
-        .unwrap()
-    {
+    if let Some(job) = model::repo::identification::active_job(&state.pool).await.unwrap() {
         state.identification.cancel(job.id).await.unwrap();
     }
 
     // Clearing the key cancels the active job — collection stops at once.
-    let job = model::repo::identification::create_job(&state.pool, "manual", 0)
-        .await
-        .unwrap();
-    let resp = put(state.clone(), json!({"metadata.acoustid_key": ""}))
-        .await
-        .unwrap();
+    let job = model::repo::identification::create_job(&state.pool, "manual", 0).await.unwrap();
+    let resp = put(state.clone(), json!({"metadata.acoustid_key": ""})).await.unwrap();
     assert_eq!(resp.status(), StatusCode::NO_CONTENT);
-    let job = model::repo::identification::get_job(&state.pool, job.id)
-        .await
-        .unwrap();
+    let job = model::repo::identification::get_job(&state.pool, job.id).await.unwrap();
     assert_eq!(job.status, "canceled");
-    assert!(model::repo::identification::active_job(&state.pool)
-        .await
-        .unwrap()
-        .is_none());
+    assert!(model::repo::identification::active_job(&state.pool).await.unwrap().is_none());
 }
 #[tokio::test]
 async fn set_artist_cover_stores_original_and_preview() {
     let (state, dir) = env("artist-cover").await;
-    let artist: (i64,) = sqlx::query_as("INSERT INTO artists (name) VALUES ('Обложка') RETURNING id")
-        .fetch_one(&state.pool)
-        .await
-        .unwrap();
+    let artist: (i64,) =
+        sqlx::query_as("INSERT INTO artists (name) VALUES ('Обложка') RETURNING id")
+            .fetch_one(&state.pool)
+            .await
+            .unwrap();
     let artist_id = artist.0;
 
     // A real 640×480 PNG on disk, as the desktop picker would hand over.
@@ -376,9 +359,7 @@ async fn set_artist_cover_stores_original_and_preview() {
         image::Rgba([(x % 256) as u8, (y % 256) as u8, 90, 255])
     });
     let mut png = std::io::Cursor::new(Vec::new());
-    image::DynamicImage::ImageRgba8(img)
-        .write_to(&mut png, image::ImageFormat::Png)
-        .unwrap();
+    image::DynamicImage::ImageRgba8(img).write_to(&mut png, image::ImageFormat::Png).unwrap();
     let source = dir.join("picked.png");
     std::fs::write(&source, png.into_inner()).unwrap();
 
@@ -400,7 +381,13 @@ async fn set_artist_cover_stores_original_and_preview() {
     let preview = row.1.expect("превью записано");
     assert!(original.starts_with("covers/artists/"));
     assert!(original.ends_with(".png"));
-    assert_eq!(preview, format!("covers/artists/previews/{}.jpg", original.rsplit('/').next().unwrap().trim_end_matches(".png")));
+    assert_eq!(
+        preview,
+        format!(
+            "covers/artists/previews/{}.jpg",
+            original.rsplit('/').next().unwrap().trim_end_matches(".png")
+        )
+    );
     assert!(dir.join("covers/artists").join(original.rsplit('/').next().unwrap()).exists());
     assert!(dir.join(&preview).exists());
 
@@ -433,18 +420,18 @@ async fn set_artist_cover_stores_original_and_preview() {
 #[tokio::test]
 async fn set_artist_cover_replaces_the_old_files() {
     let (state, dir) = env("artist-cover-replace").await;
-    let artist: (i64,) = sqlx::query_as("INSERT INTO artists (name) VALUES ('Обложка') RETURNING id")
-        .fetch_one(&state.pool)
-        .await
-        .unwrap();
+    let artist: (i64,) =
+        sqlx::query_as("INSERT INTO artists (name) VALUES ('Обложка') RETURNING id")
+            .fetch_one(&state.pool)
+            .await
+            .unwrap();
     let artist_id = artist.0;
 
     let write_png = |path: &std::path::Path, tint: u8| {
-        let img = image::ImageBuffer::from_fn(400, 400, |x, _y| image::Rgba([x as u8, tint, 30, 255]));
+        let img =
+            image::ImageBuffer::from_fn(400, 400, |x, _y| image::Rgba([x as u8, tint, 30, 255]));
         let mut out = std::io::Cursor::new(Vec::new());
-        image::DynamicImage::ImageRgba8(img)
-            .write_to(&mut out, image::ImageFormat::Png)
-            .unwrap();
+        image::DynamicImage::ImageRgba8(img).write_to(&mut out, image::ImageFormat::Png).unwrap();
         std::fs::write(path, out.into_inner()).unwrap();
     };
     let first = dir.join("first.png");
@@ -474,7 +461,8 @@ async fn set_artist_cover_replaces_the_old_files() {
 
     // The new files are in place; the old ones (different hashes) are gone.
     assert!(dir.join(&preview).exists());
-    let previews = std::fs::read_dir(dir.join("covers/artists/previews")).unwrap()
+    let previews = std::fs::read_dir(dir.join("covers/artists/previews"))
+        .unwrap()
         .map(|e| e.unwrap().file_name().to_string_lossy().to_string())
         .collect::<Vec<_>>();
     assert_eq!(previews.len(), 1, "старое превью удалено: {previews:?}");
