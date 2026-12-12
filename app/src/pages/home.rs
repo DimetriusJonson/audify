@@ -81,7 +81,7 @@ fn SmartShelf(player: Arc<PlayerState>, toasts: Arc<ToastStore>) -> impl IntoVie
             }.into_any()).collect();
 
             view! {
-                <Section title="Умные плейлисты" title_href="/smart" href="/smart" fit_cards=fit_cards shelf_ref=shelf_ref>
+                <Section title="Умные плейлисты" title_href="/smart" fit_cards=fit_cards shelf_ref=shelf_ref>
                     // Карточка «Сейчас» — первой, с кнопкой мгновенного запуска.
                     <div class="flex w-44 shrink-0 snap-start flex-col gap-1 rounded-xl border border-line bg-surface p-4">
                         <span class="text-primary">{preset_icon("sparkles", "h-7 w-7")}</span>
