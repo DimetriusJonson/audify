@@ -154,6 +154,49 @@ async fn attach_links_existing_library_without_copying() {
 }
 
 #[tokio::test]
+async fn move_cancel_during_preparing_reaches_terminal_phase() {
+    let (state, dir) = env("lib-cancel-prep").await;
+    let target = temp("move-cancel-target");
+
+    // Много файлов — скан «подготовки» идёт пачками с записью прогресса,
+    // поэтому отмена, отправленная сразу после запуска, застанет задание
+    // на фазе «preparing» (или на «copying» — отмена работает и там).
+    std::fs::create_dir_all(dir.join("media")).unwrap();
+    for i in 0..20_000 {
+        std::fs::write(dir.join("media").join(format!("track-{i}.mp3")), b"x").unwrap();
+    }
+
+    let resp = post(
+        state.clone(),
+        "/library/move",
+        json!({"target": target.display().to_string(), "delete_source": true, "verify_hashes": false}),
+    )
+    .await;
+    assert_eq!(resp.status(), StatusCode::ACCEPTED);
+    let job: serde_json::Value = body_json(resp).await;
+    let id = job["id"].as_i64().unwrap();
+
+    let resp = post(state.clone(), &format!("/library/moves/{id}/cancel"), json!({})).await;
+    assert_eq!(resp.status(), StatusCode::NO_CONTENT);
+
+    // Ключевая проверка: задание доводится до терминальной фазы `canceled`,
+    // карточка прогресса на фронте скрывается, а не зависает на «Подготовка…».
+    let done = wait_job(&state, id).await;
+    assert_eq!(done["phase"], "canceled", "{}", done["error"]);
+
+    // staging удалён, исходная библиотека не тронута.
+    let staging = target.join(format!(".audify-staging-{id}"));
+    assert!(!staging.exists(), "staging не удалён: {}", staging.display());
+    assert_eq!(std::fs::read_dir(dir.join("media")).unwrap().count(), 20_000);
+
+    let _ = std::fs::remove_dir_all(&target);
+    for entry in std::fs::read_dir(dir.join("media")).unwrap() {
+        let _ = std::fs::remove_file(entry.unwrap().path());
+    }
+    let _ = std::fs::remove_dir_all(dir.join("media"));
+}
+
+#[tokio::test]
 async fn attach_without_marker_is_marker_mismatch() {
     let (state, _dir) = env("lib-attach-bad").await;
     let target = temp("attach-bad");

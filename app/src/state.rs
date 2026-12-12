@@ -1562,16 +1562,16 @@ impl LibraryStore {
     }
 
     /// Переполучает статус из REST (в отдельной задаче). Вызывается при старте,
-    /// после переподключения и по терминальному кадру переноса.
+    /// после переподключения и по терминальному кадру переноса. Заодно
+    /// синхронизирует карточку переноса: если активного задания нет, сбрасывает
+    /// её — терминальный кадр мог потеряться при разрыве соединения.
     pub fn refresh(&self) {
         let status = self.status;
         let move_job = self.move_job;
         wasm_bindgen_futures::spawn_local(async move {
             if let Ok(s) = api::library_status().await {
                 // Активное задание сразу показываем карточкой прогресса.
-                if let Some(job) = &s.active_move {
-                    move_job.set(Some(job.clone()));
-                }
+                move_job.set(s.active_move.clone());
                 status.set(Some(s));
             }
         });

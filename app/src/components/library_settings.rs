@@ -313,6 +313,36 @@ pub fn LibraryMoveCard(library: Arc<LibraryStore>) -> impl IntoView {
             // Отмена разрешена до фазы `switching` (§6.8).
             let cancelable =
                 matches!(job.phase.as_str(), "queued" | "preparing" | "copying" | "verifying");
+            // Фаза «Подготовка…»: итог ещё неизвестен, идёт скан — показываем
+            // неопределённый полосатый бар и число найденных файлов.
+            let preparing = matches!(job.phase.as_str(), "queued" | "preparing");
+            let bar = if preparing {
+                view! { <div class="progress-indeterminate"></div> }.into_any()
+            } else {
+                view! {
+                    <div class="h-full rounded-full bg-primary" style=format!("width: {percent}%")></div>
+                }
+                .into_any()
+            };
+            let files_meta = if preparing {
+                view! { <span>{format!("Найдено: {} файлов", job.total_files)}</span> }.into_any()
+            } else {
+                view! { <span>{format!("{} / {}", job.copied_files, job.total_files)}</span> }.into_any()
+            };
+            let bytes_meta = if preparing {
+                view! { <span>{format_bytes(job.total_bytes.max(0) as u64)}</span> }.into_any()
+            } else {
+                view! {
+                    <span>
+                        {format!(
+                            "{} / {}",
+                            format_bytes(job.copied_bytes as u64),
+                            format_bytes(job.total_bytes as u64)
+                        )}
+                    </span>
+                }
+                .into_any()
+            };
             let job_id = job.id;
             let cancel = {
                 let library = library.clone();
@@ -338,18 +368,10 @@ pub fn LibraryMoveCard(library: Arc<LibraryStore>) -> impl IntoView {
                             </button>
                         })}
                     </div>
-                    <div class="h-2 overflow-hidden rounded-full bg-surface-alt">
-                        <div class="h-full rounded-full bg-primary" style=format!("width: {percent}%")></div>
-                    </div>
+                    <div class="h-2 overflow-hidden rounded-full bg-surface-alt">{bar}</div>
                     <div class="mt-2 flex justify-between text-xs text-ink-muted">
-                        <span>{format!("{} / {}", job.copied_files, job.total_files)}</span>
-                        <span>
-                            {format!(
-                                "{} / {}",
-                                format_bytes(job.copied_bytes as u64),
-                                format_bytes(job.total_bytes as u64)
-                            )}
-                        </span>
+                        {files_meta}
+                        {bytes_meta}
                     </div>
                     {current_path.as_ref().map(|path| view! {
                         <p class="mt-1 truncate text-xs text-ink-muted" title=path.clone()>{path.clone()}</p>

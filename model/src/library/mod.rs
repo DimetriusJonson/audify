@@ -47,6 +47,10 @@ fn staging_dir(target: &Path, job_id: i64) -> PathBuf {
     target.join(format!("{}{job_id}", STAGING_PREFIX))
 }
 
+/// Один шаг обхода при «подготовке»: между пачками пишется прогресс,
+/// публикуется SSE-кадр и проверяется флаг отмены.
+const SCAN_BATCH: usize = 512;
+
 fn remove_dir_best_effort(path: &Path) {
     if path.is_dir() {
         let _ = std::fs::remove_dir_all(path);
@@ -294,7 +298,7 @@ impl LibraryMoveManager {
         set_phase(&self.pool, job_id, "preparing").await?;
         self.publish(job_id).await;
 
-        let (files, skipped_symlinks) = scan_source(&from)?;
+        let (files, skipped_symlinks) = self.scan_source_live(job_id, &from, cancel).await?;
         let total_bytes: i64 = files.iter().map(|(_, size)| *size as i64).sum();
         set_totals(&self.pool, job_id, files.len() as i64, total_bytes).await?;
 
@@ -311,6 +315,12 @@ impl LibraryMoveManager {
 
         std::fs::create_dir_all(staging.join("media"))?;
         std::fs::create_dir_all(staging.join("covers"))?;
+
+        // Отмена могла прийти во время скана; на пустой библиотеке пофайловые
+        // проверки ниже не срабатывают, поэтому проверяем явно.
+        if cancel.load(Ordering::SeqCst) {
+            return Err(AppError::library("canceled", "отменено"));
+        }
 
         // -- copying ------------------------------------------------------------
         set_phase(&self.pool, job_id, "copying").await?;
@@ -392,6 +402,12 @@ impl LibraryMoveManager {
         let library_id = self.paths.library_id().unwrap_or_else(generate_library_id);
         write_marker_atomic(&staging, &LibraryMarker::new(library_id.clone()))?;
 
+        // §6.8: отмена возможна до `switching`; на библиотеке без файлов
+        // пофайловые проверки не срабатывают, поэтому проверяем ещё раз здесь.
+        if cancel.load(Ordering::SeqCst) {
+            return Err(AppError::library("canceled", "отменено"));
+        }
+
         // -- switching -------------------------------------------------------------
         set_phase(&self.pool, job_id, "switching").await?;
         self.publish(job_id).await;
@@ -460,33 +476,132 @@ impl LibraryMoveManager {
             self.events.publish(LibraryMoveEvent::new(job));
         }
     }
+
+    /// Обход `media/` и `covers/` с живым прогрессом фазы «подготовка» и
+    /// поддержкой отмены (§6.4/§8.3). Обход идёт пачками по [`SCAN_BATCH`]
+    /// записей: между пачками число найденных файлов пишется в задание
+    /// (`total_files`/`total_bytes` — карточка показывает их как «Найдено»),
+    /// публикуется SSE-кадр и проверяется флаг отмены — поэтому отмена на
+    /// стадии «Подготовка…» срабатывает почти сразу, а карточка не висит
+    /// на нуле.
+    async fn scan_source_live(
+        &self,
+        job_id: i64,
+        from: &Path,
+        cancel: &AtomicBool,
+    ) -> Result<(Vec<(PathBuf, u64)>, usize), AppError> {
+        let mut files: Vec<(PathBuf, u64)> = Vec::new();
+        let mut skipped_symlinks = 0usize;
+        let mut scanned_bytes: i64 = 0;
+        let mut last_path: Option<String> = None;
+
+        for sub in ["media", "covers"] {
+            let Some(walker) = scan_walker(from, sub) else { continue };
+            let mut iter = walker.peekable();
+            while iter.peek().is_some() {
+                for _ in 0..SCAN_BATCH {
+                    let entry = match iter.next() {
+                        Some(Ok(entry)) => entry,
+                        Some(Err(_)) => continue,
+                        None => break,
+                    };
+
+                    // Symlink'и: не следуем, считаем в отчёте.
+                    if entry.file_type().is_symlink() {
+                        skipped_symlinks += 1;
+                        continue;
+                    }
+                    if !entry.file_type().is_file() {
+                        continue;
+                    }
+
+                    let Some((rel, size)) = scan_entry(entry.path(), from) else {
+                        continue;
+                    };
+                    last_path = Some(rel.display().to_string());
+                    scanned_bytes += size as i64;
+                    files.push((rel, size));
+                }
+
+                if cancel.load(Ordering::SeqCst) {
+                    return Err(AppError::library("canceled", "отменено"));
+                }
+                update_scan_progress(
+                    &self.pool,
+                    job_id,
+                    files.len() as i64,
+                    scanned_bytes,
+                    last_path.as_deref(),
+                )
+                .await?;
+                self.publish(job_id).await;
+            }
+        }
+
+        files.sort_by(|a, b| a.0.cmp(&b.0));
+        Ok((files, skipped_symlinks))
+    }
 }
 
 // ---------------------------------------------------------------------------
 // Фазы: вспомогательные функции
 // ---------------------------------------------------------------------------
 
-/// Обход `media/` и `covers/` (§6.4): обычные файлы с относительным путём и
-/// размером. Symlink'и пропускаются (в отчёт), служебные `.tmp`/`.part` и
-/// staging-каталоги прошлых заданий — тоже.
-fn scan_source(from: &Path) -> Result<(Vec<(PathBuf, u64)>, usize), AppError> {
-    let mut files = Vec::new();
-    let mut skipped_symlinks = 0usize;
-
-    for sub in ["media", "covers"] {
-        let root = from.join(sub);
-        if !root.is_dir() {
-            continue;
-        }
-        let walker =
-            walkdir::WalkDir::new(&root).follow_links(false).into_iter().filter_entry(|e| {
+/// Обход одного поддерева (`media` или `covers`, §6.4): без следования
+/// symlink'ам и без спуска в staging-каталоги прошлых заданий и старые
+/// артефакты.
+fn scan_walker(
+    from: &Path,
+    sub: &str,
+) -> Option<impl Iterator<Item = walkdir::Result<walkdir::DirEntry>>> {
+    let root = from.join(sub);
+    if !root.is_dir() {
+        return None;
+    }
+    Some(
+        walkdir::WalkDir::new(&root)
+            .follow_links(false)
+            .into_iter()
+            .filter_entry(|e| {
                 // Поддерево staging/старых артефактов не обходим.
                 if e.file_type().is_dir() {
                     let name = e.file_name().to_string_lossy();
                     return !(name.starts_with(STAGING_PREFIX) || name.starts_with(".audify-old-"));
                 }
                 true
-            });
+            }),
+    )
+}
+
+/// Запись обхода: обычный файл с относительным путём и размером. Служебные
+/// `.tmp`/`.part` отбрасываются (§6.4). Symlink'и и каталоги отсеивает
+/// вызывающий.
+fn scan_entry(path: &Path, from: &Path) -> Option<(PathBuf, u64)> {
+    let name = path.file_name().map(|n| n.to_string_lossy().to_lowercase());
+    if let Some(name) = name
+        && (name.ends_with(".tmp") || name.ends_with(".part"))
+    {
+        return None;
+    }
+    let rel = path.strip_prefix(from).ok()?.to_path_buf();
+    let size = std::fs::metadata(path).map(|m| m.len()).unwrap_or(0);
+    Some((rel, size))
+}
+
+/// Обход `media/` и `covers/` (§6.4): обычные файлы с относительным путём и
+/// размером. Symlink'и пропускаются (в отчёт), служебные `.tmp`/`.part` и
+/// staging-каталоги прошлых заданий — тоже.
+///
+/// Синхронный вариант: рабочий путь —
+/// [`LibraryMoveManager::scan_source_live`], который пишет прогресс и
+/// проверяет отмену.
+#[cfg(test)]
+fn scan_source(from: &Path) -> Result<(Vec<(PathBuf, u64)>, usize), AppError> {
+    let mut files = Vec::new();
+    let mut skipped_symlinks = 0usize;
+
+    for sub in ["media", "covers"] {
+        let Some(walker) = scan_walker(from, sub) else { continue };
 
         for entry in walker {
             let Ok(entry) = entry else { continue };
@@ -500,19 +615,9 @@ fn scan_source(from: &Path) -> Result<(Vec<(PathBuf, u64)>, usize), AppError> {
                 continue;
             }
 
-            let path = entry.path();
-            let name = path.file_name().map(|n| n.to_string_lossy().to_lowercase());
-            if let Some(name) = name
-                && (name.ends_with(".tmp") || name.ends_with(".part"))
-            {
-                continue;
+            if let Some(file) = scan_entry(entry.path(), from) {
+                files.push(file);
             }
-
-            let Some(rel) = path.strip_prefix(from).ok().map(|p| p.to_path_buf()) else {
-                continue;
-            };
-            let size = std::fs::metadata(path).map(|m| m.len()).unwrap_or(0);
-            files.push((rel, size));
         }
     }
 
@@ -1019,6 +1124,30 @@ async fn update_progress(
     )
     .bind(copied_files)
     .bind(copied_bytes)
+    .bind(current_path)
+    .bind(id)
+    .execute(pool)
+    .await?;
+    Ok(())
+}
+
+/// Прогресс фазы «подготовка»: число найденных файлов, их размер и последний
+/// обработанный файл. `total_*` заполняются заблаговременно — до начала
+/// копирования карточка показывает их как «Найдено», после — это финальные
+/// итоги скана.
+async fn update_scan_progress(
+    pool: &DbPool,
+    id: i64,
+    scanned_files: i64,
+    scanned_bytes: i64,
+    current_path: Option<&str>,
+) -> Result<(), AppError> {
+    sqlx::query(
+        "UPDATE library_move_jobs SET total_files = ?, total_bytes = ?, current_path = ? \
+         WHERE id = ?",
+    )
+    .bind(scanned_files)
+    .bind(scanned_bytes)
     .bind(current_path)
     .bind(id)
     .execute(pool)
