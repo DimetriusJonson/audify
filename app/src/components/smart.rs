@@ -318,109 +318,27 @@ pub fn play_smart(
     });
 }
 
-/// One preset card: icon, title, description, track count and Play.
-#[component]
-pub fn PresetCard(
+/// Cover-style card of a smart playlist preset, identical everywhere: the
+/// enlarged preset glyph on its themed gradient tile, the centred play button
+/// (shown on hover, always visible while this playlist is on the decks — then
+/// it shows Pause and toggles playback), and title + description underneath,
+/// the same block album and playlist cards use. The button is a sibling of the
+/// link — never its child — so clicking it can never navigate away. Track
+/// count and availability ride along in the tile's `tip` tooltip.
+fn smart_preset_card(
     player: Arc<PlayerState>,
     toasts: Arc<ToastStore>,
     key: String,
     title: String,
     description: String,
     icon: String,
-    track_count: i64,
-    available: bool,
-    provisional: bool,
+    tip: String,
 ) -> impl IntoView {
-    let play_key = key.clone();
-    let on_play = {
-        let player = player.clone();
-        let toasts = toasts.clone();
-        move |e: web_sys::MouseEvent| {
-            // The card is a link: the button must not navigate away.
-            e.stop_propagation();
-            e.prevent_default();
-            // The stored activity personalizes the generated playlist (№23).
-            let activity = stored_activity();
-            play_smart(player.clone(), toasts.clone(), play_key.clone(), activity);
-        }
-    };
-
-    // Is this preset the one currently loaded? The Play button stays visible
-    // while its playlist is on the decks, not only on hover.
-    let context_source = player.context_source();
-    let decks_key = key.clone();
-    let is_on_decks: Arc<dyn Fn() -> bool + Send + Sync> =
-        Arc::new(move || context_source.get() == QueueSource::Smart(decks_key.clone()));
-    let decks_for_class = Arc::clone(&is_on_decks);
-
-    view! {
-        // Fixed `w-44` like every other card in the app, so the shelf and the
-        // /smart grid show identically sized cards whatever the text length.
-        <A href=format!("/smart/{key}") attr:class="group relative flex w-44 shrink-0 snap-start flex-col gap-2 rounded-xl border border-line bg-surface p-4 transition-colors hover:border-primary">
-            // Themed tile: the preset glyph over its mood gradient.
-            <span
-                class="flex h-14 w-14 items-center justify-center rounded-xl text-white"
-                style=format!("background: {}", preset_background(&key))
-            >
-                {preset_icon(&icon, "h-7 w-7")}
-            </span>
-            <span class="truncate font-semibold text-ink">{title}</span>
-            <span class="line-clamp-2 text-xs text-ink-muted">{description}</span>
-            <span class="mt-auto pt-2 text-xs text-ink-faint">
-                {if available {
-                    format!(
-                        "{} {}",
-                        track_count,
-                        crate::pages::artist::plural(track_count, "трек", "трека", "треков")
-                    )
-                } else {
-                    "Мало треков".to_string()
-                }}
-                {provisional.then_some(" · предварительно")}
-            </span>
-            <button
-                class=move || {
-                    let base = "absolute right-3 top-3 flex h-9 w-9 items-center justify-center rounded-full bg-primary text-primary-ink shadow-lg transition-all hover:scale-105";
-                    if decks_for_class() {
-                        // On the decks: stay visible even without hover.
-                        base.to_string()
-                    } else {
-                        // Hidden until hover — and not clickable while hidden,
-                        // so the card link underneath stays reachable.
-                        format!(
-                            "{base} opacity-0 pointer-events-none group-hover:opacity-100 group-hover:pointer-events-auto"
-                        )
-                    }
-                }
-                aria-label="Играть"
-                title="Играть"
-                on:click=on_play
-            >
-                <svg class="h-4 w-4" viewBox="0 0 24 24" fill="currentColor"><path d="M8 5.5v13l11-6.5z"/></svg>
-            </button>
-        </A>
-    }
-}
-
-/// Cover-style card of a recently played smart playlist for the «Недавние»
-/// shelf: the enlarged preset glyph on its themed tile, with the title and
-/// description underneath — the same block album and playlist cards use. The
-/// tile and the title link to the playlist page; the centred play button (a
-/// sibling of the link, shown on hover and always visible while this playlist
-/// is on the decks) (re)generates the playlist and plays it with the smart
-/// context; pressing it again toggles playback.
-#[component]
-pub fn SmartCard(
-    smart: SmartRecent,
-    player: Arc<PlayerState>,
-    toasts: Arc<ToastStore>,
-) -> impl IntoView {
-    let key = smart.key.clone();
     let is_playing = player.is_playing();
     let context_source = player.context_source();
 
-    // Is this smart playlist the one currently loaded? Shared as an Arc so
-    // every reactive closure below holds its own owned, `Send + Sync` handle.
+    // Is this preset the one currently loaded? Shared as an Arc so every
+    // reactive closure below holds its own owned, `Send + Sync` handle.
     let decks_key = key.clone();
     let is_on_decks: Arc<dyn Fn() -> bool + Send + Sync> =
         Arc::new(move || context_source.get() == QueueSource::Smart(decks_key.clone()));
@@ -431,7 +349,7 @@ pub fn SmartCard(
         let toasts = toasts.clone();
         let play_key = key.clone();
         move |e: web_sys::MouseEvent| {
-            // Safety net: the button is a sibling of the link now, but keep the
+            // Safety net: the button is a sibling of the link, but keep the
             // event contained so a future layout change can never navigate.
             e.stop_propagation();
             e.prevent_default();
@@ -449,18 +367,23 @@ pub fn SmartCard(
     let decks_for_label = Arc::clone(&is_on_decks);
     let decks_for_icon = Arc::clone(&is_on_decks);
 
+    // Precomputed outside the view so the `key` borrows stay simple.
+    let href = format!("/smart/{key}");
+    let gradient = preset_background(&key);
+
     view! {
         // Fixed `w-44` like every other card in the app. The link covers the
         // tile only; the play button sits next to it (outside the anchor), so
         // clicking it can never navigate to the playlist page.
         <div class="group w-44 shrink-0 snap-start">
             <div class="relative">
-                <A href=format!("/smart/{key}") attr:class="block">
+                <A href=href.clone() attr:class="block">
                     <div
                         class="flex aspect-square w-full items-center justify-center rounded-xl text-white shadow-md"
-                        style=format!("background: {}", preset_background(&smart.key))
+                        style=format!("background: {}", gradient)
+                        title=tip
                     >
-                        {preset_icon(&smart.icon, "h-24 w-24")}
+                        {preset_icon(&icon, "h-24 w-24")}
                     </div>
                 </A>
                 <button
@@ -469,10 +392,10 @@ pub fn SmartCard(
                         let playing = on_decks && is_playing.get();
                         format!(
                             "absolute left-1/2 top-1/2 flex h-12 w-12 -translate-x-1/2 -translate-y-1/2 items-center justify-center rounded-full bg-primary text-primary-ink shadow-lg transition-all hover:scale-105 {}{}",
-                            // Hidden until hover, unless this playlist is on the
+                            // Visible on hover, unless this playlist is on the
                             // decks — then the Pause state must stay visible.
                             // While hidden the button must not eat clicks meant
-                            // for the link underneath it.
+                            // for the tile underneath.
                             if on_decks {
                                 ""
                             } else {
@@ -500,17 +423,65 @@ pub fn SmartCard(
                 </button>
             </div>
             // Название и описание под тайлом — тот же блок высоты, что у
-            // альбомов и плейлистов, чтобы ряды полки не «плавали».
+            // альбомов и плейлистов, чтобы ряды не «плавали».
             <div class="mt-2 h-14 overflow-hidden">
-                <A href=format!("/smart/{key}") attr:class="block truncate text-sm font-medium text-ink hover:text-primary">
-                    {smart.title.clone()}
+                <A href=href.clone() attr:class="block truncate text-sm font-medium text-ink hover:text-primary">
+                    {title}
                 </A>
                 <span class="block truncate text-xs text-ink-muted">
-                    {smart.description.clone()}
+                    {description}
                 </span>
             </div>
         </div>
     }
+}
+
+/// Preset card for the «Умные плейлисты» shelf and the /smart page: the very
+/// same cover-style card as the «Недавние» ones. The track count and
+/// availability ride along as a tooltip on the tile.
+#[component]
+pub fn PresetCard(
+    player: Arc<PlayerState>,
+    toasts: Arc<ToastStore>,
+    key: String,
+    title: String,
+    description: String,
+    icon: String,
+    track_count: i64,
+    available: bool,
+    provisional: bool,
+) -> impl IntoView {
+    let tip = if available {
+        let count = format!(
+            "{} {}",
+            track_count,
+            crate::pages::artist::plural(track_count, "трек", "трека", "треков")
+        );
+        if provisional { format!("{count} · предварительно") } else { count }
+    } else {
+        "Мало треков".to_string()
+    };
+    smart_preset_card(player, toasts, key, title, description, icon, tip)
+}
+
+/// Cover-style card of a recently played smart playlist for the «Недавние»
+/// shelf: the very same cover-style card as the preset ones — see
+/// [`smart_preset_card`].
+#[component]
+pub fn SmartCard(
+    smart: SmartRecent,
+    player: Arc<PlayerState>,
+    toasts: Arc<ToastStore>,
+) -> impl IntoView {
+    smart_preset_card(
+        player,
+        toasts,
+        smart.key.clone(),
+        smart.title.clone(),
+        smart.description.clone(),
+        smart.icon.clone(),
+        String::new(),
+    )
 }
 
 /// Shuffle helper shared by the smart playlist page: restarts the queue in a
