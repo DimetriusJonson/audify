@@ -75,13 +75,16 @@ pub async fn search(pool: &DbPool, q: &str, limit: i64) -> Result<SearchResults,
 }
 
 /// The "recent" shelf: everything played recently, as one interleaved list
-/// sorted by the newest listen, regardless of the item kind. A smart playlist
-/// counts as played through `play_history.smart_key`; listens that came from a
-/// smart playlist register the playlist itself and never reach the
-/// album/artist entries. An album or artist counts as played when any of its
-/// tracks is in the history; a playlist only when it was the source of the
-/// queue. `played_at` is an RFC3339 UTC string, so sorting the merged list by
-/// it (descending) orders the cards by recency across all kinds.
+/// sorted by the newest listen. Each listen registers exactly one card — the
+/// entity the player was pointed at when the listen started, taken from
+/// `play_history.source`/`smart_key`/`playlist_id`:
+/// - `smart_key` set → the smart playlist itself;
+/// - `playlist_id` set → that playlist;
+/// - `source = 'artist'` → the track's artist;
+/// - `source = 'album'`, or an unattributed listen (`library`/`home`/older
+///   rows without a source) → the track's album.
+/// `played_at` is an RFC3339 UTC string, so sorting the merged list by it
+/// (descending) orders the cards by recency across all kinds.
 #[derive(sqlx::FromRow)]
 struct RecentAlbumRow {
     played_at: String,
@@ -146,7 +149,9 @@ pub async fn recent(pool: &DbPool, limit: i64) -> Result<RecentPlayed, AppError>
          FROM albums al \
          JOIN artists ar ON ar.id = al.artist_id \
          JOIN tracks pl ON pl.album_id = al.id \
-         JOIN play_history ph ON ph.track_id = pl.id AND ph.smart_key IS NULL \
+         JOIN play_history ph ON ph.track_id = pl.id \
+          AND ph.smart_key IS NULL AND ph.playlist_id IS NULL \
+          AND (ph.source IS NULL OR ph.source IN ('album', 'library', 'home')) \
          GROUP BY al.id \
          ORDER BY MAX(ph.played_at) DESC, MAX(ph.id) DESC LIMIT ?",
     )
@@ -166,7 +171,7 @@ pub async fn recent(pool: &DbPool, limit: i64) -> Result<RecentPlayed, AppError>
          (SELECT COUNT(*) FROM albums al WHERE al.artist_id = a.id) AS album_count \
          FROM artists a \
          JOIN tracks pl ON pl.artist_id = a.id \
-         JOIN play_history ph ON ph.track_id = pl.id AND ph.smart_key IS NULL \
+         JOIN play_history ph ON ph.track_id = pl.id AND ph.source = 'artist' \
          GROUP BY a.id \
          ORDER BY MAX(ph.played_at) DESC, MAX(ph.id) DESC LIMIT ?",
     )

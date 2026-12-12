@@ -223,39 +223,44 @@ async fn recent_returns_played_albums_artists_and_playlists() {
     let recent = repo::library::recent(&pool, 20).await.unwrap();
     assert!(recent.items.is_empty());
 
-    // A listen outside any playlist reaches the album and artist shelves, but not
-    // the playlist one.
+    // A listen without a source (library playback) registers the track's
+    // album — and only the album, never its artist.
     repo::history::mark_played(&pool, t1, None, &Default::default()).await.unwrap();
 
     let recent = repo::library::recent(&pool, 20).await.unwrap();
-    assert_eq!(recent.items.len(), 2);
-    assert!(
-        recent
-            .items
-            .iter()
-            .any(|i| matches!(i, models::RecentItem::Album { item, .. } if item.id == album_id.0))
-    );
-    assert!(
-        recent.items.iter().any(
-            |i| matches!(i, models::RecentItem::Artist { item, .. } if item.id == artist_id.0)
-        )
-    );
-    assert!(!recent.items.iter().any(|i| matches!(i, models::RecentItem::Playlist { .. })));
+    assert_eq!(recent.items.len(), 1);
+    assert!(matches!(
+        recent.items.first(),
+        Some(models::RecentItem::Album { item, .. }) if item.id == album_id.0
+    ));
 
-    // Playing from a playlist registers it, and the merged list is ordered by
-    // recency: the most recent listen comes first, whatever its kind.
+    // An artist-context listen registers the artist card — and only it, no
+    // extra album card for the same listen.
     std::thread::sleep(std::time::Duration::from_millis(5));
-    repo::history::mark_played(&pool, t2, Some(playlist.id), &Default::default()).await.unwrap();
-    std::thread::sleep(std::time::Duration::from_millis(5));
-    repo::history::mark_played(&pool, t2, None, &Default::default()).await.unwrap();
+    let artist_ctx =
+        repo::history::PlayContext { source: Some("artist".to_string()), ..Default::default() };
+    repo::history::mark_played(&pool, t2, None, &artist_ctx).await.unwrap();
 
     let recent = repo::library::recent(&pool, 20).await.unwrap();
-    assert!(!matches!(recent.items.first(), Some(models::RecentItem::Playlist { .. })));
-    assert!(
-        recent.items.iter().any(
-            |i| matches!(i, models::RecentItem::Playlist { item, .. } if item.id == playlist.id)
-        )
-    );
+    assert_eq!(recent.items.len(), 2);
+    // The most recent listen comes first, whatever the kind.
+    assert!(matches!(
+        recent.items.first(),
+        Some(models::RecentItem::Artist { item, .. }) if item.id == artist_id.0
+    ));
+
+    // A playlist listen registers the playlist card — and only it.
+    std::thread::sleep(std::time::Duration::from_millis(5));
+    let playlist_ctx =
+        repo::history::PlayContext { source: Some("playlist".to_string()), ..Default::default() };
+    repo::history::mark_played(&pool, t2, Some(playlist.id), &playlist_ctx).await.unwrap();
+
+    let recent = repo::library::recent(&pool, 20).await.unwrap();
+    assert_eq!(recent.items.len(), 3);
+    assert!(matches!(
+        recent.items.first(),
+        Some(models::RecentItem::Playlist { item, .. }) if item.id == playlist.id
+    ));
     assert_eq!(
         recent.items.iter().filter(|i| matches!(i, models::RecentItem::Album { .. })).count(),
         1

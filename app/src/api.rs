@@ -147,7 +147,8 @@ pub enum RecentItem {
 
 /// The "recent" shelf: everything played recently — smart playlists, albums,
 /// artists and playlists — as one list sorted by the last listen, newest
-/// first. Listens from a smart playlist register the playlist itself.
+/// first. Every listen registers exactly one card: the entity the player was
+/// pointed at (smart preset, playlist, artist or album).
 #[derive(Debug, Clone, Deserialize)]
 pub struct RecentPlayed {
     pub items: Vec<RecentItem>,

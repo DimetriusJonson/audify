@@ -270,8 +270,9 @@ impl RecentItem {
 
 /// The "recent" shelf on the home page: everything played recently — smart
 /// playlists, albums, artists and playlists — as one list sorted by the time
-/// of the last listen, newest first. Listens from a smart playlist register
-/// the playlist itself — they never reach the album/artist shelves.
+/// of the last listen, newest first. Every listen registers exactly one card:
+/// the entity the player was pointed at (smart preset, playlist, artist or
+/// album) — a listen never fans out into several cards.
 #[derive(Debug, Clone, Serialize)]
 pub struct RecentPlayed {
     pub items: Vec<RecentItem>,
