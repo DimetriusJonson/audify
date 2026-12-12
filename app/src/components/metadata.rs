@@ -226,8 +226,7 @@ pub fn MetadataSection(metadata: Arc<MetadataStore>, toasts: Arc<ToastStore>) ->
 
     view! {
         <section id="metadata" class="rounded-2xl border border-line bg-surface p-5">
-            <h2 class="text-lg font-semibold text-ink">"Метаданные"</h2>
-            <p class="mt-1 text-sm text-ink-muted">
+            <p class="text-sm text-ink-muted">
                 "Audify определяет треки по аудиоотпечатку через AcoustID; обложки — из Cover Art Archive "
                 "(открытые базы данных). Отправляется только отпечаток и длительность — "
                 "имена файлов и путь на диск не покидают компьютер."

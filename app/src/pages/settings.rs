@@ -1,6 +1,7 @@
-//! `/settings` — the app settings page (plan §11.2): the interface style
-//! section, the library folder section (план `doc/library-folder-plan.md` §8.1),
-//! the metadata identification section plus a pointer to the analysis state.
+//! `/settings` — the app settings page (plan §11.2), organised in two tabs:
+//! «Общая» (interface style, the library folder section —
+//! `doc/library-folder-plan.md` §8.1) and «Метаданные» (the identification
+//! section).
 
 use std::sync::Arc;
 
@@ -10,6 +11,19 @@ use crate::components::library_settings::LibrarySettingsSection;
 use crate::components::metadata::MetadataSection;
 use crate::state::{AnalysisStore, LibraryStore, MetadataStore, StyleStore, ToastStore, UiStyle};
 
+/// Вкладки страницы настроек.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum SettingsTab {
+    General,
+    Metadata,
+}
+
+/// Подписи вкладок в порядке отображения.
+const TABS: [(SettingsTab, &str); 2] = [
+    (SettingsTab::General, "Общая"),
+    (SettingsTab::Metadata, "Метаданные"),
+];
+
 #[component]
 pub fn SettingsPage(
     toasts: Arc<ToastStore>,
@@ -18,15 +32,49 @@ pub fn SettingsPage(
     style: Arc<StyleStore>,
     #[allow(unused_variables)] analysis: Arc<AnalysisStore>,
 ) -> impl IntoView {
+    let (tab, set_tab) = signal(SettingsTab::General);
+
     view! {
         <div class="mx-auto max-w-3xl">
             <h1 class="mb-6 text-3xl font-bold text-ink">"Настройки"</h1>
 
-            <div class="flex flex-col gap-6">
-                <StyleSection style=style />
-                <LibrarySettingsSection library=library.clone() toasts=toasts.clone() />
-                <MetadataSection metadata=metadata toasts=toasts />
+            <div class="mb-6 flex gap-5 border-b border-line" role="tablist">
+                {TABS
+                    .into_iter()
+                    .map(|(value, label)| view! {
+                        <button
+                            class=move || {
+                                if tab.get() == value {
+                                    "-mb-px border-b-2 border-primary pb-3 text-sm font-medium text-ink"
+                                } else {
+                                    "-mb-px border-b-2 border-transparent pb-3 text-sm font-medium text-ink-muted transition-colors hover:text-ink"
+                                }
+                            }
+                            role="tab"
+                            aria-selected=move || tab.get() == value
+                            on:click=move |_| set_tab.set(value)
+                        >
+                            {label}
+                        </button>
+                    })
+                    .collect_view()}
             </div>
+
+            {move || match tab.get() {
+                SettingsTab::General => view! {
+                    <div class="flex flex-col gap-6" role="tabpanel">
+                        <StyleSection style=style.clone() />
+                        <LibrarySettingsSection library=library.clone() toasts=toasts.clone() />
+                    </div>
+                }
+                .into_any(),
+                SettingsTab::Metadata => view! {
+                    <div role="tabpanel">
+                        <MetadataSection metadata=metadata.clone() toasts=toasts.clone() />
+                    </div>
+                }
+                .into_any(),
+            }}
         </div>
     }
 }
