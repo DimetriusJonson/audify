@@ -24,8 +24,8 @@ use crate::pages::playlist::PlaylistPage;
 use crate::pages::settings::SettingsPage;
 use crate::pages::smart::{SmartIndexPage, SmartPlaylistPage};
 use crate::state::{
-    AnalysisStore, ImportStore, LibraryStore, MetadataStore, PlayerState, SharedEvents, ThemeStore,
-    ToastStore,
+    AnalysisStore, ImportStore, LibraryStore, MetadataStore, PlayerState, SharedEvents, StyleStore,
+    ThemeStore, ToastStore,
 };
 use crate::update_store::UpdateStore;
 
@@ -34,6 +34,7 @@ pub fn App() -> impl IntoView {
     provide_meta_context();
 
     let theme = Arc::new(ThemeStore::new());
+    let style = Arc::new(StyleStore::new());
     let toasts = Arc::new(ToastStore::new());
     let player = Arc::new(PlayerState::new());
     // One SSE connection shared by both progress stores (CODE_REVIEW №25).
@@ -64,6 +65,7 @@ pub fn App() -> impl IntoView {
             imports: imports.clone(),
             metadata: metadata.clone(),
             library: library.clone(),
+            style: style.clone(),
         })
     });
 
@@ -141,6 +143,7 @@ pub struct Stores {
     pub imports: Arc<ImportStore>,
     pub metadata: Arc<MetadataStore>,
     pub library: Arc<LibraryStore>,
+    pub style: Arc<StyleStore>,
 }
 
 #[component]
@@ -182,7 +185,7 @@ fn LibraryPageView() -> impl IntoView {
 #[component]
 fn SettingsPageView() -> impl IntoView {
     let s = stores();
-    view! { <SettingsPage toasts=s.toasts library=s.library.clone() metadata=s.metadata analysis=s.analysis /> }
+    view! { <SettingsPage toasts=s.toasts library=s.library.clone() metadata=s.metadata analysis=s.analysis style=s.style /> }
 }
 
 #[component]

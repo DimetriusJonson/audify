@@ -122,6 +122,87 @@ impl Default for ThemeStore {
 }
 
 // ---------------------------------------------------------------------------
+// Interface style
+// ---------------------------------------------------------------------------
+
+/// The colour scheme on top of the light/dark theme: the standard amber palette
+/// or a neutral monochrome one. Orthogonal to [`ThemeMode`]: every style has
+/// both a light and a dark palette (see `style/tailwind.css`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum UiStyle {
+    #[default]
+    Standard,
+    Neutral,
+}
+
+impl UiStyle {
+    fn stored(self) -> &'static str {
+        match self {
+            UiStyle::Standard => "standard",
+            UiStyle::Neutral => "neutral",
+        }
+    }
+
+    fn parse(value: &str) -> Self {
+        match value {
+            "neutral" => UiStyle::Neutral,
+            _ => UiStyle::Standard,
+        }
+    }
+
+    pub fn label(self) -> &'static str {
+        match self {
+            UiStyle::Standard => "Стандартный",
+            UiStyle::Neutral => "Нейтральный",
+        }
+    }
+}
+
+const STYLE_KEY: &str = "audify.style";
+
+pub struct StyleStore {
+    style: RwSignal<UiStyle>,
+}
+
+impl StyleStore {
+    pub fn new() -> Self {
+        let stored = LocalStorage::get(STYLE_KEY).unwrap_or_else(|_| "standard".to_string());
+        let style = RwSignal::new(UiStyle::parse(&stored));
+
+        // Like the theme, the server shell applies `data-style` before the first
+        // paint; the signal keeps the DOM attribute and localStorage in sync.
+        // classList is never touched here — other classes on <html> survive
+        // (CODE_REVIEW №32).
+        Effect::new(move || {
+            let style = style.get();
+            if let Some(html) = web_sys::window()
+                .and_then(|w| w.document())
+                .and_then(|d| d.document_element())
+            {
+                let _ = html.set_attribute("data-style", style.stored());
+            }
+            let _ = LocalStorage::set(STYLE_KEY, style.stored());
+        });
+
+        StyleStore { style }
+    }
+
+    pub fn style(&self) -> RwSignal<UiStyle> {
+        self.style
+    }
+
+    pub fn set(&self, style: UiStyle) {
+        self.style.set(style);
+    }
+}
+
+impl Default for StyleStore {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+// ---------------------------------------------------------------------------
 // Toasts
 // ---------------------------------------------------------------------------
 

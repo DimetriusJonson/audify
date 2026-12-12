@@ -15,20 +15,25 @@ use leptos::{
 
 use crate::AppState;
 
-/// Applies the stored theme before the first paint, so the loading shell and the
-/// app never flash the opposite palette. Mirrors `app::state::theme`.
+/// Applies the stored theme and interface style before the first paint, so the
+/// loading shell and the app never flash the opposite palette. Mirrors
+/// `app::state::{ThemeStore, StyleStore}`.
 const THEME_SCRIPT: &str = r#"
 (function () {
     var dark = true;
+    var style = "standard";
     try {
+        style = localStorage.getItem("audify.style") === "neutral" ? "neutral" : "standard";
         var mode = localStorage.getItem("audify.theme") || "system";
         dark = mode === "dark" || (mode === "system"
             && window.matchMedia("(prefers-color-scheme: dark)").matches);
     } catch (e) {
         dark = true;
+        style = "standard";
     }
     document.documentElement.classList.toggle("dark", dark);
     document.documentElement.dataset.theme = dark ? "dark" : "light";
+    document.documentElement.dataset.style = style;
 })();
 "#;
 

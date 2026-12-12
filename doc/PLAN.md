@@ -287,6 +287,8 @@ tracks_fts (VIRTUAL TABLE, fts5)
 
 :root { /* светлые значения из таблицы ниже */ }
 html.dark, html[data-theme="dark"] { /* тёмные значения */ }
+html[data-style="neutral"] { /* нейтральный стиль, светлая тема */ }
+html.dark[data-style="neutral"] { /* нейтральный стиль, тёмная тема */ }
 
 @theme inline {
   --font-sans: "Segoe UI", system-ui, -apple-system, BlinkMacSystemFont, sans-serif;
@@ -324,6 +326,7 @@ html.dark, html[data-theme="dark"] { /* тёмные значения */ }
 Правила:
 - Шрифт `Segoe UI, system-ui, sans-serif`, базовый размер 15px.
 - Тёмная/светлая тема через класс `dark` на `<html>`, тема в `localStorage` + настройка в БД.
+- Стиль интерфейса — атрибут `data-style` на `<html>` (`standard` — янтарная палитра, `neutral` — приглушённые серые); хранится в `localStorage` (`audify.style`), переключается в настройках и применяется скриптом до первой отрисовки. Нейтральный стиль переопределяет только акцентные токены (`--nav-*`, `--accent*`, `--focus*`) поверх обеих тем.
 - Шапка приложения — янтарная (`--nav-bg`), высота 68px; внутри поиск и кнопка импорта.
 - Карточки: `--panel-bg`, радиус 12–16px, тонкая рамка, hover-подъём и тень.
 - Play-кнопка: круг, `--accent`, поверх обложки по центру, появляется на hover/фокусе с затемняющим scrim.
