@@ -383,13 +383,12 @@ pub fn PresetCard(
 }
 
 /// Cover-style card of a recently played smart playlist for the «Недавние»
-/// shelf: just the preset glyph, enlarged, on its themed tile — no text, the
-/// title rides along as a tooltip. The card links to the playlist page; the
-/// centred play button (shown on hover, always visible while this playlist is
-/// on the decks) (re)generates the playlist and plays it with the smart
-/// context, and pressing it again toggles playback. The button is a sibling of
-/// the link — never its child — so the click can never bubble into the anchor
-/// and navigate away (the arrangement AlbumCard uses).
+/// shelf: the enlarged preset glyph on its themed tile, with the title and
+/// description underneath — the same block album and playlist cards use. The
+/// tile and the title link to the playlist page; the centred play button (a
+/// sibling of the link, shown on hover and always visible while this playlist
+/// is on the decks) (re)generates the playlist and plays it with the smart
+/// context; pressing it again toggles playback.
 #[component]
 pub fn SmartCard(
     smart: SmartRecent,
@@ -440,7 +439,6 @@ pub fn SmartCard(
                     <div
                         class="flex aspect-square w-full items-center justify-center rounded-xl text-white shadow-md"
                         style=format!("background: {}", preset_background(&smart.key))
-                        title=smart.title.clone()
                     >
                         {preset_icon(&smart.icon, "h-24 w-24")}
                     </div>
@@ -480,6 +478,16 @@ pub fn SmartCard(
                         }
                     }}
                 </button>
+            </div>
+            // Название и описание под тайлом — тот же блок высоты, что у
+            // альбомов и плейлистов, чтобы ряды полки не «плавали».
+            <div class="mt-2 h-14 overflow-hidden">
+                <A href=format!("/smart/{key}") attr:class="block truncate text-sm font-medium text-ink hover:text-primary">
+                    {smart.title.clone()}
+                </A>
+                <span class="block truncate text-xs text-ink-muted">
+                    {smart.description.clone()}
+                </span>
             </div>
         </div>
     }
