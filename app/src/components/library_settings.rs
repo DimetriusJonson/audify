@@ -361,8 +361,11 @@ pub fn LibraryMoveCard(library: Arc<LibraryStore>, toasts: Arc<ToastStore>) -> i
             let current_path = job.current_path.clone();
 
             view! {
-                <div class="fade-in fixed bottom-4 right-4 z-50 w-[min(92vw),360px)] rounded-2xl border border-line bg-surface p-4 shadow-panel">
-                    <div class="mb-2 flex items-center gap-2">
+                // Фиксированный размер: карточка не прыгает при смене фазы,
+                // появлении пути и обновлении счётчиков (ширина — до 360px,
+                // на узких экранах — 92vw).
+                <div class="fade-in fixed bottom-4 right-4 z-50 flex h-[116px] w-[min(92vw,360px)] flex-col overflow-hidden rounded-2xl border border-line bg-surface p-4 shadow-panel">
+                    <div class="mb-2 flex shrink-0 items-center gap-2">
                         <p class="truncate text-sm font-medium text-ink">{phase_label(&job.phase)}</p>
                         {cancelable.then(|| view! {
                             <button
@@ -373,8 +376,8 @@ pub fn LibraryMoveCard(library: Arc<LibraryStore>, toasts: Arc<ToastStore>) -> i
                             </button>
                         })}
                     </div>
-                    <div class="h-2 overflow-hidden rounded-full bg-surface-alt">{bar}</div>
-                    <div class="mt-2 flex justify-between text-xs text-ink-muted">
+                    <div class="h-2 shrink-0 overflow-hidden rounded-full bg-surface-alt">{bar}</div>
+                    <div class="mt-2 flex shrink-0 justify-between text-xs text-ink-muted">
                         {files_meta}
                         {bytes_meta}
                     </div>
