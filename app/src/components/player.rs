@@ -132,34 +132,35 @@ pub fn PlayerPanel(player: Arc<PlayerState>) -> impl IntoView {
 
             <Seekbar player=player.clone() />
 
-            <div class="mt-2 flex items-center justify-between gap-1">
-                <div class="flex items-center gap-1">
-                    <ShuffleToggle player=player.clone() />
-                    <IconButton label="Предыдущий трек" on_click=Arc::new(move || prev_player.prev())>
-                        <IconPrev class="h-5 w-5"/>
-                    </IconButton>
-                    <button
-                        class="inline-flex h-11 w-11 items-center justify-center rounded-full bg-primary text-primary-ink transition-colors hover:bg-primary-hover"
-                        title="Пауза/продолжить (Пробел)"
-                        aria-label="Пауза или продолжить"
-                        on:click=move |_| toggle_player.toggle_play()
-                    >
-                        {move || if is_playing.get() {
-                            view! { <IconPause class="h-6 w-6"/> }.into_any()
-                        } else {
-                            view! { <IconPlay class="h-6 w-6"/> }.into_any()
-                        }}
-                    </button>
-                    <IconButton label="Следующий трек" on_click=Arc::new(move || next_player.next())>
-                        <IconNext class="h-5 w-5"/>
-                    </IconButton>
-                    <RepeatToggle player=player.clone() />
-                </div>
-                <div class="flex min-w-0 items-center gap-1">
-                    <NormalizeToggle player=player.clone() />
-                    <EqToggle player=player.clone() />
-                    <VolumeControl player=player.clone() />
-                </div>
+            <div class="mt-2 flex items-center justify-center gap-1">
+                <ShuffleToggle player=player.clone() />
+                <IconButton label="Предыдущий трек" on_click=Arc::new(move || prev_player.prev())>
+                    <IconPrev class="h-5 w-5"/>
+                </IconButton>
+                <button
+                    class="inline-flex h-11 w-11 items-center justify-center rounded-full bg-primary text-primary-ink transition-colors hover:bg-primary-hover"
+                    title="Пауза/продолжить (Пробел)"
+                    aria-label="Пауза или продолжить"
+                    on:click=move |_| toggle_player.toggle_play()
+                >
+                    {move || if is_playing.get() {
+                        view! { <IconPause class="h-6 w-6"/> }.into_any()
+                    } else {
+                        view! { <IconPlay class="h-6 w-6"/> }.into_any()
+                    }}
+                </button>
+                <IconButton label="Следующий трек" on_click=Arc::new(move || next_player.next())>
+                    <IconNext class="h-5 w-5"/>
+                </IconButton>
+                <RepeatToggle player=player.clone() />
+            </div>
+
+            // Sound row: normalization, equalizer and volume get their own line
+            // so the volume slider keeps a comfortable width.
+            <div class="mt-2 flex items-center justify-end gap-1">
+                <NormalizeToggle player=player.clone() />
+                <EqToggle player=player.clone() />
+                <VolumeControl player=player.clone() />
             </div>
 
             // Extended mode: the equalizer block.
