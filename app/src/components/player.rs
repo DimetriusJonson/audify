@@ -155,7 +155,7 @@ pub fn PlayerPanel(player: Arc<PlayerState>) -> impl IntoView {
                     </IconButton>
                     <RepeatToggle player=player.clone() />
                 </div>
-                <div class="flex items-center gap-1">
+                <div class="flex min-w-0 items-center gap-1">
                     <NormalizeToggle player=player.clone() />
                     <EqToggle player=player.clone() />
                     <VolumeControl player=player.clone() />
@@ -398,9 +398,9 @@ fn VolumeControl(player: Arc<PlayerState>) -> impl IntoView {
     let mute_player = player.clone();
 
     view! {
-        <div class="flex items-center gap-1.5">
+        <div class="flex min-w-0 items-center gap-1.5">
             <button
-                class="rounded-full p-1.5 text-ink-muted transition-colors hover:bg-surface-alt hover:text-ink"
+                class="shrink-0 rounded-full p-1.5 text-ink-muted transition-colors hover:bg-surface-alt hover:text-ink"
                 title="Звук"
                 aria-label="Выключить или включить звук"
                 on:click=move |_| mute_player.toggle_mute()
@@ -413,7 +413,7 @@ fn VolumeControl(player: Arc<PlayerState>) -> impl IntoView {
             </button>
             <input
                 type="range"
-                class="audify-range w-20"
+                class="audify-range w-20 min-w-0"
                 min="0"
                 max="100"
                 step="1"
