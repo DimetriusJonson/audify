@@ -83,7 +83,7 @@ checksum = "2cb931c189b85683d69a5cfad41d4d418671e1ac413dd209f3f2fc31e3cfd902"
 
 [[package]]
 name = "app"
-version = "0.1.3"
+version = "0.1.4"
 dependencies = [
  "gloo-net 0.7.0",
  "gloo-storage",
@@ -357,7 +357,7 @@ dependencies = [
 
 [[package]]
 name = "audify"
-version = "0.1.3"
+version = "0.1.4"
 dependencies = [
  "log",
  "model",
@@ -1729,7 +1729,7 @@ dependencies = [
 
 [[package]]
 name = "frontend"
-version = "0.1.3"
+version = "0.1.4"
 dependencies = [
  "app",
  "console_error_panic_hook",
@@ -3458,7 +3458,7 @@ dependencies = [
 
 [[package]]
 name = "model"
-version = "0.1.3"
+version = "0.1.4"
 dependencies = [
  "arc-swap",
  "async-trait",
@@ -5120,7 +5120,7 @@ dependencies = [
 
 [[package]]
 name = "server"
-version = "0.1.3"
+version = "0.1.4"
 dependencies = [
  "anyhow",
  "async-stream",

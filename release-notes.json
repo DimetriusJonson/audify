@@ -14,5 +14,9 @@
   "0.1.3": {
     "en": "Fix playback inside the desktop app on Linux: the audio element is attached to the document, a failed element is reloaded on retry instead of failing silently, and playback errors now report their MediaError code.",
     "ru": "Исправлено воспроизведение в desktop-приложении на Linux: audio-элемент добавляется в документ, сбойный элемент перезагружается при повторной попытке вместо молчаливого отказа, ошибки воспроизведения теперь показывают код MediaError."
+  },
+  "0.1.4": {
+    "en": "Volume normalization like VLC's ReplayGain: the player corrects loudness toward a target level, with album- and playlist-wide modes chosen automatically from what you launched, plus peak protection and a limiter. The player's volume/normalization/EQ row now appears on hover. Also: a unified «Recent» list with a «Сейчас уместно» card, imports keep their folder structure, the library folder is configurable, and track-title search is fixed.",
+    "ru": "Нормализация громкости как ReplayGain в VLC: плеер выравнивает громкость до целевого уровня, с режимами по альбому и плейлисту, которые выбираются автоматически по тому, что запущено, защитой пиков и лимитером. Строка громкости/нормализации/EQ в плеере появляется при наведении. Также: единый список «Недавние», карточка «Сейчас уместно», импорт с сохранением структуры папок, настраиваемая папка библиотеки и исправленный поиск по названию трека."
   }
 }
