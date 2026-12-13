@@ -211,9 +211,7 @@ fn preprocess(samples: &[f32]) -> Vec<f32> {
 /// Sample peak of the fragment in dBFS: `20·log10(max |sample|)`. `None` for
 /// a fragment that never leaves silence (the player then skips the peak cap).
 fn sample_peak_db(samples: &[f32]) -> Option<f64> {
-    let peak = samples
-        .iter()
-        .fold(0.0f64, |m, &s| m.max(f64::from(s).abs()));
+    let peak = samples.iter().fold(0.0f64, |m, &s| m.max(f64::from(s).abs()));
     (peak > 0.0).then(|| 20.0 * peak.log10())
 }
 

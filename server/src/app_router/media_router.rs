@@ -8,11 +8,11 @@ use serde::Deserialize;
 use tokio::io::{AsyncReadExt, AsyncSeekExt};
 use tokio_util::io::ReaderStream;
 
+use crate::importer::media_path_for;
 use crate::{
     AppState,
     error::{app_error_response, problem},
 };
-use model::importer::media_path_for;
 
 /// `GET /api/media/tracks/:id` — audio with `Range` support (206/416), used by the
 /// `<audio>` element for seeking.
@@ -26,7 +26,7 @@ pub async fn stream_track(
         return library_unavailable();
     }
 
-    let track = match model::repo::library::get_track(&state.pool, id).await {
+    let track = match crate::repo::library::get_track(&state.pool, id).await {
         Ok(track) => track,
         Err(e) => return app_error_response(e),
     };
@@ -208,7 +208,7 @@ pub async fn serve_album_image(
         return library_unavailable();
     }
 
-    let image = match model::repo::library::album_image(&state.pool, id).await {
+    let image = match crate::repo::library::album_image(&state.pool, id).await {
         Ok(image) => image,
         Err(e) => return app_error_response(e),
     };
@@ -272,13 +272,13 @@ async fn serve_image(state: &AppState, rel: &str, what: &str, req: &HeaderMap) -
 
 /// `(preview_rel, original_rel)` of an album cover.
 async fn album_cover_pair(state: &AppState, album_id: i64) -> Option<(Option<String>, String)> {
-    let detail = model::repo::library::get_album(&state.pool, album_id).await.ok()?;
+    let detail = crate::repo::library::get_album(&state.pool, album_id).await.ok()?;
     Some((detail.album.cover_preview_path, detail.album.cover_path?))
 }
 
 /// `(preview_rel, original_rel)` of an artist image.
 async fn artist_cover_pair(state: &AppState, artist_id: i64) -> Option<(Option<String>, String)> {
-    let detail = model::repo::library::get_artist(&state.pool, artist_id).await.ok()?;
+    let detail = crate::repo::library::get_artist(&state.pool, artist_id).await.ok()?;
     Some((detail.artist.image_preview_path, detail.artist.image_path?))
 }
 
@@ -289,7 +289,7 @@ async fn playlist_cover_pair(
     state: &AppState,
     playlist_id: i64,
 ) -> Option<(Option<String>, String)> {
-    let tracks = model::repo::playlists::tracks_of(&state.pool, playlist_id).await.ok()?;
+    let tracks = crate::repo::playlists::tracks_of(&state.pool, playlist_id).await.ok()?;
     for track in &tracks {
         if let Some(album_id) = track.album_id
             && let Some(pair) = album_cover_pair(state, album_id).await

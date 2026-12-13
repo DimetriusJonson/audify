@@ -1,7 +1,19 @@
+pub mod analysis;
 pub mod app_router;
 pub mod app_state;
+pub mod audio;
+pub mod config;
+pub mod db;
 pub mod error;
+pub mod identification;
+pub mod importer;
+pub mod library;
 pub mod log_bridge;
+pub mod models;
+pub mod repo;
+pub mod sanitize;
 pub mod server_starter;
+pub mod smart;
+pub mod sqlsafe;
 
 pub use app_state::AppState;

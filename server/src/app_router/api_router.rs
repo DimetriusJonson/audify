@@ -9,7 +9,7 @@ use std::collections::HashMap;
 
 use crate::AppState;
 use crate::error::ApiError;
-use model::{error::AppError, models, repo};
+use crate::{error::AppError, models, repo};
 
 #[derive(Deserialize)]
 pub struct LimitQuery {
@@ -230,7 +230,7 @@ async fn patch_features(
 async fn analysis_status(
     State(state): State<AppState>,
 ) -> Result<Json<models::AnalysisStatus>, ApiError> {
-    Ok(Json(repo::analysis::status_counts(&state.pool, model::analysis::ANALYSIS_VERSION).await?))
+    Ok(Json(repo::analysis::status_counts(&state.pool, crate::analysis::ANALYSIS_VERSION).await?))
 }
 
 async fn run_analysis(
@@ -260,7 +260,7 @@ async fn metadata_status(
     Ok(Json(
         repo::identification::status_counts(
             &state.pool,
-            model::identification::IDENTIFICATION_VERSION,
+            crate::identification::IDENTIFICATION_VERSION,
             &settings,
         )
         .await?,
@@ -271,7 +271,7 @@ async fn run_metadata(
     State(state): State<AppState>,
     Json(body): Json<models::MetadataRunRequest>,
 ) -> Result<(StatusCode, Json<models::IdentificationJob>), ApiError> {
-    let options = model::identification::manager::StartOptions {
+    let options = crate::identification::manager::StartOptions {
         force: body.force,
         retry_no_match: body.retry_no_match,
         retry_failed: body.retry_failed,
@@ -317,11 +317,11 @@ async fn apply_identification(
     Path(id): Path<i64>,
     Json(body): Json<models::IdentificationApplyRequest>,
 ) -> Result<Json<serde_json::Value>, ApiError> {
-    let fields: Vec<model::identification::merge::MissingField> = body
+    let fields: Vec<crate::identification::merge::MissingField> = body
         .fields
         .iter()
         .map(|s| {
-            model::identification::merge::MissingField::parse(s)
+            crate::identification::merge::MissingField::parse(s)
                 .ok_or_else(|| ApiError::from(AppError::InvalidInput(format!("поле: {s}"))))
         })
         .collect::<Result<_, _>>()?;
@@ -354,7 +354,7 @@ async fn smart_index(
     State(state): State<AppState>,
     Query(query): Query<SmartQuery>,
 ) -> Result<Json<models::SmartIndex>, ApiError> {
-    Ok(Json(model::smart::index(&state.pool, query.activity.as_deref()).await?))
+    Ok(Json(crate::smart::index(&state.pool, query.activity.as_deref()).await?))
 }
 
 async fn smart_generate(
@@ -362,7 +362,7 @@ async fn smart_generate(
     Path(key): Path<String>,
     Query(query): Query<SmartGenerateQuery>,
 ) -> Result<Json<models::SmartPlaylist>, ApiError> {
-    let playlist = model::smart::generate(
+    let playlist = crate::smart::generate(
         &state.pool,
         &key,
         query.activity,
@@ -380,7 +380,7 @@ async fn save_smart_playlist(
     Json(body): Json<ReorderBody>,
 ) -> Result<(StatusCode, Json<serde_json::Value>), ApiError> {
     // The client sends the generated order; the playlist is materialized as-is.
-    let preset = model::smart::presets::by_key(&key)
+    let preset = crate::smart::presets::by_key(&key)
         .ok_or_else(|| ApiError::from(AppError::not_found(format!("пресет {key}"))))?;
     let title = format!("{} — {}", preset.title, chrono::Local::now().format("%d.%m.%Y"));
     let id = repo::smart::save_playlist(&state.pool, &title, preset.description, &body.track_ids)
@@ -473,7 +473,7 @@ async fn set_artist_cover(
 ) -> Result<StatusCode, ApiError> {
     let source = std::path::Path::new(body.path.trim());
     let ext = source.extension().and_then(|e| e.to_str()).map(str::to_lowercase).filter(|ext| {
-        model::importer::IMAGE_EXTS.iter().any(|known| known.eq_ignore_ascii_case(ext))
+        crate::importer::IMAGE_EXTS.iter().any(|known| known.eq_ignore_ascii_case(ext))
     });
     let Some(ext) = ext else {
         return Err(ApiError::from(AppError::invalid(
@@ -483,10 +483,10 @@ async fn set_artist_cover(
     let meta = tokio::fs::metadata(source).await.map_err(|_| {
         ApiError::from(AppError::not_found(format!("файл {} недоступен", body.path.trim())))
     })?;
-    if meta.len() > model::importer::cover_preview::MAX_COVER_BYTES {
+    if meta.len() > crate::importer::cover_preview::MAX_COVER_BYTES {
         return Err(ApiError::from(AppError::invalid(format!(
             "изображение больше {} МБ",
-            model::importer::cover_preview::MAX_COVER_BYTES / (1024 * 1024)
+            crate::importer::cover_preview::MAX_COVER_BYTES / (1024 * 1024)
         ))));
     }
     let bytes = tokio::fs::read(source).await.map_err(|_| {
@@ -497,7 +497,7 @@ async fn set_artist_cover(
     // preview is generated from the very same bytes; here a preview failure is
     // an explicit error — the user picked the cover themselves and should see it.
     let name = blake3::hash(&bytes).to_hex().to_string();
-    let stored = model::importer::cover_preview::store_cover_and_preview_strict(
+    let stored = crate::importer::cover_preview::store_cover_and_preview_strict(
         &state.paths.covers_dir(),
         "artists",
         &name,
@@ -521,7 +521,7 @@ async fn set_artist_cover(
         if reused {
             continue;
         }
-        if let Some(path) = model::importer::media_path_for(&state.paths, &old) {
+        if let Some(path) = crate::importer::media_path_for(&state.paths, &old) {
             let _ = tokio::fs::remove_file(&path).await;
         }
     }
@@ -552,7 +552,7 @@ async fn delete_playlist(
 /// that is missing on disk is not an error.
 async fn remove_files(state: &AppState, rel_paths: Vec<String>) {
     for rel in rel_paths {
-        if let Some(path) = model::importer::media_path_for(&state.paths, &rel) {
+        if let Some(path) = crate::importer::media_path_for(&state.paths, &rel) {
             let _ = tokio::fs::remove_file(&path).await;
         }
     }
@@ -672,8 +672,8 @@ const ACOUSTID_KEY: &str = "metadata.acoustid_key";
 /// `GET /api/library` — текущее состояние папки библиотеки (§7.1).
 async fn library_status(
     State(state): State<AppState>,
-) -> Result<Json<model::library::LibraryStatus>, ApiError> {
-    Ok(Json(model::library::build_status(&state.pool, &state.paths).await?))
+) -> Result<Json<model::models::LibraryStatus>, ApiError> {
+    Ok(Json(crate::library::build_status(&state.pool, &state.paths).await?))
 }
 
 /// `POST /api/library/move` — запустить перенос; `202` + задание (§7.2).
@@ -694,7 +694,7 @@ async fn library_move_status(
     State(state): State<AppState>,
     Path(id): Path<i64>,
 ) -> Result<Json<models::LibraryMoveJob>, ApiError> {
-    Ok(Json(model::library::get_job(&state.pool, id).await?))
+    Ok(Json(crate::library::get_job(&state.pool, id).await?))
 }
 
 /// `POST /api/library/moves/:id/cancel` — отмена до фазы `switching` (§6.8).
@@ -711,13 +711,13 @@ async fn library_move_cancel(
 async fn library_attach(
     State(state): State<AppState>,
     Json(body): Json<LibraryAttachBody>,
-) -> Result<Json<model::library::LibraryStatus>, ApiError> {
+) -> Result<Json<model::models::LibraryStatus>, ApiError> {
     let target = body.target.trim();
     if target.is_empty() {
         return Err(ApiError::from(AppError::invalid("не указана папка библиотеки")));
     }
-    model::library::attach(&state.paths, &state.pool, target, body.force).await?;
-    Ok(Json(model::library::build_status(&state.pool, &state.paths).await?))
+    crate::library::attach(&state.paths, &state.pool, target, body.force).await?;
+    Ok(Json(crate::library::build_status(&state.pool, &state.paths).await?))
 }
 
 /// `POST /api/library/default` — тот же перенос, но в `data_dir` (§7.2).

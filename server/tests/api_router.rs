@@ -174,10 +174,7 @@ async fn tracks_listing_respects_limit_and_offset() {
 #[tokio::test]
 async fn tracks_contract_carries_normalization_fields() {
     let (state, _dir) = env("loudness").await;
-    sqlx::query("INSERT INTO artists (name) VALUES ('Артист')")
-        .execute(&state.pool)
-        .await
-        .unwrap();
+    sqlx::query("INSERT INTO artists (name) VALUES ('Артист')").execute(&state.pool).await.unwrap();
     let artist_id: (i64,) = sqlx::query_as("SELECT id FROM artists WHERE name = 'Артист'")
         .fetch_one(&state.pool)
         .await
@@ -200,7 +197,7 @@ async fn tracks_contract_carries_normalization_fields() {
         .bind(format!("Альбомный трек {i}"))
         .bind(format!("media/album-{i}.mp3"))
         .bind(format!("hash-loud-{i}"))
-        .bind(model::models::now_rfc3339())
+        .bind(server::models::now_rfc3339())
         .fetch_one(&state.pool)
         .await
         .unwrap();
@@ -250,7 +247,7 @@ async fn features_patch_then_get_roundtrips() {
     assert_eq!(features["locked"], true);
 
     // A locked row survives a plain (non-forced) analysis re-queue untouched.
-    model::repo::analysis::queue_tracks(&state.pool, &[track], false, 1).await.unwrap();
+    server::repo::analysis::queue_tracks(&state.pool, &[track], false, 1).await.unwrap();
     let resp = get(state, &format!("/tracks/{track}/features")).await;
     let features: serde_json::Value = body_json(resp).await;
     assert_eq!(features["locked"], true, "manual edit must survive re-queue");
@@ -354,10 +351,10 @@ async fn settings_acoustid_key_mask_and_clear() {
 async fn metadata_key_gates_collection() {
     let (state, _dir) = env("metadata-gate").await;
     let track_id = add_track(&state.pool, "Трек", "net-takogo.mp3", false).await;
-    model::repo::identification::enqueue(
+    server::repo::identification::enqueue(
         &state.pool,
         track_id,
-        &[model::identification::merge::MissingField::Title],
+        &[server::identification::merge::MissingField::Title],
     )
     .await
     .unwrap();
@@ -374,7 +371,7 @@ async fn metadata_key_gates_collection() {
 
     // No key anywhere: startup does not start collection despite the backlog.
     state.identification.resume().await.unwrap();
-    assert!(model::repo::identification::active_job(&state.pool).await.unwrap().is_none());
+    assert!(server::repo::identification::active_job(&state.pool).await.unwrap().is_none());
 
     // Key + consent + enabled: the stranded queue gets its backfill job.
     let resp = put(
@@ -396,17 +393,17 @@ async fn metadata_key_gates_collection() {
 
     // Stop whatever the workers are still doing with the backfill job, so
     // the cancel-on-clear check below is deterministic.
-    if let Some(job) = model::repo::identification::active_job(&state.pool).await.unwrap() {
+    if let Some(job) = server::repo::identification::active_job(&state.pool).await.unwrap() {
         state.identification.cancel(job.id).await.unwrap();
     }
 
     // Clearing the key cancels the active job — collection stops at once.
-    let job = model::repo::identification::create_job(&state.pool, "manual", 0).await.unwrap();
+    let job = server::repo::identification::create_job(&state.pool, "manual", 0).await.unwrap();
     let resp = put(state.clone(), json!({"metadata.acoustid_key": ""})).await.unwrap();
     assert_eq!(resp.status(), StatusCode::NO_CONTENT);
-    let job = model::repo::identification::get_job(&state.pool, job.id).await.unwrap();
+    let job = server::repo::identification::get_job(&state.pool, job.id).await.unwrap();
     assert_eq!(job.status, "canceled");
-    assert!(model::repo::identification::active_job(&state.pool).await.unwrap().is_none());
+    assert!(server::repo::identification::active_job(&state.pool).await.unwrap().is_none());
 }
 #[tokio::test]
 async fn set_artist_cover_stores_original_and_preview() {

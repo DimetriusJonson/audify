@@ -3,8 +3,8 @@
 use std::io::Write;
 use std::path::Path;
 
-use model::config::AppPaths;
-use model::db;
+use server::config::AppPaths;
+use server::db;
 
 /// Writes a tiny valid WAV file (PCM, 8-bit mono, `seconds` of silence).
 fn write_wav(path: &Path, seconds: u32) {
@@ -49,12 +49,12 @@ async fn imported_track_gets_analyzed() {
 
     let pool = db::create_pool(&paths).await.unwrap();
     let analysis =
-        std::sync::Arc::new(model::analysis::AnalysisManager::new(pool.clone(), paths.clone()));
-    let identification = std::sync::Arc::new(model::identification::IdentificationManager::new(
+        std::sync::Arc::new(server::analysis::AnalysisManager::new(pool.clone(), paths.clone()));
+    let identification = std::sync::Arc::new(server::identification::IdentificationManager::new(
         pool.clone(),
         paths.clone(),
     ));
-    let importer = model::importer::ImportManager::new(
+    let importer = server::importer::ImportManager::new(
         pool.clone(),
         paths.clone(),
         analysis.clone(),
@@ -64,7 +64,7 @@ async fn imported_track_gets_analyzed() {
 
     // Wait for the import to finish.
     for _ in 0..400 {
-        let job = model::repo::imports::get_job(&pool, job.id).await.unwrap();
+        let job = server::repo::imports::get_job(&pool, job.id).await.unwrap();
         if !job.is_active() {
             break;
         }
@@ -75,15 +75,16 @@ async fn imported_track_gets_analyzed() {
     analysis.resume().await.unwrap();
 
     // The track must reach a terminal analyzed state.
-    let mut status = model::repo::analysis::status_counts(&pool, model::analysis::ANALYSIS_VERSION)
-        .await
-        .unwrap();
+    let mut status =
+        server::repo::analysis::status_counts(&pool, server::analysis::ANALYSIS_VERSION)
+            .await
+            .unwrap();
     for _ in 0..400 {
         if status.pending == 0 {
             break;
         }
         tokio::time::sleep(std::time::Duration::from_millis(50)).await;
-        status = model::repo::analysis::status_counts(&pool, model::analysis::ANALYSIS_VERSION)
+        status = server::repo::analysis::status_counts(&pool, server::analysis::ANALYSIS_VERSION)
             .await
             .unwrap();
     }
@@ -94,7 +95,7 @@ async fn imported_track_gets_analyzed() {
     assert_eq!(status.failed, 0);
 
     // Features were actually written (silent WAV → tags parsed, duration saved).
-    let features = model::repo::analysis::get_features(&pool, 1).await.unwrap().unwrap();
+    let features = server::repo::analysis::get_features(&pool, 1).await.unwrap().unwrap();
     assert_eq!(features.status, "done");
     assert!(features.duration_analyzed_ms.unwrap() > 0);
 }
@@ -115,12 +116,12 @@ async fn forced_reanalysis_job_reaches_done() {
 
     let pool = db::create_pool(&paths).await.unwrap();
     let analysis =
-        std::sync::Arc::new(model::analysis::AnalysisManager::new(pool.clone(), paths.clone()));
-    let identification = std::sync::Arc::new(model::identification::IdentificationManager::new(
+        std::sync::Arc::new(server::analysis::AnalysisManager::new(pool.clone(), paths.clone()));
+    let identification = std::sync::Arc::new(server::identification::IdentificationManager::new(
         pool.clone(),
         paths.clone(),
     ));
-    let importer = model::importer::ImportManager::new(
+    let importer = server::importer::ImportManager::new(
         pool.clone(),
         paths.clone(),
         analysis.clone(),
@@ -129,7 +130,7 @@ async fn forced_reanalysis_job_reaches_done() {
     let job = importer.start(&source.display().to_string()).await.unwrap();
 
     for _ in 0..400 {
-        let job = model::repo::imports::get_job(&pool, job.id).await.unwrap();
+        let job = server::repo::imports::get_job(&pool, job.id).await.unwrap();
         if !job.is_active() {
             break;
         }
@@ -139,9 +140,10 @@ async fn forced_reanalysis_job_reaches_done() {
     // The import-triggered analysis must drain first.
     let deadline = std::time::Instant::now() + std::time::Duration::from_secs(20);
     loop {
-        let counts = model::repo::analysis::status_counts(&pool, model::analysis::ANALYSIS_VERSION)
-            .await
-            .unwrap();
+        let counts =
+            server::repo::analysis::status_counts(&pool, server::analysis::ANALYSIS_VERSION)
+                .await
+                .unwrap();
         if counts.pending == 0 && counts.done == 3 {
             break;
         }
@@ -149,7 +151,7 @@ async fn forced_reanalysis_job_reaches_done() {
         tokio::time::sleep(std::time::Duration::from_millis(50)).await;
     }
     assert!(
-        model::repo::analysis::active_job(&pool).await.unwrap().is_none(),
+        server::repo::analysis::active_job(&pool).await.unwrap().is_none(),
         "initial analysis job never finished"
     );
 
@@ -157,7 +159,7 @@ async fn forced_reanalysis_job_reaches_done() {
     let job = analysis.start("manual", &[], true).await.unwrap();
     let deadline = std::time::Instant::now() + std::time::Duration::from_secs(20);
     let job = loop {
-        let job = model::repo::analysis::get_job(&pool, job.id).await.unwrap();
+        let job = server::repo::analysis::get_job(&pool, job.id).await.unwrap();
         if !job.is_active() {
             break job;
         }
@@ -166,11 +168,11 @@ async fn forced_reanalysis_job_reaches_done() {
     };
     assert_eq!(job.status, "done", "re-analysis job ended as {:?}", job.status);
 
-    let counts = model::repo::analysis::status_counts(&pool, model::analysis::ANALYSIS_VERSION)
+    let counts = server::repo::analysis::status_counts(&pool, server::analysis::ANALYSIS_VERSION)
         .await
         .unwrap();
     assert_eq!(counts.pending, 0, "backlog not drained: {counts:?}");
-    assert!(model::repo::analysis::active_job(&pool).await.unwrap().is_none());
+    assert!(server::repo::analysis::active_job(&pool).await.unwrap().is_none());
 }
 
 /// CODE_REVIEW №4: locked `pending`/`running` rows must be reported in their
@@ -215,14 +217,14 @@ async fn status_counts_splits_locked_from_pending() {
         )
         .bind(track_id)
         .bind(status)
-        .bind(model::analysis::ANALYSIS_VERSION)
+        .bind(server::analysis::ANALYSIS_VERSION)
         .bind(locked)
         .execute(&pool)
         .await
         .unwrap();
     }
 
-    let status = model::repo::analysis::status_counts(&pool, model::analysis::ANALYSIS_VERSION)
+    let status = server::repo::analysis::status_counts(&pool, server::analysis::ANALYSIS_VERSION)
         .await
         .unwrap();
     assert_eq!(status.total, 6);

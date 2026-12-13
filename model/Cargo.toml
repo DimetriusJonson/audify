@@ -4,31 +4,11 @@ version.workspace = true
 edition.workspace = true
 
 [dependencies]
-arc-swap.workspace = true
-async-trait.workspace = true
-base64.workspace = true
-blake3.workspace = true
-chrono.workspace = true
-dirs.workspace = true
-dunce.workspace = true
-ebur128.workspace = true
-fs2.workspace = true
-image.workspace = true
-imagesize.workspace = true
-lofty.workspace = true
-reqwest.workspace = true
-rubato.workspace = true
-rustfft.workspace = true
-rusty-chromaprint.workspace = true
 serde.workspace = true
 serde_json.workspace = true
-sqlx.workspace = true
-symphonia.workspace = true
-thiserror.workspace = true
-tokio.workspace = true
-tracing.workspace = true
-walkdir.workspace = true
+# Only the `db` feature (enabled by the server crate) pulls sqlx in, so the
+# frontend builds stay pure DTOs without the database stack.
+sqlx = { workspace = true, optional = true }
 
-[dev-dependencies]
-sqlx.workspace = true
-tokio = { workspace = true, features = ["macros", "rt-multi-thread"] }
+[features]
+db = ["dep:sqlx"]

@@ -1,6 +1,6 @@
 //! Integration tests for the repository layer on a temporary SQLite database.
 
-use model::{db, models, repo};
+use server::{db, models, repo};
 
 async fn pool() -> db::DbPool {
     db::create_temp_pool("repos").await
@@ -214,8 +214,7 @@ async fn track_view_exposes_loudness_lufs() {
         .unwrap();
     let tracks = repo::library::list_tracks(&pool, 10, 0).await.unwrap();
     assert_eq!(tracks.tracks.len(), 2);
-    let loudness: Vec<Option<f64>> =
-        tracks.tracks.iter().map(|t| t.loudness_lufs).collect();
+    let loudness: Vec<Option<f64>> = tracks.tracks.iter().map(|t| t.loudness_lufs).collect();
     assert!(loudness.contains(&Some(-9.5)));
     assert!(loudness.contains(&None));
 }
@@ -265,17 +264,18 @@ async fn track_view_exposes_album_loudness_and_peak() {
     }
     // An album-less track keeps `album_loudness_lufs` null.
     let other = add_queued_track(&pool, "Одиночка").await;
-    sqlx::query("UPDATE track_analysis SET status = 'done', version = 2, loudness_lufs = 0.0 \
-                 WHERE track_id = ?")
-        .bind(other)
-        .execute(&pool)
-        .await
-        .unwrap();
+    sqlx::query(
+        "UPDATE track_analysis SET status = 'done', version = 2, loudness_lufs = 0.0 \
+                 WHERE track_id = ?",
+    )
+    .bind(other)
+    .execute(&pool)
+    .await
+    .unwrap();
 
     let tracks = repo::library::list_tracks(&pool, 10, 0).await.unwrap();
     assert_eq!(tracks.tracks.len(), 3);
-    let album: Vec<Option<f64>> =
-        tracks.tracks.iter().map(|t| t.album_loudness_lufs).collect();
+    let album: Vec<Option<f64>> = tracks.tracks.iter().map(|t| t.album_loudness_lufs).collect();
     // Both album tracks see the album mean (-12 + -6) / 2 = -9; the
     // album-less track stays None.
     assert_eq!(album.iter().filter(|v| v.is_some()).count(), 2);
@@ -569,7 +569,7 @@ async fn settings_roundtrip() {
 // ---------------------------------------------------------------------------
 
 use chrono::Utc;
-use model::repo::analysis::JobOutcome;
+use server::repo::analysis::JobOutcome;
 
 /// One artist, one track, queued for analysis. Returns the track id.
 async fn add_queued_track(pool: &db::DbPool, title: &str) -> i64 {
@@ -903,7 +903,7 @@ async fn mark_played_records_local_time_context() {
     let pool = pool().await;
     let id = add_queued_track(&pool, "Трек").await;
 
-    let ctx = model::repo::history::PlayContext {
+    let ctx = server::repo::history::PlayContext {
         smart_key: Some("focus".to_string()),
         source: Some("smart".to_string()),
         local_hour: Some(3),
@@ -914,7 +914,7 @@ async fn mark_played_records_local_time_context() {
         &pool,
         id,
         None,
-        &model::repo::history::PlayContext {
+        &server::repo::history::PlayContext {
             smart_key: None,
             source: Some("library".to_string()),
             local_hour: Some(14),
@@ -938,8 +938,8 @@ async fn mark_played_records_local_time_context() {
     );
     assert_eq!(rows[1], (14, Some("day".to_string()), None, Some("library".to_string())));
     assert_eq!(
-        model::smart::context::TimeBucket::from_hour(3),
-        model::smart::context::TimeBucket::Night
+        server::smart::context::TimeBucket::from_hour(3),
+        server::smart::context::TimeBucket::Night
     );
 
     // The counter and timestamp on the track itself.
@@ -953,11 +953,11 @@ async fn mark_played_records_local_time_context() {
     assert!(last.is_some());
 
     // A missing track is a 404, not a panic.
-    let missing = model::repo::history::mark_played(
+    let missing = server::repo::history::mark_played(
         &pool,
         999_999,
         None,
-        &model::repo::history::PlayContext {
+        &server::repo::history::PlayContext {
             smart_key: None,
             source: None,
             local_hour: None,
@@ -965,7 +965,7 @@ async fn mark_played_records_local_time_context() {
         },
     )
     .await;
-    assert!(matches!(missing, Err(model::error::AppError::NotFound(_))));
+    assert!(matches!(missing, Err(server::error::AppError::NotFound(_))));
 }
 
 /// The metadata fallback keeps the shared duration bounds: 30 s … 1 h.

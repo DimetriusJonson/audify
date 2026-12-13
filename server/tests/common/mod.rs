@@ -5,8 +5,8 @@
 use std::sync::Arc;
 
 use leptos::config::LeptosOptions;
-use model::{config::AppPaths, db};
 use server::AppState;
+use server::{config::AppPaths, db};
 
 /// A fresh pool + paths in the temp dir, wired into a full `AppState`.
 pub async fn env(tag: &str) -> (AppState, std::path::PathBuf) {
@@ -18,11 +18,11 @@ pub async fn env(tag: &str) -> (AppState, std::path::PathBuf) {
     let paths = AppPaths::build(dir.clone());
     let pool = db::create_pool(&paths).await.expect("test pool");
 
-    let analysis = Arc::new(model::analysis::AnalysisManager::new(pool.clone(), paths.clone()));
+    let analysis = Arc::new(server::analysis::AnalysisManager::new(pool.clone(), paths.clone()));
     let identification =
-        Arc::new(model::identification::IdentificationManager::new(pool.clone(), paths.clone()));
-    let library = model::library::LibraryMoveManager::new(pool.clone(), paths.clone());
-    let importer = model::importer::ImportManager::new(
+        Arc::new(server::identification::IdentificationManager::new(pool.clone(), paths.clone()));
+    let library = server::library::LibraryMoveManager::new(pool.clone(), paths.clone());
+    let importer = server::importer::ImportManager::new(
         pool.clone(),
         paths.clone(),
         analysis.clone(),
@@ -53,7 +53,7 @@ pub async fn add_track(pool: &db::DbPool, title: &str, rel_path: &str, analyzed:
     .bind(title)
     .bind(rel_path)
     .bind(format!("hash-{title}-{rel_path}"))
-    .bind(model::models::now_rfc3339())
+    .bind(server::models::now_rfc3339())
     .fetch_one(pool)
     .await
     .unwrap();

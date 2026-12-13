@@ -1,511 +1,24 @@
-//! HTTP client for the Audify API plus the DTOs the frontend deserializes.
-//!
-//! The shapes mirror `model::models` one by one; they are redefined here because the
-//! frontend crate cannot depend on the model crate (it pulls in sqlx/lofty).
+//! HTTP client for the Audify API. The response DTOs are shared with the
+//! server through the `model` crate — this module only adds the client, the
+//! request bodies, the error type and the media URL helpers.
 
 use gloo_net::http::Request;
 use serde::{Deserialize, Serialize};
 
+// The DTOs the frontend consumes live in `model::models`; re-export them (with
+// the frontend-side names where they differ) so `crate::api::*` keeps working.
+pub use model::models::{
+    AlbumDetail, AlbumImage, AlbumSummary, AlbumWithArtist, AnalysisEvent, AnalysisJob,
+    AnalysisRunRequest, AnalysisStatus, ArtistDetail, ArtistSummary, ArtistWithCounts,
+    IdentificationApplyRequest, IdentificationEvent as MetadataEvent, IdentificationJob,
+    IdentificationLockRequest, IdentificationStatus as MetadataStatus, ImportEvent, ImportJob,
+    LibraryMoveEvent, LibraryMoveJob, LibraryStatus, MetadataCandidate, MetadataRunRequest,
+    Playlist, PlaylistDetail, PlaylistSummary, RecentItem, RecentPlayed, SearchResults,
+    SmartContextView, SmartFeatures, SmartIndex, SmartPlaylist, SmartPreset, SmartRecent,
+    SmartSuggestion, SmartTrack, Track, TrackIdentification, TrackPage, TrackView,
+};
+
 pub const API: &str = "/api";
-
-/// One frame of the `GET /api/events` SSE stream.
-#[derive(Debug, Clone, Deserialize)]
-pub struct ImportEvent {
-    pub job: ImportJob,
-}
-
-#[derive(Debug, Clone, Deserialize, PartialEq)]
-pub struct ImportJob {
-    pub id: i64,
-    pub source_path: Option<String>,
-    pub status: String,
-    pub total: i64,
-    pub processed: i64,
-    pub imported: i64,
-    pub skipped: i64,
-    pub failed: i64,
-    pub current_file: Option<String>,
-    pub error: Option<String>,
-}
-
-impl ImportJob {
-    pub fn is_active(&self) -> bool {
-        self.status == "queued" || self.status == "running"
-    }
-}
-
-#[derive(Debug, Clone, Deserialize)]
-pub struct Track {
-    pub id: i64,
-    pub album_id: Option<i64>,
-    pub artist_id: i64,
-    pub title: String,
-    pub duration_ms: i64,
-}
-
-#[derive(Debug, Clone, Deserialize)]
-pub struct Playlist {
-    pub id: i64,
-    pub title: String,
-}
-
-/// A track joined with the names the UI shows next to it.
-#[derive(Debug, Clone, PartialEq, Deserialize)]
-pub struct TrackView {
-    pub id: i64,
-    pub title: String,
-    pub artist_id: i64,
-    pub artist_name: String,
-    pub album_id: Option<i64>,
-    pub album_title: Option<String>,
-    pub duration_ms: i64,
-    pub track_no: Option<i32>,
-    pub disc_no: Option<i32>,
-    pub play_count: i64,
-    pub added_at: String,
-    /// Identification status (`pending|review|failed|…`); null pre-identification.
-    #[serde(default)]
-    pub metadata_status: Option<String>,
-    /// Integrated loudness (EBU R128) in LUFS, measured by the background
-    /// analysis; null while the track has no finished analysis. The player turns
-    /// it into a gain per `doc/volume-normalization-plan.md`.
-    #[serde(default)]
-    pub loudness_lufs: Option<f64>,
-    /// Sample peak in dBFS; the player caps the normalization boost with it.
-    #[serde(default)]
-    pub sample_peak_dbfs: Option<f64>,
-    /// Mean loudness of the track's album in LUFS — the reference level for
-    /// album-mode normalization; null when the album has no finished analysis.
-    #[serde(default)]
-    pub album_loudness_lufs: Option<f64>,
-}
-
-#[derive(Debug, Clone, Deserialize)]
-pub struct ArtistSummary {
-    pub id: i64,
-    pub name: String,
-    pub genre: Option<String>,
-}
-
-#[derive(Debug, Clone, Deserialize)]
-pub struct ArtistWithCounts {
-    pub id: i64,
-    pub name: String,
-    pub genre: Option<String>,
-    pub bio: Option<String>,
-    pub image_path: Option<String>,
-    pub track_count: i64,
-    pub album_count: i64,
-}
-
-#[derive(Debug, Clone, Deserialize)]
-pub struct AlbumSummary {
-    pub id: i64,
-    pub artist_id: i64,
-    pub artist_name: String,
-    pub title: String,
-    pub year: Option<i32>,
-}
-
-#[derive(Debug, Clone, Deserialize)]
-pub struct AlbumWithArtist {
-    pub id: i64,
-    pub artist_id: i64,
-    pub artist_name: String,
-    pub title: String,
-    pub year: Option<i32>,
-    pub genre: Option<String>,
-    pub cover_path: Option<String>,
-    pub track_count: i64,
-}
-
-#[derive(Debug, Clone, Deserialize)]
-pub struct PlaylistSummary {
-    pub id: i64,
-    pub title: String,
-    pub genre: Option<String>,
-    pub description: Option<String>,
-    pub cover_path: Option<String>,
-    pub track_count: i64,
-}
-
-#[derive(Debug, Clone, Deserialize)]
-pub struct SearchResults {
-    pub tracks: Vec<TrackView>,
-    pub artists: Vec<ArtistSummary>,
-    pub albums: Vec<AlbumSummary>,
-    pub playlists: Vec<PlaylistSummary>,
-}
-
-/// A smart playlist played recently (metadata of the code-side preset).
-#[derive(Debug, Clone, Deserialize)]
-pub struct SmartRecent {
-    pub key: String,
-    pub title: String,
-    pub description: String,
-    pub icon: String,
-}
-
-/// One card on the home-page «Недавние» shelf: a smart playlist, album, artist
-/// or regular playlist, plus the time it was last played. The shelf lists all
-/// items sorted by `played_at`, newest first, regardless of their kind.
-#[derive(Debug, Clone, Deserialize)]
-pub enum RecentItem {
-    Smart { played_at: String, item: SmartRecent },
-    Album { played_at: String, item: AlbumWithArtist },
-    Artist { played_at: String, item: ArtistWithCounts },
-    Playlist { played_at: String, item: PlaylistSummary },
-}
-
-/// The "recent" shelf: everything played recently — smart playlists, albums,
-/// artists and playlists — as one list sorted by the last listen, newest
-/// first. Every listen registers exactly one card: the entity the player was
-/// pointed at (smart preset, playlist, artist or album).
-#[derive(Debug, Clone, Deserialize)]
-pub struct RecentPlayed {
-    pub items: Vec<RecentItem>,
-}
-
-#[derive(Debug, Clone, Deserialize)]
-pub struct ArtistDetail {
-    pub artist: ArtistWithCounts,
-    pub albums: Vec<AlbumWithArtist>,
-    pub tracks: Vec<TrackView>,
-}
-
-#[derive(Debug, Clone, Deserialize)]
-pub struct AlbumDetail {
-    pub album: AlbumWithArtist,
-    pub tracks: Vec<TrackView>,
-    /// All images imported from the album folder, in import order.
-    pub images: Vec<AlbumImage>,
-}
-
-/// One image of an album's gallery (a sidecar from the album folder).
-#[derive(Debug, Clone, Deserialize)]
-pub struct AlbumImage {
-    pub id: i64,
-    pub album_id: i64,
-    pub path: String,
-    pub position: i64,
-}
-
-#[derive(Debug, Clone, Deserialize)]
-pub struct PlaylistDetail {
-    pub playlist: PlaylistSummary,
-    pub tracks: Vec<TrackView>,
-}
-
-#[derive(Debug, Clone, Deserialize)]
-pub struct TrackPage {
-    pub tracks: Vec<TrackView>,
-    pub total: i64,
-}
-
-// ---------------------------------------------------------------------------
-// Audio analysis
-// ---------------------------------------------------------------------------
-
-/// One background analysis job row; the whole row travels over SSE.
-#[derive(Debug, Clone, Deserialize, PartialEq)]
-pub struct AnalysisJob {
-    pub id: i64,
-    /// `import|backfill|manual|version` — why the job exists.
-    pub trigger: String,
-    /// `queued|running|done|failed|canceled`.
-    pub status: String,
-    pub total: i64,
-    pub processed: i64,
-    pub analyzed: i64,
-    pub skipped: i64,
-    pub failed: i64,
-    pub current_track: Option<String>,
-    pub error: Option<String>,
-}
-
-impl AnalysisJob {
-    pub fn is_active(&self) -> bool {
-        self.status == "queued" || self.status == "running"
-    }
-}
-
-/// One SSE frame on the `analysis` channel.
-#[derive(Debug, Clone, Deserialize)]
-pub struct AnalysisEvent {
-    pub job: AnalysisJob,
-}
-
-/// Library-wide analysis counters (`GET /api/analysis/status`).
-#[derive(Debug, Clone, Deserialize)]
-pub struct AnalysisStatus {
-    /// `idle|running` — driven by the active job, if any.
-    pub status: String,
-    pub total: i64,
-    pub done: i64,
-    pub pending: i64,
-    pub failed: i64,
-    pub skipped: i64,
-    /// Locked rows with `pending`/`running` status (never claimed by workers).
-    pub locked: i64,
-    pub version: i64,
-    /// The queued/running job, if any — present even when the job was not
-    /// started from this session (import, startup backfill).
-    pub active: Option<AnalysisJob>,
-}
-
-// ---------------------------------------------------------------------------
-// Metadata identification
-// ---------------------------------------------------------------------------
-
-/// One background identification job row; the whole row travels over SSE.
-#[derive(Debug, Clone, Deserialize, PartialEq)]
-pub struct IdentificationJob {
-    pub id: i64,
-    /// `import|backfill|manual|version` — why the job exists.
-    pub trigger: String,
-    /// `queued|running|done|failed|canceled`.
-    pub status: String,
-    pub total: i64,
-    pub processed: i64,
-    pub identified: i64,
-    pub review: i64,
-    pub no_match: i64,
-    pub skipped: i64,
-    pub failed: i64,
-    pub current_track: Option<String>,
-    pub error: Option<String>,
-    pub started_at: Option<String>,
-    pub finished_at: Option<String>,
-}
-
-impl IdentificationJob {
-    pub fn is_active(&self) -> bool {
-        self.status == "queued" || self.status == "running"
-    }
-}
-
-/// One SSE frame on the `metadata` channel.
-#[derive(Debug, Clone, Deserialize)]
-pub struct MetadataEvent {
-    pub job: IdentificationJob,
-}
-
-/// Library-wide identification counters (`GET /api/metadata/status`).
-#[derive(Debug, Clone, Deserialize)]
-pub struct MetadataStatus {
-    /// `idle|running` — driven by the active job, if any.
-    pub status: String,
-    pub total: i64,
-    pub done: i64,
-    pub review: i64,
-    pub no_match: i64,
-    pub pending: i64,
-    pub failed: i64,
-    pub skipped: i64,
-    pub locked: i64,
-    pub version: i64,
-    pub enabled: bool,
-    pub write_tags: bool,
-    /// Whether an AcoustID key is configured; without it the metadata options
-    /// in the settings UI are unavailable (only the key field stays active).
-    pub key_set: bool,
-    pub auto_apply_score: f64,
-    pub review_score: f64,
-    /// `no_key|disabled|no_consent` or `None` when the pipeline is available.
-    pub disabled_reason: Option<String>,
-    /// The queued/running job, if any.
-    pub job: Option<IdentificationJob>,
-}
-
-/// The AcoustID candidate stored for a track (review UI).
-#[derive(Debug, Clone, Default, Deserialize)]
-pub struct MetadataCandidate {
-    pub title: Option<String>,
-    pub artist: Option<String>,
-    pub album: Option<String>,
-    pub album_artist: Option<String>,
-    pub year: Option<i32>,
-    pub genre: Option<String>,
-    pub track_no: Option<i32>,
-    pub disc_no: Option<i32>,
-    pub acoustid_id: Option<String>,
-    #[serde(default)]
-    pub cover_available: bool,
-}
-
-/// `GET /api/tracks/:id/identification` row (plan §10.3).
-#[derive(Debug, Clone, Deserialize)]
-pub struct TrackIdentification {
-    pub track_id: i64,
-    #[serde(default)]
-    pub title: Option<String>,
-    #[serde(default)]
-    pub artist_name: Option<String>,
-    pub status: String,
-    pub score: Option<f64>,
-    pub source: Option<String>,
-    pub missing_fields: Vec<String>,
-    pub applied_fields: Vec<String>,
-    pub locked: bool,
-    pub candidate: Option<MetadataCandidate>,
-    pub error: Option<String>,
-    pub tags_written_at: Option<String>,
-    pub tag_error: Option<String>,
-}
-
-#[derive(Serialize)]
-struct MetadataRunBody {
-    track_ids: Vec<i64>,
-    force: bool,
-    retry_no_match: bool,
-    retry_failed: bool,
-}
-
-#[derive(Serialize)]
-struct MetadataApplyBody {
-    fields: Vec<String>,
-}
-
-#[derive(Serialize)]
-struct MetadataLockBody {
-    locked: bool,
-}
-
-pub async fn metadata_status() -> Result<MetadataStatus, ApiError> {
-    get_json("/metadata/status").await
-}
-
-/// Queues an identification run. Empty `track_ids` means the whole library.
-pub async fn run_metadata(
-    track_ids: &[i64],
-    force: bool,
-    retry_no_match: bool,
-    retry_failed: bool,
-) -> Result<IdentificationJob, ApiError> {
-    let body =
-        MetadataRunBody { track_ids: track_ids.to_vec(), force, retry_no_match, retry_failed };
-    send_json("POST", "/metadata/run", &body).await
-}
-
-pub async fn metadata_review() -> Result<Vec<TrackIdentification>, ApiError> {
-    get_json("/metadata/review").await
-}
-
-pub async fn cancel_metadata(job_id: i64) -> Result<(), ApiError> {
-    send_empty("POST", &format!("/metadata/jobs/{job_id}/cancel")).await
-}
-
-/// Wipes the provider response cache (plan §11.2).
-pub async fn clear_metadata_cache() -> Result<(), ApiError> {
-    send_empty("POST", "/metadata/cache/clear").await
-}
-
-pub async fn get_identification(track_id: i64) -> Result<TrackIdentification, ApiError> {
-    get_json(&format!("/tracks/{track_id}/identification")).await
-}
-
-/// Applies the stored candidate; empty `fields` = everything applicable.
-pub async fn apply_identification(track_id: i64, fields: &[String]) -> Result<(), ApiError> {
-    let body = MetadataApplyBody { fields: fields.to_vec() };
-    send_json::<serde_json::Value>(
-        "POST",
-        &format!("/tracks/{track_id}/identification/apply"),
-        &body,
-    )
-    .await?;
-    Ok(())
-}
-
-pub async fn reject_identification(track_id: i64) -> Result<(), ApiError> {
-    send_empty("POST", &format!("/tracks/{track_id}/identification/reject")).await
-}
-
-pub async fn lock_identification(track_id: i64, locked: bool) -> Result<(), ApiError> {
-    let body = MetadataLockBody { locked };
-    send_json_no_content("POST", &format!("/tracks/{track_id}/identification/lock"), &body).await
-}
-
-// ---------------------------------------------------------------------------
-// Smart playlists
-// ---------------------------------------------------------------------------
-
-/// One card on the `/smart` index page.
-#[derive(Debug, Clone, Deserialize)]
-pub struct SmartPreset {
-    pub key: String,
-    pub title: String,
-    pub description: String,
-    pub icon: String,
-    pub activities: Vec<String>,
-    pub time_buckets: Vec<String>,
-    /// Candidates survive the preset's coarse filters.
-    pub available: bool,
-    pub track_count: i64,
-    /// Built from metadata only (analysis not ready yet).
-    pub provisional: bool,
-}
-
-/// The "right now" pick returned by `GET /api/smart-playlists`.
-#[derive(Debug, Clone, Deserialize)]
-pub struct SmartSuggestion {
-    pub key: String,
-    pub title: String,
-    pub reason: String,
-}
-
-/// `GET /api/smart-playlists` response.
-#[derive(Debug, Clone, Deserialize)]
-pub struct SmartIndex {
-    pub suggestion: SmartSuggestion,
-    pub presets: Vec<SmartPreset>,
-    pub analysis: AnalysisStatus,
-}
-
-/// The generation context echoed back with a playlist.
-#[derive(Debug, Clone, Deserialize)]
-pub struct SmartContextView {
-    pub time_bucket: String,
-    pub activity: Option<String>,
-    pub local_hour: u8,
-    pub weekday: u8,
-    pub generated_at: String,
-    pub provisional: bool,
-}
-
-/// The compact feature block of a smart-track row.
-#[derive(Debug, Clone, Deserialize)]
-pub struct SmartFeatures {
-    pub bpm: Option<f64>,
-    pub energy: Option<f64>,
-    pub valence: Option<f64>,
-    pub danceability: Option<f64>,
-    pub acousticness: Option<f64>,
-    pub instrumentalness: Option<f64>,
-    pub genre_family: Option<String>,
-    pub mood_tags: Vec<String>,
-}
-
-/// A candidate row enriched with why it is here. Flattens onto the regular
-/// track columns so the player can consume it unchanged.
-#[derive(Debug, Clone, Deserialize)]
-pub struct SmartTrack {
-    #[serde(flatten)]
-    pub track: TrackView,
-    pub match_score: f64,
-    pub reasons: Vec<String>,
-    pub features: SmartFeatures,
-}
-
-/// `GET /api/smart-playlists/:key` response.
-#[derive(Debug, Clone, Deserialize)]
-pub struct SmartPlaylist {
-    pub key: String,
-    pub title: String,
-    pub description: String,
-    pub context: SmartContextView,
-    pub tracks: Vec<SmartTrack>,
-    pub total_candidates: i64,
-}
 
 // ---------------------------------------------------------------------------
 // Request bodies
@@ -536,11 +49,6 @@ struct AddTrackBody {
 }
 
 #[derive(Serialize)]
-struct ImportBody {
-    path: String,
-}
-
-#[derive(Serialize)]
 struct ArtistCoverBody {
     path: String,
 }
@@ -551,9 +59,8 @@ struct ReorderBody {
 }
 
 #[derive(Serialize)]
-struct AnalysisRunBody {
-    track_ids: Vec<i64>,
-    force: bool,
+struct ImportBody {
+    path: String,
 }
 
 /// `POST /api/smart-playlists/:key/save` response: the new playlist's id.
@@ -561,6 +68,10 @@ struct AnalysisRunBody {
 pub struct SaveSmartResponse {
     pub id: i64,
 }
+
+// ---------------------------------------------------------------------------
+// Errors & transport helpers
+// ---------------------------------------------------------------------------
 
 /// A problem+json error from the API.
 #[derive(Debug, Deserialize)]
@@ -665,6 +176,120 @@ fn method_of(method: &str) -> gloo_net::http::Method {
         "DELETE" => gloo_net::http::Method::DELETE,
         _ => gloo_net::http::Method::GET,
     }
+}
+
+// ---------------------------------------------------------------------------
+// Metadata identification
+// ---------------------------------------------------------------------------
+
+pub async fn metadata_status() -> Result<MetadataStatus, ApiError> {
+    get_json("/metadata/status").await
+}
+
+/// Queues an identification run. Empty `track_ids` means the whole library.
+pub async fn run_metadata(
+    track_ids: &[i64],
+    force: bool,
+    retry_no_match: bool,
+    retry_failed: bool,
+) -> Result<IdentificationJob, ApiError> {
+    let body =
+        MetadataRunRequest { track_ids: track_ids.to_vec(), force, retry_no_match, retry_failed };
+    send_json("POST", "/metadata/run", &body).await
+}
+
+pub async fn metadata_review() -> Result<Vec<TrackIdentification>, ApiError> {
+    get_json("/metadata/review").await
+}
+
+pub async fn cancel_metadata(job_id: i64) -> Result<(), ApiError> {
+    send_empty("POST", &format!("/metadata/jobs/{job_id}/cancel")).await
+}
+
+/// Wipes the provider response cache (plan §11.2).
+pub async fn clear_metadata_cache() -> Result<(), ApiError> {
+    send_empty("POST", "/metadata/cache/clear").await
+}
+
+pub async fn get_identification(track_id: i64) -> Result<TrackIdentification, ApiError> {
+    get_json(&format!("/tracks/{track_id}/identification")).await
+}
+
+/// Applies the stored candidate; empty `fields` = everything applicable.
+pub async fn apply_identification(track_id: i64, fields: &[String]) -> Result<(), ApiError> {
+    let body = IdentificationApplyRequest { fields: fields.to_vec() };
+    send_json::<serde_json::Value>(
+        "POST",
+        &format!("/tracks/{track_id}/identification/apply"),
+        &body,
+    )
+    .await?;
+    Ok(())
+}
+
+pub async fn reject_identification(track_id: i64) -> Result<(), ApiError> {
+    send_empty("POST", &format!("/tracks/{track_id}/identification/reject")).await
+}
+
+pub async fn lock_identification(track_id: i64, locked: bool) -> Result<(), ApiError> {
+    let body = IdentificationLockRequest { locked };
+    send_json_no_content("POST", &format!("/tracks/{track_id}/identification/lock"), &body).await
+}
+
+// ---------------------------------------------------------------------------
+// Library folder (план §7, §8.5)
+// ---------------------------------------------------------------------------
+
+#[derive(Serialize)]
+struct LibraryMoveBody {
+    target: String,
+    delete_source: bool,
+    verify_hashes: bool,
+}
+
+#[derive(Serialize)]
+struct LibraryAttachBody {
+    target: String,
+    force: bool,
+}
+
+pub async fn library_status() -> Result<LibraryStatus, ApiError> {
+    get_json("/library").await
+}
+
+/// Запускает перенос; `202 Accepted`, job приходит сразу.
+pub async fn start_library_move(
+    target: &str,
+    delete_source: bool,
+    verify_hashes: bool,
+) -> Result<LibraryMoveJob, ApiError> {
+    let body = LibraryMoveBody { target: target.to_string(), delete_source, verify_hashes };
+    send_json("POST", "/library/move", &body).await
+}
+
+pub async fn library_move_status(id: i64) -> Result<LibraryMoveJob, ApiError> {
+    get_json(&format!("/library/moves/{id}")).await
+}
+
+pub async fn cancel_library_move(id: i64) -> Result<(), ApiError> {
+    send_empty("POST", &format!("/library/moves/{id}/cancel")).await
+}
+
+/// Подключает существующую библиотеку без копирования (§6.9).
+pub async fn attach_library(target: &str, force: bool) -> Result<LibraryStatus, ApiError> {
+    let body = LibraryAttachBody { target: target.to_string(), force };
+    send_json("POST", "/library/attach", &body).await
+}
+
+/// Тот же перенос, но в папку по умолчанию (`data_dir`).
+pub async fn move_library_default(
+    delete_source: bool,
+    verify_hashes: bool,
+) -> Result<LibraryMoveJob, ApiError> {
+    let body =
+        serde_json::json!({ "delete_source": delete_source, "verify_hashes": verify_hashes });
+    // `target` не используется на сервере, но поле обязательно.
+    send_json("POST", "/library/default", &body).await
 }
 
 // ---------------------------------------------------------------------------
@@ -805,122 +430,14 @@ pub async fn mark_played(
     let _ = send_empty("POST", &path).await;
 }
 
-// ---------------------------------------------------------------------------
-// Library folder (план §7, §8.5)
-// ---------------------------------------------------------------------------
-
-#[derive(Debug, Clone, Deserialize)]
-pub struct LibraryStatus {
-    pub current: String,
-    #[serde(default)]
-    pub default: String,
-    #[serde(default)]
-    pub is_default: bool,
-    pub available: bool,
-    pub problem: Option<String>,
-    pub library_id: Option<String>,
-    #[serde(default)]
-    pub track_count: i64,
-    #[serde(default)]
-    pub total_bytes: u64,
-    #[serde(default)]
-    pub free_bytes: u64,
-    #[serde(default)]
-    pub active_move: Option<LibraryMoveJob>,
-}
-
-#[derive(Debug, Clone, Deserialize)]
-pub struct LibraryMoveJob {
-    pub id: i64,
-    pub from_path: String,
-    pub to_path: String,
-    pub phase: String,
-    #[serde(default)]
-    pub total_files: i64,
-    #[serde(default)]
-    pub copied_files: i64,
-    #[serde(default)]
-    pub total_bytes: i64,
-    #[serde(default)]
-    pub copied_bytes: i64,
-    pub current_path: Option<String>,
-    #[serde(default)]
-    pub delete_source: bool,
-    #[serde(default)]
-    pub verify_hashes: bool,
-    pub error: Option<String>,
-    pub started_at: String,
-    pub finished_at: Option<String>,
-}
-
-impl LibraryMoveJob {
-    pub fn is_active(&self) -> bool {
-        !matches!(self.phase.as_str(), "done" | "failed" | "canceled")
-    }
-}
-
-/// Один кадр `GET /api/library/events`; `kind` отделён от `/api/events`.
-#[derive(Debug, Clone, Deserialize)]
-pub struct LibraryMoveEvent {
-    #[allow(dead_code)]
-    pub kind: String,
-    pub job: LibraryMoveJob,
-}
-
-#[derive(Serialize)]
-struct LibraryMoveBody {
-    target: String,
-    delete_source: bool,
-    verify_hashes: bool,
-}
-
-#[derive(Serialize)]
-struct LibraryAttachBody {
-    target: String,
-    force: bool,
-}
-
-pub async fn library_status() -> Result<LibraryStatus, ApiError> {
-    get_json("/library").await
-}
-
-/// Запускает перенос; `202 Accepted`, job приходит сразу.
-pub async fn start_library_move(
-    target: &str,
-    delete_source: bool,
-    verify_hashes: bool,
-) -> Result<LibraryMoveJob, ApiError> {
-    let body = LibraryMoveBody { target: target.to_string(), delete_source, verify_hashes };
-    send_json("POST", "/library/move", &body).await
-}
-
-pub async fn library_move_status(id: i64) -> Result<LibraryMoveJob, ApiError> {
-    get_json(&format!("/library/moves/{id}")).await
-}
-
-pub async fn cancel_library_move(id: i64) -> Result<(), ApiError> {
-    send_empty("POST", &format!("/library/moves/{id}/cancel")).await
-}
-
-/// Подключает существующую библиотеку без копирования (§6.9).
-pub async fn attach_library(target: &str, force: bool) -> Result<LibraryStatus, ApiError> {
-    let body = LibraryAttachBody { target: target.to_string(), force };
-    send_json("POST", "/library/attach", &body).await
-}
-
-/// Тот же перенос, но в папку по умолчанию (`data_dir`).
-pub async fn move_library_default(
-    delete_source: bool,
-    verify_hashes: bool,
-) -> Result<LibraryMoveJob, ApiError> {
-    let body =
-        serde_json::json!({ "delete_source": delete_source, "verify_hashes": verify_hashes });
-    // `target` сервером не используется, но поле структуры обязательно.
-    send_json("POST", "/library/default", &body).await
-}
-
 pub async fn get_settings() -> Result<std::collections::HashMap<String, String>, ApiError> {
     get_json("/settings").await
+}
+
+pub async fn put_settings(
+    values: &std::collections::HashMap<String, String>,
+) -> Result<(), ApiError> {
+    send_json_no_content("PUT", "/settings", values).await
 }
 
 // ---------------------------------------------------------------------------
@@ -934,7 +451,7 @@ pub async fn analysis_status() -> Result<AnalysisStatus, ApiError> {
 /// Queues a (re)analysis. Empty `track_ids` means the whole library; `force`
 /// resets analyzed tracks (never the `locked` ones).
 pub async fn run_analysis(track_ids: &[i64], force: bool) -> Result<AnalysisJob, ApiError> {
-    let body = AnalysisRunBody { track_ids: track_ids.to_vec(), force };
+    let body = AnalysisRunRequest { track_ids: track_ids.to_vec(), force };
     send_json("POST", "/analysis/run", &body).await
 }
 
@@ -982,12 +499,6 @@ pub async fn save_smart(key: &str, track_ids: &[i64]) -> Result<i64, ApiError> {
     Ok(resp.id)
 }
 
-pub async fn put_settings(
-    values: &std::collections::HashMap<String, String>,
-) -> Result<(), ApiError> {
-    send_json_no_content("PUT", "/settings", values).await
-}
-
 // ---------------------------------------------------------------------------
 // Media URLs
 // ---------------------------------------------------------------------------
@@ -996,28 +507,28 @@ pub fn track_media_url(track_id: i64) -> String {
     format!("{API}/media/tracks/{track_id}")
 }
 
-/// Cover URL; a 404 makes the UI fall back to the initials placeholder.
+/// Cover URL; on 404 the UI falls back to the initials placeholder.
 pub fn cover_url(kind: &str, id: i64) -> String {
     format!("{API}/media/covers/{kind}/{id}")
 }
 
-/// The same cover at full size — the lightbox requests it only when opened.
+/// The same cover at full size — the lightbox only requests this when opened.
 pub fn cover_full_url(kind: &str, id: i64) -> String {
     format!("{API}/media/covers/{kind}/{id}?size=full")
 }
 
-/// One album gallery image URL (the slider: the server serves the preview by
-/// default, falling back to the original).
+/// One album gallery image URL (for the slider: the server serves a preview
+/// by default, falling back to the original).
 pub fn album_image_url(id: i64) -> String {
     format!("{API}/media/album-images/{id}")
 }
 
-/// The same image at full size — the lightbox requests it only when opened.
+/// The same image at full size — the lightbox only requests this when opened.
 pub fn album_image_full_url(id: i64) -> String {
     format!("{API}/media/album-images/{id}?size=full")
 }
 
-/// Minutes:seconds for a duration in milliseconds.
+/// Milliseconds to minutes:seconds.
 pub fn format_duration(ms: i64) -> String {
     let total_s = (ms / 1000).max(0);
     format!("{}:{:02}", total_s / 60, total_s % 60)

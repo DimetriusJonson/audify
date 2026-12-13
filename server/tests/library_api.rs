@@ -134,8 +134,11 @@ async fn attach_links_existing_library_without_copying() {
     let (state, dir) = env("lib-attach").await;
     let target = temp("attach");
     std::fs::create_dir_all(&target).unwrap();
-    model::config::write_marker_atomic(&target, &model::config::LibraryMarker::new("id-existing"))
-        .unwrap();
+    server::config::write_marker_atomic(
+        &target,
+        &server::config::LibraryMarker::new("id-existing"),
+    )
+    .unwrap();
 
     let resp =
         post(state.clone(), "/library/attach", json!({"target": target.display().to_string()}))

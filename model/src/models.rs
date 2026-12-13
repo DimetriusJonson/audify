@@ -1,12 +1,7 @@
 use serde::{Deserialize, Serialize};
-use sqlx::FromRow;
 
-/// UTC timestamp written by the application (`2026-12-06T12:34:56.789Z`).
-pub fn now_rfc3339() -> String {
-    chrono::Utc::now().to_rfc3339_opts(chrono::SecondsFormat::Millis, true)
-}
-
-#[derive(Debug, Clone, Serialize, Deserialize, FromRow)]
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[cfg_attr(feature = "db", derive(sqlx::FromRow))]
 pub struct Artist {
     pub id: i64,
     pub name: String,
@@ -16,7 +11,8 @@ pub struct Artist {
     pub created_at: String,
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize, FromRow)]
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[cfg_attr(feature = "db", derive(sqlx::FromRow))]
 pub struct Album {
     pub id: i64,
     pub artist_id: i64,
@@ -27,7 +23,8 @@ pub struct Album {
     pub created_at: String,
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize, FromRow)]
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[cfg_attr(feature = "db", derive(sqlx::FromRow))]
 pub struct Track {
     pub id: i64,
     pub album_id: Option<i64>,
@@ -48,7 +45,8 @@ pub struct Track {
     pub added_at: String,
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize, FromRow)]
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[cfg_attr(feature = "db", derive(sqlx::FromRow))]
 pub struct Playlist {
     pub id: i64,
     pub title: String,
@@ -59,7 +57,8 @@ pub struct Playlist {
     pub updated_at: String,
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize, FromRow)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[cfg_attr(feature = "db", derive(sqlx::FromRow))]
 pub struct ImportJob {
     pub id: i64,
     pub source_path: Option<String>,
@@ -82,18 +81,19 @@ impl ImportJob {
 }
 
 /// One SSE frame: the whole job row, so the UI never has to reconcile deltas.
-#[derive(Debug, Clone, Serialize)]
+#[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct ImportEvent {
     pub job: ImportJob,
 }
 
 // ---------------------------------------------------------------------------
-// Library move (plan: doc/library-folder-plan.md §6)
+// Library folder (plan: doc/library-folder-plan.md §6)
 // ---------------------------------------------------------------------------
 
 /// One library-move job. `active` is 1 while the job runs and NULL in terminal
 /// phases; the partial unique index in migration 0015 enforces one active move.
-#[derive(Debug, Clone, Serialize, Deserialize, FromRow)]
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[cfg_attr(feature = "db", derive(sqlx::FromRow))]
 pub struct LibraryMoveJob {
     pub id: i64,
     pub from_path: String,
@@ -120,16 +120,34 @@ impl LibraryMoveJob {
 
 /// One SSE frame of `GET /api/library/events`. The `kind` tag keeps this stream
 /// separate from `/api/events`, whose frames deserialize as `{ job }`.
-#[derive(Debug, Clone, Serialize)]
+#[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct LibraryMoveEvent {
-    pub kind: &'static str,
+    pub kind: String,
     pub job: LibraryMoveJob,
 }
 
 impl LibraryMoveEvent {
     pub fn new(job: LibraryMoveJob) -> Self {
-        Self { kind: "library_move", job }
+        Self { kind: "library_move".to_owned(), job }
     }
+}
+
+/// `GET /api/library` — всё, что нужно UI для баннера и диалога переноса.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct LibraryStatus {
+    pub current: String,
+    /// `data_dir` — путь «по умолчанию».
+    pub default: String,
+    pub is_default: bool,
+    pub available: bool,
+    pub problem: Option<String>,
+    pub library_id: Option<String>,
+    pub track_count: i64,
+    pub missing_tracks: i64,
+    pub total_bytes: u64,
+    pub free_bytes: u64,
+    pub pending_cleanup: Vec<String>,
+    pub active_move: Option<LibraryMoveJob>,
 }
 
 // ---------------------------------------------------------------------------
@@ -138,7 +156,8 @@ impl LibraryMoveEvent {
 
 /// A track joined with the names the UI shows next to it. `album_id`/`album_title`
 /// are null for orphaned tracks (the album row was deleted).
-#[derive(Debug, Clone, Serialize, FromRow)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[cfg_attr(feature = "db", derive(sqlx::FromRow))]
 pub struct TrackView {
     pub id: i64,
     pub title: String,
@@ -171,30 +190,16 @@ pub struct TrackView {
     pub album_loudness_lufs: Option<f64>,
 }
 
-/// Columns shared by every track-view query; kept here so joins cannot drift apart.
-pub const TRACK_VIEW_COLUMNS: &str = "t.id AS id, t.title AS title, t.artist_id AS artist_id, \
-     ar.name AS artist_name, t.album_id AS album_id, al.title AS album_title, \
-     t.duration_ms AS duration_ms, t.track_no AS track_no, t.disc_no AS disc_no, \
-     t.play_count AS play_count, t.added_at AS added_at, \
-     (SELECT ti.status FROM track_identification ti WHERE ti.track_id = t.id) AS metadata_status, \
-     (SELECT ta.loudness_lufs FROM track_analysis ta WHERE ta.track_id = t.id) AS loudness_lufs, \
-     (SELECT ta3.sample_peak_dbfs FROM track_analysis ta3 WHERE ta3.track_id = t.id) AS sample_peak_dbfs, \
-     (SELECT AVG(ta2.loudness_lufs) FROM track_analysis ta2
-        JOIN tracks t2 ON t2.id = ta2.track_id
-        WHERE t2.album_id = t.album_id AND ta2.loudness_lufs IS NOT NULL) AS album_loudness_lufs";
-
-pub const TRACK_VIEW_FROM: &str = "FROM tracks t \
-     JOIN artists ar ON ar.id = t.artist_id \
-     LEFT JOIN albums al ON al.id = t.album_id";
-
-#[derive(Debug, Clone, Serialize, FromRow)]
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[cfg_attr(feature = "db", derive(sqlx::FromRow))]
 pub struct ArtistSummary {
     pub id: i64,
     pub name: String,
     pub genre: Option<String>,
 }
 
-#[derive(Debug, Clone, Serialize, FromRow)]
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[cfg_attr(feature = "db", derive(sqlx::FromRow))]
 pub struct ArtistWithCounts {
     pub id: i64,
     pub name: String,
@@ -209,7 +214,8 @@ pub struct ArtistWithCounts {
     pub created_at: String,
 }
 
-#[derive(Debug, Clone, Serialize, FromRow)]
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[cfg_attr(feature = "db", derive(sqlx::FromRow))]
 pub struct AlbumSummary {
     pub id: i64,
     pub artist_id: i64,
@@ -218,7 +224,8 @@ pub struct AlbumSummary {
     pub year: Option<i32>,
 }
 
-#[derive(Debug, Clone, Serialize, FromRow)]
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[cfg_attr(feature = "db", derive(sqlx::FromRow))]
 pub struct AlbumWithArtist {
     pub id: i64,
     pub artist_id: i64,
@@ -234,7 +241,8 @@ pub struct AlbumWithArtist {
     pub created_at: String,
 }
 
-#[derive(Debug, Clone, Serialize, FromRow)]
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[cfg_attr(feature = "db", derive(sqlx::FromRow))]
 pub struct PlaylistSummary {
     pub id: i64,
     pub title: String,
@@ -246,7 +254,7 @@ pub struct PlaylistSummary {
     pub updated_at: String,
 }
 
-#[derive(Debug, Clone, Serialize)]
+#[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct SearchResults {
     pub tracks: Vec<TrackView>,
     pub artists: Vec<ArtistSummary>,
@@ -254,9 +262,9 @@ pub struct SearchResults {
     pub playlists: Vec<PlaylistSummary>,
 }
 
-/// A smart playlist the user played recently, derived from `play_history.smart_key`
-/// (presets live in code, so only key + metadata travel over the wire).
-#[derive(Debug, Clone, Serialize)]
+/// A smart playlist the user played recently (`play_history.smart_key`);
+/// presets live on the server, so only key + metadata travel over the wire.
+#[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct SmartRecent {
     pub key: String,
     pub title: String,
@@ -265,9 +273,9 @@ pub struct SmartRecent {
 }
 
 /// One card on the home-page «Недавние» shelf: a smart playlist, album, artist
-/// or regular playlist, plus the time it was last played. The shelf lists all
+/// or playlist, plus the time it was last played. The shelf lists all
 /// items sorted by `played_at`, newest first, regardless of their kind.
-#[derive(Debug, Clone, Serialize)]
+#[derive(Debug, Clone, Serialize, Deserialize)]
 pub enum RecentItem {
     Smart { played_at: String, item: SmartRecent },
     Album { played_at: String, item: AlbumWithArtist },
@@ -292,19 +300,19 @@ impl RecentItem {
 /// of the last listen, newest first. Every listen registers exactly one card:
 /// the entity the player was pointed at (smart preset, playlist, artist or
 /// album) — a listen never fans out into several cards.
-#[derive(Debug, Clone, Serialize)]
+#[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct RecentPlayed {
     pub items: Vec<RecentItem>,
 }
 
-#[derive(Debug, Clone, Serialize)]
+#[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct ArtistDetail {
     pub artist: ArtistWithCounts,
     pub albums: Vec<AlbumWithArtist>,
     pub tracks: Vec<TrackView>,
 }
 
-#[derive(Debug, Clone, Serialize)]
+#[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct AlbumDetail {
     pub album: AlbumWithArtist,
     pub tracks: Vec<TrackView>,
@@ -313,24 +321,25 @@ pub struct AlbumDetail {
 }
 
 /// One image of an album's gallery (a sidecar from the album folder).
-#[derive(Debug, Clone, Serialize, FromRow)]
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[cfg_attr(feature = "db", derive(sqlx::FromRow))]
 pub struct AlbumImage {
     pub id: i64,
     pub album_id: i64,
     pub path: String,
-    /// Small JPEG derivative served to the slider; `None` until generated or
+    /// Small JPEG preview derivative served to the slider; `None` until generated or
     /// when the original could not be decoded.
     pub preview_path: Option<String>,
     pub position: i64,
 }
 
-#[derive(Debug, Clone, Serialize)]
+#[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct PlaylistDetail {
     pub playlist: PlaylistSummary,
     pub tracks: Vec<TrackView>,
 }
 
-#[derive(Debug, Clone, Serialize)]
+#[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct TrackPage {
     pub tracks: Vec<TrackView>,
     pub total: i64,
@@ -342,7 +351,8 @@ pub struct TrackPage {
 
 /// One background analysis job row. The whole row travels over SSE, so the UI
 /// never has to reconcile deltas.
-#[derive(Debug, Clone, Serialize, Deserialize, FromRow)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[cfg_attr(feature = "db", derive(sqlx::FromRow))]
 pub struct AnalysisJob {
     pub id: i64,
     /// `import|backfill|manual|version` — why the job exists.
@@ -367,13 +377,13 @@ impl AnalysisJob {
 }
 
 /// One SSE frame on the `analysis` channel.
-#[derive(Debug, Clone, Serialize)]
+#[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct AnalysisEvent {
     pub job: AnalysisJob,
 }
 
 /// Library-wide analysis counters (`GET /api/analysis/status`).
-#[derive(Debug, Clone, Serialize)]
+#[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct AnalysisStatus {
     /// `idle|running` — driven by the active job, if any.
     pub status: String,
@@ -393,8 +403,9 @@ pub struct AnalysisStatus {
     pub active: Option<AnalysisJob>,
 }
 
-/// The `track_analysis` row of one track, for `GET /api/tracks/:id/features`.
-#[derive(Debug, Clone, Serialize, FromRow)]
+/// The `track_analysis` row of one track (`GET /api/tracks/:id/features`).
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[cfg_attr(feature = "db", derive(sqlx::FromRow))]
 pub struct TrackFeatures {
     pub track_id: i64,
     pub status: String,
@@ -428,8 +439,7 @@ pub struct TrackFeatures {
     pub analyzed_at: Option<String>,
 }
 
-/// `PATCH /api/tracks/:id/features`. Every field is optional; absent (or null)
-/// means "leave unchanged". `locked=true` protects the values from re-analysis.
+/// `PATCH /api/tracks/:id/features` body.
 #[derive(Debug, Clone, Deserialize)]
 pub struct TrackFeaturesPatch {
     pub bpm: Option<f64>,
@@ -445,7 +455,7 @@ pub struct TrackFeaturesPatch {
 }
 
 /// `POST /api/analysis/run` body.
-#[derive(Debug, Clone, Deserialize)]
+#[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct AnalysisRunRequest {
     /// Empty/absent means "the whole library".
     #[serde(default)]
@@ -459,8 +469,9 @@ pub struct AnalysisRunRequest {
 // Metadata identification
 // ---------------------------------------------------------------------------
 
-/// One background identification job row (mirrors [`AnalysisJob`]).
-#[derive(Debug, Clone, Serialize, Deserialize, FromRow)]
+/// One background identification job row (mirrors `AnalysisJob`).
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[cfg_attr(feature = "db", derive(sqlx::FromRow))]
 pub struct IdentificationJob {
     pub id: i64,
     /// `import|backfill|manual|version` — why the job exists.
@@ -487,15 +498,15 @@ impl IdentificationJob {
 }
 
 /// One SSE frame on the `metadata` channel.
-#[derive(Debug, Clone, Serialize)]
+#[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct IdentificationEvent {
     pub job: IdentificationJob,
 }
 
 /// The merge candidate found by AcoustID (plan §7.1), stored as JSON in
 /// `track_identification.candidate` and returned by the API for review.
-/// `release_group_mbid` is the Cover Art Archive lookup key — MBIDs here are
-/// AcoustID identifiers, the MusicBrainz web API is not contacted.
+/// `release_group_mbid` is the Cover Art Archive lookup key; the MBID here is
+/// an AcoustID identifier, the MusicBrainz web API is not contacted.
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
 pub struct MetadataCandidate {
     pub title: Option<String>,
@@ -509,13 +520,13 @@ pub struct MetadataCandidate {
     pub acoustid_id: Option<String>,
     /// AcoustID release-group identifier; the Cover Art Archive lookup key.
     pub release_group_mbid: Option<String>,
-    /// True when a Cover Art Archive image is available for the release.
+    /// Whether a Cover Art Archive image is available for the release.
     #[serde(default)]
     pub cover_available: bool,
 }
 
 /// Library-wide identification counters (`GET /api/metadata/status`).
-#[derive(Debug, Clone, Serialize)]
+#[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct IdentificationStatus {
     /// `idle|running` — driven by the active job, if any.
     pub status: String,
@@ -537,14 +548,14 @@ pub struct IdentificationStatus {
     pub key_set: bool,
     pub auto_apply_score: f64,
     pub review_score: f64,
-    /// `no_key|disabled|no_consent|None`.
+    /// `no_key|disabled|no_consent`.
     pub disabled_reason: Option<String>,
     /// The queued/running job, if any.
     pub job: Option<IdentificationJob>,
 }
 
 /// The `track_identification` row of one track (`GET /api/tracks/:id/identification`).
-#[derive(Debug, Clone, Serialize)]
+#[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct TrackIdentification {
     pub track_id: i64,
     /// Track/artist names for the review UI; null only if the track was deleted.
@@ -565,7 +576,7 @@ pub struct TrackIdentification {
 }
 
 /// `POST /api/metadata/run` body (plan §10.2).
-#[derive(Debug, Clone, Deserialize)]
+#[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct MetadataRunRequest {
     /// Empty/absent means "the whole library".
     #[serde(default)]
@@ -580,7 +591,7 @@ pub struct MetadataRunRequest {
 }
 
 /// `POST /api/tracks/:id/identification/apply` body (plan §10.4).
-#[derive(Debug, Clone, Deserialize)]
+#[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct IdentificationApplyRequest {
     /// Absent/empty means "everything the candidate has".
     #[serde(default)]
@@ -588,7 +599,7 @@ pub struct IdentificationApplyRequest {
 }
 
 /// `POST /api/tracks/:id/identification/lock` body (plan §10.5).
-#[derive(Debug, Clone, Deserialize)]
+#[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct IdentificationLockRequest {
     pub locked: bool,
 }
@@ -598,7 +609,7 @@ pub struct IdentificationLockRequest {
 // ---------------------------------------------------------------------------
 
 /// One card on the `/smart` index page.
-#[derive(Debug, Clone, Serialize)]
+#[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct SmartPreset {
     pub key: String,
     pub title: String,
@@ -606,7 +617,7 @@ pub struct SmartPreset {
     pub icon: String,
     pub activities: Vec<String>,
     pub time_buckets: Vec<String>,
-    /// Candidates survive the preset's coarse filters.
+    /// Candidates that survive the preset's coarse filters.
     pub available: bool,
     pub track_count: i64,
     /// Built from metadata only (analysis not ready yet).
@@ -614,7 +625,7 @@ pub struct SmartPreset {
 }
 
 /// The "right now" pick returned by `GET /api/smart-playlists`.
-#[derive(Debug, Clone, Serialize)]
+#[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct SmartSuggestion {
     pub key: String,
     pub title: String,
@@ -622,15 +633,15 @@ pub struct SmartSuggestion {
 }
 
 /// `GET /api/smart-playlists` response.
-#[derive(Debug, Clone, Serialize)]
+#[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct SmartIndex {
     pub suggestion: SmartSuggestion,
     pub presets: Vec<SmartPreset>,
     pub analysis: AnalysisStatus,
 }
 
-/// The generation context echoed back with a playlist.
-#[derive(Debug, Clone, Serialize)]
+/// The generation context echoed back with the playlist.
+#[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct SmartContextView {
     pub time_bucket: String,
     pub activity: Option<String>,
@@ -641,7 +652,7 @@ pub struct SmartContextView {
 }
 
 /// The compact feature block of a smart-track row.
-#[derive(Debug, Clone, Serialize)]
+#[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct SmartFeatures {
     pub bpm: Option<f64>,
     pub energy: Option<f64>,
@@ -654,8 +665,8 @@ pub struct SmartFeatures {
 }
 
 /// A candidate row enriched with why it is here. Flattens onto the regular
-/// track columns so the frontend can feed it to the player unchanged.
-#[derive(Debug, Clone, Serialize)]
+/// track columns so the player can consume it unchanged.
+#[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct SmartTrack {
     #[serde(flatten)]
     pub track: TrackView,
@@ -665,7 +676,7 @@ pub struct SmartTrack {
 }
 
 /// `GET /api/smart-playlists/:key` response.
-#[derive(Debug, Clone, Serialize)]
+#[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct SmartPlaylist {
     pub key: String,
     pub title: String,

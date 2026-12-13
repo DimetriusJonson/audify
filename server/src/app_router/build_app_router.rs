@@ -28,12 +28,12 @@ const REQUEST_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(30);
 /// per-request timeout. Compresses responses (br/gzip) per `Accept-Encoding`;
 /// tower-http's default predicate skips SSE, images and bodies < 32 bytes.
 pub async fn build_app_router(
-    pool: model::db::DbPool,
-    paths: model::config::AppPaths,
-    importer: model::importer::ImportManager,
-    library: model::library::LibraryMoveManager,
-    analysis: Arc<model::analysis::AnalysisManager>,
-    identification: Arc<model::identification::IdentificationManager>,
+    pool: crate::db::DbPool,
+    paths: crate::config::AppPaths,
+    importer: crate::importer::ImportManager,
+    library: crate::library::LibraryMoveManager,
+    analysis: Arc<crate::analysis::AnalysisManager>,
+    identification: Arc<crate::identification::IdentificationManager>,
     leptos_options: LeptosOptions,
 ) -> Router {
     let state =

@@ -3,9 +3,9 @@
 
 use chrono::{DateTime, Local, TimeZone, Utc};
 
-use model::db;
-use model::repo::smart::{Candidate, FilterLevel};
-use model::smart::{generate, presets};
+use server::db;
+use server::repo::smart::{Candidate, FilterLevel};
+use server::smart::{generate, presets};
 
 async fn pool() -> db::DbPool {
     db::create_temp_pool("smart").await
@@ -54,7 +54,7 @@ async fn add_track(
          VALUES (?, 'done', ?, ?, ?, ?)",
     )
     .bind(track_id)
-    .bind(model::analysis::ANALYSIS_VERSION)
+    .bind(server::analysis::ANALYSIS_VERSION)
     .bind(energy)
     .bind(valence)
     .bind(dance)
@@ -87,7 +87,7 @@ async fn candidates(
     preset: &presets::Preset,
     level: FilterLevel,
 ) -> Vec<Candidate> {
-    model::repo::smart::candidates(pool, preset, "day", model::analysis::ANALYSIS_VERSION, level)
+    server::repo::smart::candidates(pool, preset, "day", server::analysis::ANALYSIS_VERSION, level)
         .await
         .unwrap()
 }
@@ -222,7 +222,7 @@ async fn preset_card_count_matches_generated_playlist() {
     seed(&pool).await;
 
     let now = at();
-    let index = model::smart::index_at(&pool, None, now).await.unwrap();
+    let index = server::smart::index_at(&pool, None, now).await.unwrap();
     for card in &index.presets {
         let pl = generate(&pool, &card.key, None, Some(42), None, now).await.unwrap();
         assert_eq!(
@@ -293,7 +293,7 @@ async fn provisional_below_min_analyzed() {
     for i in 0..19 {
         add_track(&pool, "Артист", &format!("Ранний {}", i), 0.5, 0.5, 0.5).await;
     }
-    let index = model::smart::index_at(&pool, None, now).await.unwrap();
+    let index = server::smart::index_at(&pool, None, now).await.unwrap();
     assert!(
         index.presets.iter().all(|p| p.provisional),
         "19 analyzed tracks must stay provisional"
@@ -304,7 +304,7 @@ async fn provisional_below_min_analyzed() {
 
     // One more analyzed track flips the whole page off the fallback.
     add_track(&pool, "Артист", "Двадцатый", 0.5, 0.5, 0.5).await;
-    let index = model::smart::index_at(&pool, None, now).await.unwrap();
+    let index = server::smart::index_at(&pool, None, now).await.unwrap();
     let full = index
         .presets
         .iter()

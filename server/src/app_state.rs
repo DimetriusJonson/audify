@@ -1,7 +1,7 @@
 use std::sync::Arc;
 
+use crate::{config::AppPaths, db::DbPool, importer::ImportManager, library::LibraryMoveManager};
 use leptos::config::LeptosOptions;
-use model::{config::AppPaths, db::DbPool, importer::ImportManager, library::LibraryMoveManager};
 
 /// The full set of dependencies the HTTP handlers need.
 #[derive(Clone)]
@@ -10,7 +10,7 @@ pub struct AppState {
     pub paths: AppPaths,
     pub importer: ImportManager,
     pub library: LibraryMoveManager,
-    pub analysis: Arc<model::analysis::AnalysisManager>,
-    pub identification: Arc<model::identification::IdentificationManager>,
+    pub analysis: Arc<crate::analysis::AnalysisManager>,
+    pub identification: Arc<crate::identification::IdentificationManager>,
     pub leptos_options: LeptosOptions,
 }

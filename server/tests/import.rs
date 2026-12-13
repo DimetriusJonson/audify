@@ -3,9 +3,9 @@
 use std::io::Write;
 use std::path::Path;
 
-use model::config::AppPaths;
-use model::db;
-use model::importer::ImportManager;
+use server::config::AppPaths;
+use server::db;
+use server::importer::ImportManager;
 
 /// Writes a tiny valid WAV file (PCM, 8-bit mono, `seconds` of silence).
 fn write_wav(path: &Path, seconds: u32) {
@@ -41,11 +41,11 @@ fn temp_paths(tag: &str) -> AppPaths {
     AppPaths::build(dir)
 }
 
-async fn run_import(paths: &AppPaths, source: &Path) -> model::models::ImportJob {
+async fn run_import(paths: &AppPaths, source: &Path) -> server::models::ImportJob {
     let pool = db::create_pool(paths).await.unwrap();
     let analysis =
-        std::sync::Arc::new(model::analysis::AnalysisManager::new(pool.clone(), paths.clone()));
-    let identification = std::sync::Arc::new(model::identification::IdentificationManager::new(
+        std::sync::Arc::new(server::analysis::AnalysisManager::new(pool.clone(), paths.clone()));
+    let identification = std::sync::Arc::new(server::identification::IdentificationManager::new(
         pool.clone(),
         paths.clone(),
     ));
@@ -54,7 +54,7 @@ async fn run_import(paths: &AppPaths, source: &Path) -> model::models::ImportJob
 
     // Poll until the job finishes (the importer runs on a spawned task).
     for _ in 0..200 {
-        let job = model::repo::imports::get_job(&pool, job.id).await.unwrap();
+        let job = server::repo::imports::get_job(&pool, job.id).await.unwrap();
         if !job.is_active() {
             return job;
         }
@@ -79,7 +79,7 @@ async fn imports_wav_files_with_fallback_names() {
     assert_eq!(job.failed, 0);
 
     let pool = db::create_pool(&paths).await.unwrap();
-    let tracks = model::repo::library::list_tracks(&pool, 10, 0).await.unwrap();
+    let tracks = server::repo::library::list_tracks(&pool, 10, 0).await.unwrap();
     assert_eq!(tracks.tracks.len(), 2);
 
     // Fallback names: unknown artist, "Синглы" album, title = file stem.
@@ -205,7 +205,7 @@ async fn duplicate_files_are_skipped() {
     assert_eq!(job.imported, 0);
 
     let pool = db::create_pool(&paths).await.unwrap();
-    let tracks = model::repo::library::list_tracks(&pool, 10, 0).await.unwrap();
+    let tracks = server::repo::library::list_tracks(&pool, 10, 0).await.unwrap();
     assert_eq!(tracks.tracks.len(), 1);
 }
 
@@ -223,7 +223,7 @@ async fn scan_filters_hidden_dirs_and_extensions() {
     write_png(&source.join(".hidden").join("cover.png"), 100, 100);
 
     let cancel = std::sync::atomic::AtomicBool::new(false);
-    let scan = model::importer::scan::scan_tree(&source, &cancel).unwrap();
+    let scan = server::importer::scan::scan_tree(&source, &cancel).unwrap();
     assert_eq!(scan.audio.len(), 1);
     assert!(scan.audio[0].path.ends_with("ok.wav"));
 
@@ -328,7 +328,7 @@ async fn folder_images_become_album_cover_with_front_priority() {
 
     // Every image of the folder is in the gallery, the cover among them.
     let album_id: (i64,) = sqlx::query_as("SELECT id FROM albums").fetch_one(&pool).await.unwrap();
-    let detail = model::repo::library::get_album(&pool, album_id.0).await.unwrap();
+    let detail = server::repo::library::get_album(&pool, album_id.0).await.unwrap();
     let gallery: Vec<&str> = detail.images.iter().map(|img| img.path.as_str()).collect();
     assert_eq!(gallery.len(), 2);
     assert!(gallery.contains(&cover.as_str()));
@@ -358,7 +358,7 @@ async fn folder_images_fall_back_to_square_then_order() {
 
     // Both images are in the gallery.
     let album_id: (i64,) = sqlx::query_as("SELECT id FROM albums").fetch_one(&pool).await.unwrap();
-    let detail = model::repo::library::get_album(&pool, album_id.0).await.unwrap();
+    let detail = server::repo::library::get_album(&pool, album_id.0).await.unwrap();
     assert_eq!(detail.images.len(), 2);
 }
 
@@ -386,7 +386,7 @@ async fn prefixed_tag_and_year_prefixed_folder_share_images() {
 
     // Both folder images are in the gallery.
     let album_id: (i64,) = sqlx::query_as("SELECT id FROM albums").fetch_one(&pool).await.unwrap();
-    let detail = model::repo::library::get_album(&pool, album_id.0).await.unwrap();
+    let detail = server::repo::library::get_album(&pool, album_id.0).await.unwrap();
     assert_eq!(detail.images.len(), 2);
 }
 
@@ -415,7 +415,7 @@ async fn disc_folder_without_images_falls_back_to_parent_folder() {
 
     // Every image of the edition root is in the gallery.
     let album_id: (i64,) = sqlx::query_as("SELECT id FROM albums").fetch_one(&pool).await.unwrap();
-    let detail = model::repo::library::get_album(&pool, album_id.0).await.unwrap();
+    let detail = server::repo::library::get_album(&pool, album_id.0).await.unwrap();
     assert_eq!(detail.images.len(), 2);
 }
 
@@ -442,7 +442,7 @@ async fn own_folder_images_win_over_the_parent_folder() {
 
     // Only the disc folder's image is in the gallery, not the edition root's.
     let album_id: (i64,) = sqlx::query_as("SELECT id FROM albums").fetch_one(&pool).await.unwrap();
-    let detail = model::repo::library::get_album(&pool, album_id.0).await.unwrap();
+    let detail = server::repo::library::get_album(&pool, album_id.0).await.unwrap();
     assert_eq!(detail.images.len(), 1);
 }
 
@@ -465,7 +465,7 @@ async fn unrelated_folder_name_ignores_images() {
 
     // Unrelated folder: nothing enters the gallery either.
     let album_id: (i64,) = sqlx::query_as("SELECT id FROM albums").fetch_one(&pool).await.unwrap();
-    let detail = model::repo::library::get_album(&pool, album_id.0).await.unwrap();
+    let detail = server::repo::library::get_album(&pool, album_id.0).await.unwrap();
     assert!(detail.images.is_empty());
 }
 
@@ -474,15 +474,15 @@ async fn start_rejects_missing_folder() {
     let paths = temp_paths("missing");
     let pool = db::create_pool(&paths).await.unwrap();
     let analysis =
-        std::sync::Arc::new(model::analysis::AnalysisManager::new(pool.clone(), paths.clone()));
-    let identification = std::sync::Arc::new(model::identification::IdentificationManager::new(
+        std::sync::Arc::new(server::analysis::AnalysisManager::new(pool.clone(), paths.clone()));
+    let identification = std::sync::Arc::new(server::identification::IdentificationManager::new(
         pool.clone(),
         paths.clone(),
     ));
     let manager = ImportManager::new(pool, paths.clone(), analysis, identification);
     let missing = paths.data_dir.join("nope");
     let err = manager.start(&missing.display().to_string()).await.unwrap_err();
-    assert!(matches!(err, model::error::AppError::InvalidInput(_)));
+    assert!(matches!(err, server::error::AppError::InvalidInput(_)));
 }
 
 /// A real, decodable PNG (the `write_png` stubs above carry a header only).
@@ -529,7 +529,7 @@ async fn import_stores_a_downscaled_cover_preview() {
 
     // The read model exposes both paths.
     let album_id: (i64,) = sqlx::query_as("SELECT id FROM albums").fetch_one(&pool).await.unwrap();
-    let detail = model::repo::library::get_album(&pool, album_id.0).await.unwrap();
+    let detail = server::repo::library::get_album(&pool, album_id.0).await.unwrap();
     assert_eq!(detail.album.cover_path.as_deref(), Some(cover.as_str()));
     assert_eq!(detail.album.cover_preview_path.as_deref(), Some(preview.as_str()));
 
@@ -648,7 +648,7 @@ async fn artist_gets_cover_from_first_album() {
     // Read-модель отдаёт обе колонки.
     let artist_id: (i64,) =
         sqlx::query_as("SELECT id FROM artists").fetch_one(&pool).await.unwrap();
-    let detail = model::repo::library::get_artist(&pool, artist_id.0).await.unwrap();
+    let detail = server::repo::library::get_artist(&pool, artist_id.0).await.unwrap();
     assert_eq!(detail.artist.image_path.as_deref(), Some(image.as_str()));
     assert_eq!(detail.artist.image_preview_path.as_deref(), Some(preview.as_str()));
 }

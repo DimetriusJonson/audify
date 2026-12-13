@@ -222,7 +222,7 @@ async fn add_gallery_image(state: &server::AppState, dir: &std::path::Path, on_d
         "INSERT INTO albums (artist_id, title, created_at) VALUES (?, 'Album', ?) RETURNING id",
     )
     .bind(artist_id.0)
-    .bind(model::models::now_rfc3339())
+    .bind(server::models::now_rfc3339())
     .fetch_one(&state.pool)
     .await
     .unwrap();

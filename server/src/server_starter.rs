@@ -1,9 +1,9 @@
 use std::net::SocketAddr;
 use std::sync::Arc;
 
+use crate::{config::AppPaths, db, importer::ImportManager};
 use anyhow::Context;
 use leptos::prelude::*;
-use model::{config::AppPaths, db, importer::ImportManager};
 use tracing::info;
 use tracing_subscriber::layer::SubscriberExt;
 use tracing_subscriber::{EnvFilter, fmt};
@@ -48,7 +48,7 @@ pub async fn start_axum_server(addr: Option<SocketAddr>) -> anyhow::Result<()> {
 
     // Recovery of an interrupted library move and deferred cleanup (§6.8) must
     // finish before anything else touches the database rows.
-    let library = model::library::LibraryMoveManager::new(pool.clone(), paths.clone());
+    let library = crate::library::LibraryMoveManager::new(pool.clone(), paths.clone());
     library.recover().await;
 
     // Idempotent one-off backfill of cover previews for rows that predate the
@@ -58,21 +58,21 @@ pub async fn start_axum_server(addr: Option<SocketAddr>) -> anyhow::Result<()> {
         let bg_paths = paths.clone();
         tokio::spawn(async move {
             let updated =
-                model::importer::cover_preview::backfill_cover_previews(&bg_pool, &bg_paths).await;
+                crate::importer::cover_preview::backfill_cover_previews(&bg_pool, &bg_paths).await;
             if updated > 0 {
                 info!(updated, "cover preview backfill complete");
             }
         });
     }
 
-    let analysis = Arc::new(model::analysis::AnalysisManager::new(pool.clone(), paths.clone()));
+    let analysis = Arc::new(crate::analysis::AnalysisManager::new(pool.clone(), paths.clone()));
     // Background work only makes sense while the library folder is reachable;
     // while it is unavailable the managers stay idle and the UI shows the banner.
     if paths.library_available() {
         analysis.resume().await.context("resume background analysis")?;
     }
     let identification =
-        Arc::new(model::identification::IdentificationManager::new(pool.clone(), paths.clone()));
+        Arc::new(crate::identification::IdentificationManager::new(pool.clone(), paths.clone()));
     if paths.library_available() {
         identification.resume().await.context("resume metadata identification")?;
     }

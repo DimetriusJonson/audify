@@ -11,7 +11,6 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
-use serde::Serialize;
 use tokio::sync::broadcast;
 use tracing::warn;
 
@@ -22,7 +21,7 @@ use crate::{
     },
     db::DbPool,
     error::AppError,
-    models::{LibraryMoveEvent, LibraryMoveJob, now_rfc3339},
+    models::{LibraryMoveEvent, LibraryMoveJob, LibraryStatus, now_rfc3339},
 };
 
 /// Копирование потоковое, буфер 1 МиБ (§6.4).
@@ -558,19 +557,14 @@ fn scan_walker(
     if !root.is_dir() {
         return None;
     }
-    Some(
-        walkdir::WalkDir::new(&root)
-            .follow_links(false)
-            .into_iter()
-            .filter_entry(|e| {
-                // Поддерево staging/старых артефактов не обходим.
-                if e.file_type().is_dir() {
-                    let name = e.file_name().to_string_lossy();
-                    return !(name.starts_with(STAGING_PREFIX) || name.starts_with(".audify-old-"));
-                }
-                true
-            }),
-    )
+    Some(walkdir::WalkDir::new(&root).follow_links(false).into_iter().filter_entry(|e| {
+        // Поддерево staging/старых артефактов не обходим.
+        if e.file_type().is_dir() {
+            let name = e.file_name().to_string_lossy();
+            return !(name.starts_with(STAGING_PREFIX) || name.starts_with(".audify-old-"));
+        }
+        true
+    }))
 }
 
 /// Запись обхода: обычный файл с относительным путём и размером. Служебные
@@ -942,24 +936,6 @@ pub async fn attach(
 // Статус (§7.1)
 // ---------------------------------------------------------------------------
 
-/// `GET /api/library` — всё, что нужно UI для баннера и диалога переноса.
-#[derive(Debug, Clone, Serialize)]
-pub struct LibraryStatus {
-    pub current: String,
-    /// `data_dir` — путь «по умолчанию».
-    pub default: String,
-    pub is_default: bool,
-    pub available: bool,
-    pub problem: Option<&'static str>,
-    pub library_id: Option<String>,
-    pub track_count: i64,
-    pub missing_tracks: i64,
-    pub total_bytes: u64,
-    pub free_bytes: u64,
-    pub pending_cleanup: Vec<String>,
-    pub active_move: Option<LibraryMoveJob>,
-}
-
 pub async fn build_status(pool: &DbPool, paths: &AppPaths) -> Result<LibraryStatus, AppError> {
     let root = paths.library_root();
 
@@ -1003,7 +979,7 @@ pub async fn build_status(pool: &DbPool, paths: &AppPaths) -> Result<LibraryStat
         default: paths.data_dir.display().to_string(),
         is_default: current == data_dir,
         available: root.available,
-        problem: root.problem.map(|p| p.as_str()),
+        problem: root.problem.map(|p| p.as_str().to_owned()),
         library_id: paths.library_id(),
         track_count: track_count.0,
         missing_tracks,
