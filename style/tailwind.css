@@ -371,6 +371,24 @@ input[type="range"].audify-range-vertical {
   height: 150px;
 }
 
+/* Sound row of the player panel (volume + normalization + EQ): collapses to
+   zero height when the pointer leaves the panel and expands back on hover.
+   The `grid-template-rows: 0fr → 1fr` trick animates the row smoothly in
+   both directions; the child's `overflow: hidden` clips it mid-animation. */
+.player-sound-row {
+  display: grid;
+  grid-template-rows: 0fr;
+  opacity: 0;
+  transition:
+    grid-template-rows 0.18s ease,
+    opacity 0.18s ease;
+}
+
+.group:hover .player-sound-row {
+  grid-template-rows: 1fr;
+  opacity: 1;
+}
+
 /****************** Description clamp *********************/
 
 .clamp-3 {

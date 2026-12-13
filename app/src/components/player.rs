@@ -101,7 +101,7 @@ pub fn PlayerPanel(player: Arc<PlayerState>) -> impl IntoView {
     let panel = view! {
         <div
             class=move || format!(
-                "fixed z-50 rounded-2xl border border-line bg-surface p-4 shadow-panel {} {}",
+                "group fixed z-50 rounded-2xl border border-line bg-surface p-4 shadow-panel {} {}",
                 if eq_expanded.get() { "w-[min(96vw,760px)]" } else { "w-[min(92vw,380px)]" },
                 if visible.get() { "fade-in" } else { "hidden" }
             )
@@ -155,12 +155,23 @@ pub fn PlayerPanel(player: Arc<PlayerState>) -> impl IntoView {
                 <RepeatToggle player=player.clone() />
             </div>
 
-            // Sound row: normalization, equalizer and volume get their own line
-            // so the volume slider keeps a comfortable width.
-            <div class="mt-2 flex items-center justify-end gap-1">
-                <NormalizeToggle player=player.clone() />
-                <EqToggle player=player.clone() />
-                <VolumeControl player=player.clone() />
+            // Sound row: volume on the left edge, normalization/equalizer
+            // buttons on the right. Shown only while the pointer is over the
+            // player; the expand/collapse is animated (see `.player-sound-row`
+            // in style/tailwind.css — the grid-rows 0fr ↔ 1fr trick needs the
+            // single `overflow-hidden` wrapper below to clip mid-animation).
+            <div class="player-sound-row mt-2">
+                <div class="overflow-hidden">
+                    <div class="flex items-center justify-between gap-2">
+                        <div class="flex min-w-0 items-center gap-1.5">
+                            <VolumeControl player=player.clone() />
+                        </div>
+                        <div class="flex items-center gap-1">
+                            <NormalizeToggle player=player.clone() />
+                            <EqToggle player=player.clone() />
+                        </div>
+                    </div>
+                </div>
             </div>
 
             // Extended mode: the equalizer block.
