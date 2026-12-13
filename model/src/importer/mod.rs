@@ -5,7 +5,7 @@ pub mod scan;
 pub mod tags;
 
 use std::collections::HashMap;
-use std::path::{Path, PathBuf};
+use std::path::{Component, Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 
@@ -27,6 +27,10 @@ use crate::sanitize::{sanitize_component, unique_path};
 /// `opus`/`wma` would create tracks that are never analyzed and never explain
 /// why (CODE_REVIEW №13).
 const AUDIO_EXTS: &[&str] = &["mp3", "flac", "ogg", "wav", "m4a", "aac"];
+
+/// Сколько нумерованных вариантов папки (`Legenda_2`, `Legenda_3`, …) пробует
+/// [`ImportManager::dest_path`], прежде чем положить файл в корень `media/`.
+const MAX_NUMBERED_DIRS: i32 = 100;
 
 /// One album gallery image: the relative path to the original on disk and its
 /// preview (if it could be generated).
@@ -178,7 +182,7 @@ impl ImportManager {
             }
 
             let current = entry.path.display().to_string();
-            let outcome = self.import_file(&entry.path, &scan.images).await;
+            let outcome = self.import_file(&entry.path, source, &scan.images).await;
 
             match outcome {
                 FileOutcome::Imported => imported += 1,
@@ -206,10 +210,12 @@ impl ImportManager {
     }
 
     /// One file end-to-end: hash, tags, copy, DB transaction. A failure on a single
-    /// file is counted, never fatal for the job.
+    /// file is counted, never fatal for the job. `root` is the import root the
+    /// folder structure is mirrored from.
     async fn import_file(
         &self,
         source: &Path,
+        root: &Path,
         images: &HashMap<PathBuf, Vec<PathBuf>>,
     ) -> FileOutcome {
         let file_hash = match tokio::fs::read(source).await {
@@ -224,7 +230,7 @@ impl ImportManager {
             Err(e) => return FileOutcome::Failed(e.to_string()),
         };
 
-        match self.process_file(source, &file_hash, images).await {
+        match self.process_file(source, root, &file_hash, images).await {
             Ok(Some(_)) => {
                 info!(file = %source.display(), "track imported");
                 FileOutcome::Imported
@@ -245,6 +251,7 @@ impl ImportManager {
     async fn process_file(
         &self,
         source: &Path,
+        root: &Path,
         file_hash: &str,
         images: &HashMap<PathBuf, Vec<PathBuf>>,
     ) -> Result<Option<i64>, AppError> {
@@ -275,7 +282,8 @@ impl ImportManager {
 
         let stem = sanitize_component(&track_title, "Без названия", 120);
         let track_no_prefix = meta.track_no.map(|n| format!("{:02} - ", n)).unwrap_or_default();
-        let dest = unique_path(&self.paths.media_dir(), &format!("{track_no_prefix}{stem}"), &ext);
+        let file_name = format!("{track_no_prefix}{stem}");
+        let dest = self.dest_path(source, root, &file_name, &ext);
 
         std::fs::create_dir_all(dest.parent().ok_or_else(|| {
             AppError::Io(std::io::Error::new(
@@ -332,6 +340,67 @@ impl ImportManager {
         }
 
         Ok(inserted)
+    }
+
+    /// Куда лёг файл в библиотеке: путь источника воспроизводится внутри
+    /// `media/` вместе с именем корня импорта (`/engima/albom/1.mp3` →
+    /// `media/engima/albom/1.mp3`), каждое имя папки санируется. Если папку
+    /// под именем источника создать нельзя (она занята, например, файлом с тем
+    /// же именем), имени добавляется счётчик: `Legenda_2`, `Legenda_3`, …;
+    /// только если не удалось ни один вариант, файл кладётся в корень `media/`.
+    fn dest_path(&self, source: &Path, root: &Path, file_name: &str, ext: &str) -> PathBuf {
+        let media = self.paths.media_dir();
+
+        // Корень импорта — первая папка в `media/`: зеркалим путь относительно
+        // его родителя. У корня ФС родителя нет, у одиночного относительного
+        // пути он пуст — в обоих случаях базой остаётся сам корень.
+        let base = root.parent().unwrap_or(root);
+
+        let mut rel: Vec<String> = Vec::new();
+        if let Some(r) = source.parent().and_then(|dir| dir.strip_prefix(base).ok()) {
+            for comp in r.components() {
+                // После `strip_prefix` здесь бывают только `Normal`; любые
+                // другие компонент (`..`, префикс диска) молча пропускаются.
+                if let Component::Normal(name) = comp {
+                    rel.push(sanitize_component(&name.to_string_lossy(), "_", 120));
+                }
+            }
+        }
+        if rel.is_empty() {
+            return unique_path(&media, file_name, ext);
+        }
+
+        let mut dir = media.clone();
+        for name in &rel {
+            dir.push(name);
+            if dir.is_dir() || std::fs::create_dir(&dir).is_ok() {
+                continue;
+            }
+
+            // Компонент не создаётся под этим именем: перебираем нумерованные
+            // варианты (`Legenda_2`, …) — существующую папку переиспользуем,
+            // новую создаём, и продолжаем цепочку уже под ней.
+            let numbered = (2..=MAX_NUMBERED_DIRS).find_map(|n| {
+                let mut candidate = dir.clone();
+                candidate.pop();
+                candidate.push(format!("{name}_{n}"));
+                if candidate.is_dir() {
+                    return Some(candidate);
+                }
+                std::fs::create_dir(&candidate).ok().map(|_| candidate)
+            });
+
+            match numbered {
+                Some(candidate) => dir = candidate,
+                // Крайний случай: корень `media/` — файл не теряется.
+                None => {
+                    dir = media.clone();
+                    break;
+                }
+            }
+        }
+
+        unique_path(&dir, file_name, ext)
     }
 
     /// The album artwork lives in the folder that holds the track's images: the

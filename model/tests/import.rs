@@ -87,9 +87,103 @@ async fn imports_wav_files_with_fallback_names() {
     assert_eq!(song.artist_name, "Неизвестный артист");
     assert_eq!(song.album_title.as_deref(), Some("Синглы"));
 
-    // The media was copied into the library.
-    let copied = std::fs::read_dir(paths.media_dir()).unwrap().count();
-    assert_eq!(copied, 2);
+    // The media was copied into the library, mirroring the source layout
+    // including the import root folder name.
+    assert!(paths.media_dir().join("source").join("song.wav").is_file());
+    assert!(paths.media_dir().join("source").join("nested").join("other.wav").is_file());
+}
+
+/// Структура папок источника воспроизводится внутри `media/` вместе с именем
+/// корня импорта: `/…/source/Rock/…` → `media/source/Rock/…`.
+#[tokio::test]
+async fn import_preserves_source_folder_structure() {
+    let paths = temp_paths("structure");
+    let source = paths.data_dir.join("source");
+    let deep = source.join("Rock").join("1991 - Album").join("CD1");
+    std::fs::create_dir_all(&deep).unwrap();
+    write_wav(&deep.join("01 - song.wav"), 1);
+    write_wav(&source.join("single.wav"), 2);
+
+    let job = run_import(&paths, &source).await;
+    assert_eq!(job.status, "done");
+    assert_eq!(job.imported, 2);
+
+    // Зеркало: файлы легли туда же, где в источнике, включая имя корня.
+    let mirrored = paths.media_dir().join("source").join("Rock").join("1991 - Album").join("CD1");
+    assert!(paths.media_dir().join("source").join("single.wav").is_file());
+    assert!(mirrored.join("01 - song.wav").is_file());
+
+    // В БД путь относительный и сохраняет вложенность.
+    let pool = db::create_pool(&paths).await.unwrap();
+    let track: (String,) = sqlx::query_as("SELECT path FROM tracks WHERE title = '01 - song'")
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+    assert_eq!(track.0, "media/source/Rock/1991 - Album/CD1/01 - song.wav");
+    assert!(paths.data_dir.join(&track.0).is_file());
+}
+
+/// Если папка в `media/` занята не-каталогом (файлом с тем же именем), имени
+/// добавляется счётчик: `Legenda_2`, `Legenda_3`, … Занятые нумерованные
+/// варианты пропускаются, уже созданная нумерованная папка переиспользуется.
+#[tokio::test]
+async fn occupied_folder_gets_a_numbered_name() {
+    let paths = temp_paths("occupied");
+    let source = paths.data_dir.join("source");
+    let album = source.join("Legenda");
+    std::fs::create_dir_all(&album).unwrap();
+    write_wav(&album.join("01 - song.wav"), 1);
+    write_wav(&album.join("02 - song.wav"), 2);
+
+    // В зеркале `media/source` `Legenda` и `Legenda_2` заняты файлами —
+    // свободным становится `Legenda_3`.
+    let media_album = paths.media_dir().join("source");
+    std::fs::create_dir_all(&media_album).unwrap();
+    std::fs::write(media_album.join("Legenda"), b"x").unwrap();
+    std::fs::write(media_album.join("Legenda_2"), b"x").unwrap();
+
+    let job = run_import(&paths, &source).await;
+    assert_eq!(job.status, "done");
+    assert_eq!(job.imported, 2);
+
+    // Оба файла легли в `Legenda_3`: счётчик не растёт на каждом файле.
+    assert!(media_album.join("Legenda_3").join("01 - song.wav").is_file());
+    assert!(media_album.join("Legenda_3").join("02 - song.wav").is_file());
+
+    let pool = db::create_pool(&paths).await.unwrap();
+    let rows: Vec<(String,)> =
+        sqlx::query_as("SELECT path FROM tracks ORDER BY title").fetch_all(&pool).await.unwrap();
+    let paths_in_db: Vec<&str> = rows.iter().map(|r| r.0.as_str()).collect();
+    assert_eq!(
+        paths_in_db,
+        vec!["media/source/Legenda_3/01 - song.wav", "media/source/Legenda_3/02 - song.wav"]
+    );
+}
+
+/// Существующая папка в `media/` не плодит нумерованные копии: повторный импорт
+/// доливает новые файлы в неё, старые (по хэшу) пропускаются.
+#[tokio::test]
+async fn existing_folder_is_reused_not_renamed() {
+    let paths = temp_paths("reuse");
+    let source = paths.data_dir.join("source");
+    let album = source.join("Legenda");
+    std::fs::create_dir_all(&album).unwrap();
+    write_wav(&album.join("01 - song.wav"), 1);
+
+    let job = run_import(&paths, &source).await;
+    assert_eq!(job.imported, 1);
+
+    // Вторая партия файлов в ту же папку источника: цель — та же
+    // `media/source/Legenda`.
+    write_wav(&album.join("02 - song.wav"), 2);
+    let job = run_import(&paths, &source).await;
+    assert_eq!(job.imported, 1);
+    assert_eq!(job.skipped, 1);
+
+    let media = paths.media_dir().join("source");
+    assert!(media.join("Legenda").join("01 - song.wav").is_file());
+    assert!(media.join("Legenda").join("02 - song.wav").is_file());
+    assert!(!media.join("Legenda_2").exists(), "нумерованная копия не нужна");
 }
 
 #[tokio::test]
