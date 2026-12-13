@@ -6,7 +6,8 @@
 - Пользователь задаёт в настройках **целевой уровень (коэффициент)** и **поправку (preamp)**;
   итоговая громкость трека считается от измеренной громкости самого трека.
 - Поведение по мотивам VLC ReplayGain:
-  - режим `Off | Track | Album`;
+  - режимы `Track | Album | Playlist`, выбираемые автоматически по контексту
+    воспроизведения (§10); вкл/выкл — в настройках;
   - целевой уровень (в VLC это «Default gain», по умолчанию 89 dB SPL ≈ −18 LUFS);
   - preamp — пользовательский коэффициент в dB;
   - защита от клиппинга («Avoid clipping» / peak protection).
@@ -98,7 +99,7 @@ norm_gain = 10^(gain_db / 20)
 | localStorage | settings API | Значение |
 |---|---|---|
 | `audify.player.normalize.enabled` | `player.normalize.enabled` | `1`/`0` |
-| `audify.player.normalize.mode` | `player.normalize.mode` | `track`/`album` (фаза 2) |
+| `audify.player.normalize.mode` | `player.normalize.mode` | не используется: режим выводится из контекста воспроизведения (§10); ключ остаётся в localStorage, но игнорируется |
 | `audify.player.normalize.target` | `player.normalize.target` | целевой уровень, LUFS |
 | `audify.player.normalize.preamp` | `player.normalize.preamp` | коэффициент, dB |
 | `audify.player.normalize.avoidClipping` | `player.normalize.avoid_clipping` | `1`/`0` |
@@ -117,7 +118,8 @@ norm_gain = 10^(gain_db / 20)
 Новая вкладка «Звук» на `/settings` (рядом с «Общая»/«Метаданные»):
 
 - переключатель «Нормализация громкости»;
-- селект режима: «По треку» (MVP), позже «По альбому»;
+- справочная строка режима: «Режим выбирается автоматически: по треку / по альбому /
+  по плейлисту — по тому, что запущено» (§10), вместо селекта режима;
 - слайдер «Целевой уровень», LUFS (`−23…−14`, подпись «тише ← → громче»);
 - слайдер «Коэффициент (preamp)», dB (`−12…+12`);
 - переключатель «Защита от клиппинга»;
@@ -141,7 +143,7 @@ norm_gain = 10^(gain_db / 20)
 
 ```rust
 pub normalize_enabled: RwSignal<bool>,
-pub normalize_mode: RwSignal<NormalizeMode>,   // Track | Album
+pub normalize_mode: RwSignal<NormalizeMode>,   // Track | Album | Playlist — выводится из контекста (§10), не персистится
 pub normalize_target_lufs: RwSignal<f64>,
 pub normalize_preamp_db: RwSignal<f64>,
 pub normalize_avoid_clipping: RwSignal<bool>,
@@ -216,7 +218,7 @@ Cargo: в `[workspace.dependencies].web-sys.features` добавить
       AND t.album_id IS NOT NULL) AS album_loudness_lufs
   ```
 - В расчёте `track_lufs` выбирать `album_loudness_lufs` при `mode == Album`
-  (fallback на трек, если альбомной нет).
+  (fallback на среднее очереди, затем на уровень трека — §10).
 - Подпись в UI: «По альбому (одинаковая поправка на весь альбом)».
 
 ## 6. Точная защита от клиппинга (фаза 2)
@@ -247,6 +249,9 @@ Cargo: в `[workspace.dependencies].web-sys.features` добавить
 6. UI настроек: вкладка «Звук» + `PlaybackSection`, проброс `player` из `app.rs`.
 7. (Опционально) индикатор в `PlayerPanel`.
 8. Фаза 2: album mode, `sample_peak_dbfs` + миграция + версия анализа.
+9. Фаза 3: режим «по плейлисту» (включая умные подборки) и автоматический выбор
+   режима по контексту воспроизведения (§10); ручной селект режима из настроек
+   удаляется.
 
 ## 8. Тестирование и критерии приёмки
 
@@ -259,6 +264,15 @@ Cargo: в `[workspace.dependencies].web-sys.features` добавить
 - `model/tests/smart.rs`: трек из умной подборки несёт `loudness_lufs`;
 - `server/tests/api_router.rs`: `GET /api/tracks` отдаёт поле (проверка контракта);
 - сборка wasm: `cargo check -p app --target wasm32-unknown-unknown`.
+
+Фаза 3 (§10) добавляет:
+- `effective_mode`: `Album` → `Album`, `Playlist`/`Smart` → `Playlist`,
+  `Plain`/`Home`/`Artist` → `Track`;
+- `queue_loudness_lufs`: пустая очередь → `None`, все треки без анализа → `None`,
+  смешанный набор → среднее только по проанализированным, `NaN`/`inf` пропускаются;
+- `reference_lufs` для `Playlist` (среднее очереди, fallback на трек) и для `Album`
+  (БД → среднее очереди → трек);
+- регрессия: запуск с `QueueSource::Plain` даёт усиление как в track-режиме.
 
 Ручная проверка:
 - нормализация выключена → звук и поведение не отличаются от текущих;
@@ -289,3 +303,167 @@ Cargo: в `[workspace.dependencies].web-sys.features` добавить
   на большой библиотеке.
 - Не путать «коэффициент» и «целевой уровень» в UI: целевой уровень задаёт базу
   нормализации, preamp — общий сдвиг (аналог громкости, но в тракте нормализации).
+
+## 10. Нормализация по контексту: трек / альбом / плейлист (фаза 3)
+
+### 10.1 Идея
+
+Пользователь больше не выбирает режим в настройках: режим выводится из того, **что
+именно он запустил**. В плеере уже есть точный источник контекста — `QueueSource`
+(`app/src/state.rs`), который проставляется в `play_context()` на каждой из точек
+запуска (карточки, страницы альбома/артиста/плейлиста, умные подборки, «Недавние»,
+таблица треков).
+
+| `QueueSource` | Режим | Опорный уровень |
+|---|---|---|
+| `Album(id)` | Album | `TrackView.album_loudness_lufs` (среднее по альбому из БД) → среднее очереди → уровень трека |
+| `Playlist(id)` | Playlist | среднее `loudness_lufs` по исходной очереди → уровень трека |
+| `Smart(key)` | Playlist | среднее `loudness_lufs` по исходной очереди → уровень трека |
+| `Plain`, `Home`, `Artist(id)` | Track | `TrackView.loudness_lufs` самого трека |
+
+`Home` намеренно попадает в Track: полка «Недавних»/карточки — смешанный набор, у
+него нет осмысленного общего уровня. `Artist` тоже Track: пользователь просил
+плейлист/альбом/трек; расширение до «среднего по артисту» — отдельная ветка match,
+если понадобится.
+
+### 10.2 Почему среднее плейлиста считается на клиенте
+
+- Очередь уже содержит **все** треки плейлиста или сгенерированной умной подборки:
+  `PlayerState.queue` и `original_queue` (порядок до шафла) заполняются в
+  `play_context()` теми же `Vec<TrackView>`, что пришли с сервера.
+- Среднее — O(n) по уже загруженным данным; серверных изменений, миграций и новых
+  эндпоинтов не нужно.
+- Умные подборки генерируются на лету (пресет + сид, `model/src/smart`), «среднего
+  по умному плейлисту» в БД нет и быть не может — клиентское среднее единственный
+  корректный вариант.
+- Опорный уровень считается по `original_queue`, а не по `queue`: шафл меняет только
+  порядок, набор треков тот же, среднее не «прыгает» при включении перемешивания.
+- Плейлист, который пользователь правит во время воспроизведения, не пересчитывает
+  уже звучащую очередь — опорный уровень привязан к набору, который реально запущен.
+
+### 10.3 Формула и семантика
+
+Опорный уровень подставляется в уже существующую формулу:
+
+```
+ref_lufs  = reference_lufs(mode, track_lufs, album_lufs, queue_lufs)
+gain_db   = clamp(target_lufs - ref_lufs + preamp_db, -24, +24)
+gain_db   = min(gain_db, -1.0 - peak_dbfs)     // только при avoid_clipping
+```
+
+Семантика Playlist — как у album-режима ReplayGain: **одна и та же поправка на весь
+плейлист**, внутренняя динамика подборки сохраняется (тихий интерлюд остаётся тише
+соседей). Альтернатива «каждый трек к среднему плейлиста» (`gain = queue_mean -
+track_lufs`) фактически дублирует track-режим с плавающей целью и не даёт
+предсказуемого общего уровня — не выбираем; в заметках оставляем как возможный
+будущий тумблер.
+
+### 10.4 Чистые функции (`app/src/state.rs`)
+
+```rust
+/// Режим по контексту запуска (plan §10): альбом → Album, плейлист/умная
+/// подборка → Playlist, всё остальное → Track.
+pub fn effective_mode(source: &QueueSource) -> NormalizeMode;
+
+/// Средняя громкость проанализированных треков набора. None — если анализа
+/// нет ни у одного трека; NaN/inf пропускаются.
+pub fn queue_loudness_lufs(tracks: &[TrackView]) -> Option<f64>;
+
+/// Опорный уровень для режима с fallback'ами (расширяет существующую
+/// reference_lufs: появляется Playlist и среднее очереди для Album).
+pub fn reference_lufs(
+    mode: NormalizeMode,
+    track_lufs: Option<f64>,
+    album_loudness_lufs: Option<f64>,
+    queue_loudness_lufs: Option<f64>,
+) -> Option<f64>;
+```
+
+`reference_lufs` становится:
+
+```rust
+match mode {
+    NormalizeMode::Track => track_lufs,
+    NormalizeMode::Album => album_loudness_lufs.or(queue_loudness_lufs).or(track_lufs),
+    NormalizeMode::Playlist => queue_loudness_lufs.or(track_lufs),
+}
+```
+
+### 10.5 `apply_normalization()`
+
+- вместо `self.normalize_mode.get_untracked()` — `effective_mode(&self.context_source.get_untracked())`;
+- среднее очереди: `queue_loudness_lufs(&self.original_queue.get_untracked())`;
+- остальное без изменений: peak-cap и лимитер работают для всех режимов одинаково.
+- В эффекте из `install()` (сейчас трекается только `current()`) добавить трекинг
+  `context_source` и `original_queue`: смена контекста без смены трека должна
+  пересчитывать усиление. `load_and_play()` по-прежнему вызывает
+  `apply_normalization()` до `play()`, так что первый трек стартует с верным gain.
+
+### 10.6 Настройки: режима больше нет
+
+- `app/src/components/playback_settings.rs`: убрать `<select>` режима; на его месте
+  справочная строка «Режим выбирается автоматически: по треку / по альбому / по
+  плейлисту — в зависимости от того, что запущено» и, в статусе текущего трека,
+  фактический режим и опорный уровень:
+  «По плейлисту: средняя −14.2 LUFS — коррекция +2.1 дБ».
+- `app/src/state.rs`: удалить сигнал `normalize_mode`, `NORMALIZE_MODE_KEY`, разбор и
+  запись ключа в `new()`/`install()`/`persist()`/`get_settings()`, метод
+  `set_normalize_mode()`; `NormalizeMode::{parse, stored}` больше не нужны (тип
+  остаётся, но выводится из контекста). Старый ключ `player.normalize.mode` в
+  localStorage/settings игнорируется — миграция не нужна.
+- `NormalizeMode::Track` остаётся `Default` и единственным «безопасным» режимом.
+- Тест `mode_roundtrips_through_its_stored_form` заменяется тестами
+  `effective_mode`/`queue_loudness_lufs`.
+
+### 10.7 Файлы
+
+| Что | Где |
+|---|---|
+| Режим по контексту, среднее очереди, fallback'и | `app/src/state.rs` (`effective_mode`, `queue_loudness_lufs`, `reference_lufs`, `apply_normalization`, `install` effect) |
+| Удаление селекта режима + справочная строка | `app/src/components/playback_settings.rs` |
+| Удаление persisted-настройки режима | `app/src/state.rs` (`NORMALIZE_MODE_KEY`, `new`, `install`, `persist`, `get_settings`, `set_normalize_mode`) |
+| Источник контекста (уже есть) | `QueueSource` + `play_context` (`app/src/state.rs`), все вызывающие в `app/src/{components,pages}/*` |
+
+`model`/`server` не меняются: всё нужное (`loudness_lufs`, `album_loudness_lufs`,
+`TrackView` в очереди и в умных подборках) уже приходит с сервера.
+
+### 10.8 Тестирование и приёмка
+
+Автотесты (юнит, без DOM):
+- `effective_mode`: `Album` → Album; `Playlist`/`Smart` → Playlist; `Plain`/`Home`/
+  `Artist` → Track; `QueueSource::default()` → Track.
+- `queue_loudness_lufs`: пустой срез → `None`; все `None` → `None`; смешанный набор →
+  среднее только по проанализированным; `NaN`/`inf` в расчёт не попадают.
+- `reference_lufs`: для Playlist среднее очереди, без очереди — трек; для Album
+  приоритет БД, затем очередь, затем трек.
+- Регрессия: Album-контекст даёт тот же gain, что и раньше при `mode == Album`;
+  Plain-контекст — как track-режим.
+- Сборки: `cargo test -p app`, `cargo check -p app --target wasm32-unknown-unknown`;
+  `cargo test -p model`/`-p server` — без изменений, но прогнать для страховки.
+
+Ручная проверка:
+- запуск трека из таблицы библиотеки / поиска → корректируется по треку;
+- запуск альбома с карточки и со страницы → общая поправка на альбом;
+- запуск плейлиста и умной подборки → общая поправка на подборку;
+- шафл плейлиста не меняет усиление (среднее по исходному набору);
+- переключение с плейлиста на библиотеку (Plain) пересчитывает gain для того же трека;
+- плейлист без анализа играет без изменений, статус показывает «нет данных»;
+- в настройках нет выбора режима, статус показывает фактический режим;
+- старые настройки в localStorage переживают обновление (ключ режима просто игнорируется).
+
+### 10.9 Риски и примечания
+
+- Среднее считается по `loudness_lufs` — это уже усреднённая по 120-секундному окну
+  громкость; для плейлиста из треков с сильной внутренней динамикой опорный уровень
+  приблизительный, как и в ReplayGain. Это приемлемо.
+- В плейлисте с перемешанными «тихими» и «громкими» треками общая поправка сохраняет
+  разницу между ними (семантика album-режима). Если пользователи ждут именно
+  «каждый трек к среднему плейлиста» — это отдельный режим/тумблер, не ломающий
+  текущую формулу.
+- Context может быть выставлен до того, как очередь заполнена (сейчас `play_context`
+  пишет `original_queue` и `context_source` до `load_and_play`, так что порядок
+  безопасен); держать этот порядок при будущих правках.
+- Умная подборка может быть пустой/частично неполной (`не хватает анализа`) — среднее
+  по фактическому набору корректно деградирует до Track/None.
+- Скрытие старого ключа режима: пользователь, у которого когда-то стоял Album, после
+  обновления получит автоматический режим — это и есть целевое поведение.

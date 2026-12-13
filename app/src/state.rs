@@ -489,7 +489,6 @@ fn db_to_linear(db: f64) -> f64 {
 // ---------------------------------------------------------------------------
 
 const NORMALIZE_ENABLED_KEY: &str = "audify.player.normalize.enabled";
-const NORMALIZE_MODE_KEY: &str = "audify.player.normalize.mode";
 const NORMALIZE_TARGET_KEY: &str = "audify.player.normalize.target";
 const NORMALIZE_PREAMP_KEY: &str = "audify.player.normalize.preamp";
 const NORMALIZE_AVOID_CLIPPING_KEY: &str = "audify.player.normalize.avoidClipping";
@@ -506,32 +505,56 @@ pub const NORMALIZE_PREAMP_MAX: f64 = 12.0;
 pub const GAIN_MAX_DB: f64 = 24.0;
 pub const GAIN_MIN_DB: f64 = -24.0;
 
-/// Which measured loudness the correction is computed from (VLC's ReplayGain
-/// mode). Only [`NormalizeMode::Track`] is wired up in the MVP; `Album` lands
-/// with the album-loudness column (plan §5, phase 2).
+/// Which loudness the correction is computed from. The mode is not a setting:
+/// it follows what the user launched (plan §10).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub enum NormalizeMode {
-    /// Per-track loudness (`track_analysis.loudness_lufs`).
+    /// The track's own `loudness_lufs`.
     #[default]
     Track,
-    /// Album loudness — the same correction for every track of an album.
+    /// The album's mean — the same correction for every track of an album.
     Album,
+    /// The queue's mean — a playlist or a smart playlist the user launched.
+    Playlist,
 }
 
 impl NormalizeMode {
-    fn stored(self) -> &'static str {
+    /// Human-readable name for the UI status line (plan §10.6).
+    pub fn label(self) -> &'static str {
         match self {
-            NormalizeMode::Track => "track",
-            NormalizeMode::Album => "album",
+            NormalizeMode::Track => "По треку",
+            NormalizeMode::Album => "По альбому",
+            NormalizeMode::Playlist => "По плейлисту",
         }
     }
+}
 
-    pub fn parse(value: &str) -> Self {
-        match value {
-            "album" => NormalizeMode::Album,
-            _ => NormalizeMode::Track,
-        }
+/// The mode normalization applies to a launch (plan §10): an album is corrected
+/// as a whole, a playlist or a smart playlist as a whole, everything else
+/// (library tables, the home shelves, an artist) track by track.
+pub fn effective_mode(source: &QueueSource) -> NormalizeMode {
+    match source {
+        QueueSource::Album(_) => NormalizeMode::Album,
+        QueueSource::Playlist(_) | QueueSource::Smart(_) => NormalizeMode::Playlist,
+        QueueSource::Plain | QueueSource::Artist(_) | QueueSource::Home => NormalizeMode::Track,
     }
+}
+
+/// The mean measured loudness of a queue (plan §10.2) — the reference for
+/// playlist and smart-playlist normalization. Only measured tracks count; an
+/// empty or fully unmeasured queue is `None`, and the caller falls back to the
+/// track's own level.
+pub fn queue_loudness_lufs(tracks: &[TrackView]) -> Option<f64> {
+    let values: Vec<f64> = tracks
+        .iter()
+        .filter_map(|t| t.loudness_lufs)
+        .filter(|v| v.is_finite())
+        .collect();
+    if values.is_empty() {
+        return None;
+    }
+    let mean = values.iter().sum::<f64>() / values.len() as f64;
+    mean.is_finite().then_some(mean)
 }
 
 fn clamp_normalize_target(lufs: f64) -> f64 {
@@ -566,17 +589,20 @@ fn parse_normalize_preamp(raw: &str) -> Option<f64> {
 /// sample peak is supplied (phase 2), the boost is additionally capped so the
 /// peak stays at or below −1 dBFS; the limiter in the audio graph remains the
 /// final safety net. Pure so it can be unit-tested without a browser.
-/// The loudness the normalization corrects *towards*: album mode targets the
-/// album mean, falling back to the track's own level when the album was
-/// never analyzed (plan §5). Pure so it can be unit-tested.
+/// The loudness the normalization corrects *towards* (plan §10): the album
+/// mean, the queue mean (playlists and smart playlists), or the track itself —
+/// each falling back to the next measured level when it is missing. Pure and
+/// unit-testable.
 pub fn reference_lufs(
     mode: NormalizeMode,
     track_lufs: Option<f64>,
     album_loudness_lufs: Option<f64>,
+    queue_loudness_lufs: Option<f64>,
 ) -> Option<f64> {
     match mode {
-        NormalizeMode::Album => album_loudness_lufs.or(track_lufs),
         NormalizeMode::Track => track_lufs,
+        NormalizeMode::Album => album_loudness_lufs.or(queue_loudness_lufs).or(track_lufs),
+        NormalizeMode::Playlist => queue_loudness_lufs.or(track_lufs),
     }
 }
 
@@ -625,7 +651,6 @@ pub struct PlayerState {
     /// default; when on, every track is corrected towards the target level
     /// using its measured `loudness_lufs`.
     pub normalize_enabled: RwSignal<bool>,
-    pub normalize_mode: RwSignal<NormalizeMode>,
     pub normalize_target_lufs: RwSignal<f64>,
     pub normalize_preamp_db: RwSignal<f64>,
     pub normalize_avoid_clipping: RwSignal<bool>,
@@ -691,11 +716,6 @@ impl PlayerState {
             LocalStorage::get(EQ_BANDS_KEY).unwrap_or([0.0; 10]).map(clamp_eq_db);
         // Normalization settings, validated like the EQ ones.
         let normalize_enabled: bool = LocalStorage::get(NORMALIZE_ENABLED_KEY).unwrap_or(false);
-        let normalize_mode: NormalizeMode =
-            match LocalStorage::get::<String>(NORMALIZE_MODE_KEY).ok().as_deref() {
-                Some("album") => NormalizeMode::Album,
-                _ => NormalizeMode::Track,
-            };
         let normalize_target_lufs: f64 = LocalStorage::get(NORMALIZE_TARGET_KEY)
             .map(clamp_normalize_target)
             .unwrap_or(NORMALIZE_TARGET_LUFS);
@@ -735,7 +755,6 @@ impl PlayerState {
             eq_preamp_db: RwSignal::new(eq_preamp_db),
             eq_gains_db: RwSignal::new(eq_gains_db),
             normalize_enabled: RwSignal::new(normalize_enabled),
-            normalize_mode: RwSignal::new(normalize_mode),
             normalize_target_lufs: RwSignal::new(normalize_target_lufs),
             normalize_preamp_db: RwSignal::new(normalize_preamp_db),
             normalize_avoid_clipping: RwSignal::new(normalize_avoid_clipping),
@@ -762,13 +781,16 @@ impl PlayerState {
         }
         let _ = self.toasts.set(toasts);
 
-        // Re-apply the normalization gain whenever the current track changes:
-        // reading the shared memo below is the only tracked dependency, so the
-        // effect re-runs on `queue`/`index` updates and nothing else.
+        // Re-apply the normalization gain whenever the current track *or the
+        // launch context* changes: a playlist launch corrects towards the queue
+        // mean, a track launch towards the track's own level (plan §10). The
+        // three reads below are what keeps the effect re-running.
         {
             let st = Arc::clone(&self);
             Effect::new(move |_| {
                 let _ = st.current().get();
+                let _ = st.context_source.get();
+                let _ = st.original_queue.get();
                 st.apply_normalization();
             });
         }
@@ -854,9 +876,6 @@ impl PlayerState {
                 if let Some(enabled) = map.get("player.normalize.enabled") {
                     st.normalize_enabled.set(enabled == "1");
                 }
-                if let Some(mode) = map.get("player.normalize.mode") {
-                    st.normalize_mode.set(NormalizeMode::parse(mode));
-                }
                 if let Some(v) =
                     map.get("player.normalize.target").and_then(|v| parse_normalize_target(v))
                 {
@@ -892,7 +911,6 @@ impl PlayerState {
         let _ = LocalStorage::set(EQ_PREAMP_KEY, self.eq_preamp_db.get());
         let _ = LocalStorage::set(EQ_BANDS_KEY, self.eq_gains_db.get());
         let _ = LocalStorage::set(NORMALIZE_ENABLED_KEY, self.normalize_enabled.get());
-        let _ = LocalStorage::set(NORMALIZE_MODE_KEY, self.normalize_mode.get().stored());
         let _ = LocalStorage::set(NORMALIZE_TARGET_KEY, self.normalize_target_lufs.get());
         let _ = LocalStorage::set(NORMALIZE_PREAMP_KEY, self.normalize_preamp_db.get());
         let _ = LocalStorage::set(NORMALIZE_AVOID_CLIPPING_KEY, self.normalize_avoid_clipping.get());
@@ -918,7 +936,6 @@ impl PlayerState {
             "player.normalize.enabled".to_string(),
             if self.normalize_enabled.get() { "1" } else { "0" }.to_string(),
         );
-        map.insert("player.normalize.mode".to_string(), self.normalize_mode.get().stored().to_string());
         map.insert(
             "player.normalize.target".to_string(),
             format!("{}", self.normalize_target_lufs.get()),
@@ -1283,14 +1300,6 @@ impl PlayerState {
         self.persist();
     }
 
-    pub fn set_normalize_mode(&self, mode: NormalizeMode) {
-        self.normalize_mode.set(mode);
-        // Phase 1: album mode still uses the track-level gain until the
-        // album loudness column lands (plan §5, phase 2).
-        self.apply_normalization();
-        self.persist();
-    }
-
     pub fn set_normalize_target(&self, lufs: f64) {
         self.normalize_target_lufs.set(clamp_normalize_target(lufs));
         self.apply_normalization();
@@ -1308,6 +1317,29 @@ impl PlayerState {
         self.normalize_avoid_clipping.set(on);
         self.apply_normalization();
         self.persist();
+    }
+
+    /// The mode normalization is applying right now — derived from what the
+    /// user launched, never from a setting (plan §10.6).
+    pub fn normalize_effective_mode(&self) -> NormalizeMode {
+        effective_mode(&self.context_source.get())
+    }
+
+    /// The loudness the current track is corrected towards (plan §10.4): the
+    /// album mean, the queue mean, or the track's own level. For the settings
+    /// status line; `None` when nothing has been measured yet.
+    pub fn normalize_reference_lufs(&self) -> Option<f64> {
+        let track = self.current().get();
+        let (track_lufs, album_lufs) = match &track {
+            Some(t) => (t.loudness_lufs, t.album_loudness_lufs),
+            None => (None, None),
+        };
+        reference_lufs(
+            self.normalize_effective_mode(),
+            track_lufs,
+            album_lufs,
+            queue_loudness_lufs(&self.original_queue.get()),
+        )
     }
 
     /// Builds the Web Audio graph on a playback gesture / setting change when
@@ -1436,10 +1468,11 @@ impl PlayerState {
     /// Pushes the normalization state into the graph. Off, without analysis,
     /// or without a graph means neutral: gain 1.0 and a neutral limiter.
     ///
-    /// Album mode targets the album's mean loudness, falling back to the
-    /// track's own level when the album was never analyzed (plan §5). The
-    /// measured sample peak caps the boost while clip protection is on
-    /// (plan §6); the limiter stays armed as the final backstop.
+    /// The mode follows the launch context (plan §10): the album mean, the
+    /// queue mean (playlists and smart playlists), or the track itself, each
+    /// falling back to the next measured level. The measured sample peak caps
+    /// the boost while clip protection is on (plan §6); the limiter stays armed
+    /// as the final backstop.
     fn apply_normalization(&self) {
         let Some(gain_node) = self.norm_gain.get() else {
             self.norm_gain_db.set(None);
@@ -1447,12 +1480,18 @@ impl PlayerState {
         };
         let enabled = self.normalize_enabled.get_untracked();
         let avoid_clipping = self.normalize_avoid_clipping.get_untracked();
-        let mode = self.normalize_mode.get_untracked();
+        let mode = effective_mode(&self.context_source.get_untracked());
+        let queue_lufs = queue_loudness_lufs(&self.original_queue.get_untracked());
         let gain_db = enabled
             .then(|| self.current().get_untracked())
             .flatten()
             .and_then(|track| {
-                let lufs = reference_lufs(mode, track.loudness_lufs, track.album_loudness_lufs);
+                let lufs = reference_lufs(
+                    mode,
+                    track.loudness_lufs,
+                    track.album_loudness_lufs,
+                    queue_lufs,
+                );
                 normalize_gain_db(
                     self.normalize_target_lufs.get_untracked(),
                     lufs,
@@ -2557,35 +2596,99 @@ mod normalize_tests {
         assert_eq!(parse_normalize_target("-16.5"), Some(-16.5));
     }
 
+    /// A minimal `TrackView` with only the measured loudness set.
+    fn view(loudness: Option<f64>) -> TrackView {
+        TrackView {
+            id: 1,
+            title: "t".to_string(),
+            artist_id: 1,
+            artist_name: "a".to_string(),
+            album_id: None,
+            album_title: None,
+            duration_ms: 1,
+            track_no: None,
+            disc_no: None,
+            play_count: 0,
+            added_at: String::new(),
+            metadata_status: None,
+            loudness_lufs: loudness,
+            sample_peak_dbfs: None,
+            album_loudness_lufs: None,
+        }
+    }
+
     #[test]
-    fn mode_roundtrips_through_its_stored_form() {
-        assert_eq!(NormalizeMode::parse(NormalizeMode::Track.stored()), NormalizeMode::Track);
-        assert_eq!(NormalizeMode::parse(NormalizeMode::Album.stored()), NormalizeMode::Album);
-        assert_eq!(NormalizeMode::parse("nonsense"), NormalizeMode::Track);
+    fn effective_mode_follows_the_launch_context() {
+        // Plan §10: the mode is derived from what the user launched.
+        assert_eq!(effective_mode(&QueueSource::Album(7)), NormalizeMode::Album);
+        assert_eq!(effective_mode(&QueueSource::Playlist(7)), NormalizeMode::Playlist);
+        assert_eq!(effective_mode(&QueueSource::Smart("recent".into())), NormalizeMode::Playlist);
+        assert_eq!(effective_mode(&QueueSource::Plain), NormalizeMode::Track);
+        assert_eq!(effective_mode(&QueueSource::Artist(7)), NormalizeMode::Track);
+        assert_eq!(effective_mode(&QueueSource::Home), NormalizeMode::Track);
+        assert_eq!(effective_mode(&QueueSource::default()), NormalizeMode::Track);
         assert_eq!(NormalizeMode::default(), NormalizeMode::Track);
     }
 
     #[test]
-    fn album_mode_targets_the_album_mean_with_a_track_fallback() {
-        // Album mode: the album mean is the reference…
+    fn queue_loudness_averages_only_the_measured_tracks() {
+        // Empty queue and fully unmeasured queues have no mean.
+        assert_eq!(queue_loudness_lufs(&[]), None);
+        assert_eq!(queue_loudness_lufs(&[view(None), view(None)]), None);
+        // Only the measured tracks count.
         assert_eq!(
-            reference_lufs(NormalizeMode::Album, Some(-12.0), Some(-9.5)),
-            Some(-9.5)
+            queue_loudness_lufs(&[view(Some(-20.0)), view(None), view(Some(-14.0))]),
+            Some(-17.0)
         );
-        // …falling back to the track's own level when the album is unanalyzed.
-        assert_eq!(reference_lufs(NormalizeMode::Album, None, Some(-9.5)), Some(-9.5));
-        assert_eq!(reference_lufs(NormalizeMode::Album, Some(-12.0), None), Some(-12.0));
-        assert_eq!(reference_lufs(NormalizeMode::Album, None, None), None);
-        // Track mode ignores the album level entirely.
-        assert_eq!(reference_lufs(NormalizeMode::Track, Some(-12.0), Some(-9.5)), Some(-12.0));
-        assert_eq!(reference_lufs(NormalizeMode::Track, None, Some(-9.5)), None);
+        // NaN/inf never enter the mean.
+        assert_eq!(queue_loudness_lufs(&[view(Some(f64::NAN)), view(Some(-16.0))]), Some(-16.0));
+        assert_eq!(
+            queue_loudness_lufs(&[view(Some(f64::NAN)), view(Some(f64::INFINITY))]),
+            None
+        );
     }
 
     #[test]
-    fn album_reference_feeds_the_gain_formula() {
+    fn album_mode_targets_the_album_mean_with_fallbacks() {
+        // Album mode: the album mean is the reference…
+        assert_eq!(
+            reference_lufs(NormalizeMode::Album, Some(-12.0), Some(-9.5), None),
+            Some(-9.5)
+        );
+        // …then the queue mean when the album is unanalyzed, then the track.
+        assert_eq!(
+            reference_lufs(NormalizeMode::Album, None, None, Some(-17.0)),
+            Some(-17.0)
+        );
+        assert_eq!(reference_lufs(NormalizeMode::Album, Some(-12.0), None, None), Some(-12.0));
+        assert_eq!(reference_lufs(NormalizeMode::Album, None, None, None), None);
+        // Track mode ignores both means entirely.
+        assert_eq!(
+            reference_lufs(NormalizeMode::Track, Some(-12.0), Some(-9.5), Some(-17.0)),
+            Some(-12.0)
+        );
+    }
+
+    #[test]
+    fn playlist_mode_targets_the_queue_mean_with_a_track_fallback() {
+        // The queue mean is the reference…
+        assert_eq!(
+            reference_lufs(NormalizeMode::Playlist, Some(-20.0), None, Some(-17.0)),
+            Some(-17.0)
+        );
+        // …falling back to the track's own level when nothing was measured.
+        assert_eq!(reference_lufs(NormalizeMode::Playlist, Some(-12.0), None, None), Some(-12.0));
+        assert_eq!(reference_lufs(NormalizeMode::Playlist, None, None, None), None);
+    }
+
+    #[test]
+    fn reference_feeds_the_gain_formula() {
         // Track at -20 LUFS inside a -25 LUFS album: album mode corrects the
         // album's offset, not the track's own deviation.
-        let lufs = reference_lufs(NormalizeMode::Album, Some(-20.0), Some(-25.0));
+        let lufs = reference_lufs(NormalizeMode::Album, Some(-20.0), Some(-25.0), None);
+        assert_eq!(normalize_gain_db(-18.0, lufs, 0.0, None), Some(7.0));
+        // Playlist mode drives the same formula from the queue mean.
+        let lufs = reference_lufs(NormalizeMode::Playlist, Some(-20.0), None, Some(-25.0));
         assert_eq!(normalize_gain_db(-18.0, lufs, 0.0, None), Some(7.0));
     }
 }

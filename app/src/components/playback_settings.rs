@@ -1,15 +1,16 @@
 //! The «Звук» settings section: volume normalization (ReplayGain-style, plan
-//! `doc/volume-normalization-plan.md`). On/off toggle, mode select, target
-//! level and preamp sliders, clipping protection and a live status line for
-//! the current track. All state lives in [`PlayerState`]; this component only
-//! renders it.
+//! `doc/volume-normalization-plan.md`). On/off toggle, target level and preamp
+//! sliders, clipping protection, a live status line for the current track and
+//! a note on how the mode is chosen (plan §10 — it follows what the user
+//! launched, so there is no mode select here). All state lives in
+//! [`PlayerState`]; this component only renders it.
 
 use std::sync::Arc;
 
 use leptos::prelude::*;
 use wasm_bindgen::JsCast;
 
-use crate::state::{NormalizeMode, PlayerState, NORMALIZE_PREAMP_MAX, NORMALIZE_PREAMP_MIN,
+use crate::state::{PlayerState, NORMALIZE_PREAMP_MAX, NORMALIZE_PREAMP_MIN,
                     NORMALIZE_TARGET_MAX, NORMALIZE_TARGET_MIN};
 
 /// Reads a numeric value out of a range-input event.
@@ -22,24 +23,15 @@ fn input_value(e: web_sys::Event) -> Option<f64> {
 #[component]
 pub fn NormalizationSection(player: Arc<PlayerState>) -> impl IntoView {
     let enabled = player.normalize_enabled;
-    let mode = player.normalize_mode;
     let target = player.normalize_target_lufs;
     let preamp = player.normalize_preamp_db;
     let avoid_clipping = player.normalize_avoid_clipping;
 
     let toggle_player = player.clone();
     let clipping_player = player.clone();
-    let mode_player = player.clone();
     let target_player = player.clone();
     let preamp_player = player.clone();
 
-    let on_mode_change = move |e: web_sys::Event| {
-        let Some(target) = e.target() else { return };
-        let Ok(select) = target.dyn_into::<web_sys::HtmlSelectElement>() else {
-            return;
-        };
-        mode_player.set_normalize_mode(NormalizeMode::parse(&select.value()));
-    };
     let on_target = move |e: web_sys::Event| {
         if let Some(lufs) = input_value(e) {
             target_player.set_normalize_target(lufs);
@@ -72,26 +64,9 @@ pub fn NormalizationSection(player: Arc<PlayerState>) -> impl IntoView {
             </div>
 
             <div class="mt-4 flex flex-col gap-5">
-                <label class="flex items-center justify-between gap-4">
-                    <span class="text-sm text-ink">"Режим"</span>
-                    <select
-                        class="rounded-lg border border-line bg-surface px-2.5 py-1.5 text-sm text-ink"
-                        on:change=on_mode_change
-                    >
-                        <option
-                            value="track"
-                            selected=move || mode.get() == NormalizeMode::Track
-                        >
-                            {"По треку"}
-                        </option>
-                        <option
-                            value="album"
-                            selected=move || mode.get() == NormalizeMode::Album
-                        >
-                            {"По альбому"}
-                        </option>
-                    </select>
-                </label>
+                <p class="text-xs text-ink-muted">
+                    "Режим выбирается автоматически: по альбому, по плейлисту (включая умные подборки) или по треку — в зависимости от того, что запущено."
+                </p>
 
                 <div class="flex flex-col gap-1">
                     <div class="flex items-center justify-between">
@@ -160,24 +135,37 @@ pub fn NormalizationSection(player: Arc<PlayerState>) -> impl IntoView {
     }
 }
 
-/// The live status line: the current track's measured loudness and the gain
-/// the player applies to it right now.
+/// The live status line: the effective mode (derived from what the user
+/// launched, plan §10.6), the reference level the current track is corrected
+/// towards, and the gain being applied right now.
 #[component]
 fn NormalizationStatus(player: Arc<PlayerState>) -> impl IntoView {
     let gain = player.norm_gain_db;
-    let current = player.current();
 
     view! {
         <p class="text-xs text-ink-muted">
-            {move || match current.get() {
-                Some(track) => match gain.get() {
-                    Some(db) => format!(
-                        "Текущий трек: {:.1} LUFS — коррекция {db:+.1} дБ",
-                        track.loudness_lufs.unwrap_or_default(),
-                    ),
-                    None => "Текущий трек: нет данных анализа громкости — без коррекции".to_string(),
-                },
-                None => "Нормализация применится к следующему треку с анализом громкости.".to_string(),
+            {move || {
+                // The reads below are what keeps the line in sync with the
+                // current track and the launch context (plan §10).
+                let mode = player.normalize_effective_mode();
+                let reference = player.normalize_reference_lufs();
+                match gain.get() {
+                    Some(db) => match reference {
+                        Some(lufs) => format!(
+                            "{}: опорный уровень {:.1} LUFS — коррекция {:+.1} дБ",
+                            mode.label(),
+                            lufs,
+                            db,
+                        ),
+                        None => {
+                            "Текущий трек: нет данных анализа громкости — без коррекции".to_string()
+                        }
+                    },
+                    None => {
+                        "Нормализация применится к следующему треку с анализом громкости."
+                            .to_string()
+                    }
+                }
             }}
         </p>
     }
