@@ -171,6 +171,13 @@ async fn search_finds_tracks_artists_albums() {
     assert_eq!(results.tracks.len(), 1);
     assert_eq!(results.tracks[0].title, "Поезд в огне");
 
+    // Начало слова в названии тоже находится: FTS-токены идут с префикс-звёздочкой.
+    let results = repo::library::search(&pool, "поезд в ог", 20).await.unwrap();
+    assert_eq!(results.tracks.len(), 1);
+    // Регистр не важен.
+    let results = repo::library::search(&pool, "ПОЕЗД В ОГН", 20).await.unwrap();
+    assert_eq!(results.tracks.len(), 1);
+
     let results = repo::library::search(&pool, "Тараканы", 20).await.unwrap();
     assert_eq!(results.artists.len(), 1);
 

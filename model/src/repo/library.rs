@@ -11,11 +11,13 @@ use crate::{
 };
 
 /// Escapes a user query into a safe FTS5 `MATCH` expression: every token becomes a
-/// double-quoted phrase, so quotes and operators in the input can never break the
-/// query syntax. Tokens are AND-ed together.
+/// double-quoted phrase with a trailing `*`, so quotes and operators in the input
+/// can never break the query syntax. The `*` makes each token a prefix query —
+/// typing a part of a title ("по…") still finds the track, the way LIKE search
+/// already does for artists and albums. Tokens are AND-ed together.
 pub fn build_fts_query(q: &str) -> String {
     q.split_whitespace()
-        .map(|token| format!("\"{}\"", token.replace('"', "\"\"")))
+        .map(|token| format!("\"{}\"*", token.replace('"', "\"\"")))
         .collect::<Vec<_>>()
         .join(" ")
 }
