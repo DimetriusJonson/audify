@@ -484,6 +484,119 @@ fn db_to_linear(db: f64) -> f64 {
     10f64.powf(db / 20.0)
 }
 
+// ---------------------------------------------------------------------------
+// Volume normalization (ReplayGain-style, plan `doc/volume-normalization-plan.md`)
+// ---------------------------------------------------------------------------
+
+const NORMALIZE_ENABLED_KEY: &str = "audify.player.normalize.enabled";
+const NORMALIZE_MODE_KEY: &str = "audify.player.normalize.mode";
+const NORMALIZE_TARGET_KEY: &str = "audify.player.normalize.target";
+const NORMALIZE_PREAMP_KEY: &str = "audify.player.normalize.preamp";
+const NORMALIZE_AVOID_CLIPPING_KEY: &str = "audify.player.normalize.avoidClipping";
+
+/// The normalization reference level (the ReplayGain «89 dB SPL» analogue).
+pub const NORMALIZE_TARGET_LUFS: f64 = -18.0;
+/// Slider range for the target level, in LUFS.
+pub const NORMALIZE_TARGET_MIN: f64 = -23.0;
+pub const NORMALIZE_TARGET_MAX: f64 = -14.0;
+/// Slider range for the preamp («коэффициент»), in dB.
+pub const NORMALIZE_PREAMP_MIN: f64 = -12.0;
+pub const NORMALIZE_PREAMP_MAX: f64 = 12.0;
+/// Fuse against extreme computed gains, in dB (plan §"Как это работает").
+pub const GAIN_MAX_DB: f64 = 24.0;
+pub const GAIN_MIN_DB: f64 = -24.0;
+
+/// Which measured loudness the correction is computed from (VLC's ReplayGain
+/// mode). Only [`NormalizeMode::Track`] is wired up in the MVP; `Album` lands
+/// with the album-loudness column (plan §5, phase 2).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum NormalizeMode {
+    /// Per-track loudness (`track_analysis.loudness_lufs`).
+    #[default]
+    Track,
+    /// Album loudness — the same correction for every track of an album.
+    Album,
+}
+
+impl NormalizeMode {
+    fn stored(self) -> &'static str {
+        match self {
+            NormalizeMode::Track => "track",
+            NormalizeMode::Album => "album",
+        }
+    }
+
+    pub fn parse(value: &str) -> Self {
+        match value {
+            "album" => NormalizeMode::Album,
+            _ => NormalizeMode::Track,
+        }
+    }
+}
+
+fn clamp_normalize_target(lufs: f64) -> f64 {
+    if lufs.is_finite() {
+        lufs.clamp(NORMALIZE_TARGET_MIN, NORMALIZE_TARGET_MAX)
+    } else {
+        NORMALIZE_TARGET_LUFS
+    }
+}
+
+fn clamp_normalize_preamp(db: f64) -> f64 {
+    if db.is_finite() { db.clamp(NORMALIZE_PREAMP_MIN, NORMALIZE_PREAMP_MAX) } else { 0.0 }
+}
+
+/// Parses a persisted/settings-mirrored target level; rejects non-finite
+/// values (same contract as [`parse_eq_preamp`]).
+fn parse_normalize_target(raw: &str) -> Option<f64> {
+    let v = raw.parse::<f64>().ok()?;
+    v.is_finite().then(|| clamp_normalize_target(v))
+}
+
+/// Parses a persisted/settings-mirrored preamp value, in dB.
+fn parse_normalize_preamp(raw: &str) -> Option<f64> {
+    let v = raw.parse::<f64>().ok()?;
+    v.is_finite().then(|| clamp_normalize_preamp(v))
+}
+
+/// The normalization gain (in dB) for one track, or `None` when the track has
+/// no measured loudness — the player then leaves it untouched.
+///
+/// `gain = target − track + preamp`, fused to ±`GAIN_MAX_DB`. When a measured
+/// sample peak is supplied (phase 2), the boost is additionally capped so the
+/// peak stays at or below −1 dBFS; the limiter in the audio graph remains the
+/// final safety net. Pure so it can be unit-tested without a browser.
+/// The loudness the normalization corrects *towards*: album mode targets the
+/// album mean, falling back to the track's own level when the album was
+/// never analyzed (plan §5). Pure so it can be unit-tested.
+pub fn reference_lufs(
+    mode: NormalizeMode,
+    track_lufs: Option<f64>,
+    album_loudness_lufs: Option<f64>,
+) -> Option<f64> {
+    match mode {
+        NormalizeMode::Album => album_loudness_lufs.or(track_lufs),
+        NormalizeMode::Track => track_lufs,
+    }
+}
+
+pub fn normalize_gain_db(
+    target_lufs: f64,
+    track_lufs: Option<f64>,
+    preamp_db: f64,
+    peak_dbfs: Option<f64>,
+) -> Option<f64> {
+    let track_lufs = track_lufs.filter(|v| v.is_finite())?;
+    let target = if target_lufs.is_finite() { target_lufs } else { 0.0 };
+    let preamp = if preamp_db.is_finite() { preamp_db } else { 0.0 };
+    let gain = target - track_lufs + preamp;
+    let gain = match peak_dbfs.filter(|v| v.is_finite()) {
+        Some(peak) => gain.min(-1.0 - peak),
+        None => gain,
+    };
+    Some(gain.clamp(GAIN_MIN_DB, GAIN_MAX_DB))
+}
+
 pub struct PlayerState {
     pub queue: RwSignal<Vec<TrackView>>,
     /// The queue in its natural order, kept so shuffle can be turned off again.
@@ -508,6 +621,18 @@ pub struct PlayerState {
     pub eq_preset: RwSignal<String>,
     pub eq_preamp_db: RwSignal<f64>,
     pub eq_gains_db: RwSignal<[f64; 10]>,
+    /// Volume normalization (plan `doc/volume-normalization-plan.md`): off by
+    /// default; when on, every track is corrected towards the target level
+    /// using its measured `loudness_lufs`.
+    pub normalize_enabled: RwSignal<bool>,
+    pub normalize_mode: RwSignal<NormalizeMode>,
+    pub normalize_target_lufs: RwSignal<f64>,
+    pub normalize_preamp_db: RwSignal<f64>,
+    pub normalize_avoid_clipping: RwSignal<bool>,
+    /// The gain currently applied to the playing track, in dB (`None` when
+    /// normalization is off, unavailable, or there is no analysis yet) — for
+    /// the settings UI status line.
+    pub norm_gain_db: RwSignal<Option<f64>>,
     /// The Web Audio graph, built lazily exactly once (a
     /// `MediaElementAudioSourceNode` can only be created per element). All
     /// `None` when Web Audio is unavailable — the element then plays directly.
@@ -515,6 +640,10 @@ pub struct PlayerState {
     eq_source: OnceLock<SendWrapper<web_sys::MediaElementAudioSourceNode>>,
     eq_preamp: OnceLock<SendWrapper<web_sys::GainNode>>,
     eq_filters: OnceLock<SendWrapper<Vec<web_sys::BiquadFilterNode>>>,
+    /// Normalization nodes, ahead of the EQ ones in the chain:
+    /// `source -> norm_gain -> norm_limiter -> eq_preamp -> filters -> destination`.
+    norm_gain: OnceLock<SendWrapper<web_sys::GainNode>>,
+    norm_limiter: OnceLock<SendWrapper<web_sys::DynamicsCompressorNode>>,
     /// Bumped every time a `played` report reaches the server, so pages showing
     /// play-history-derived data (e.g. the home «Недавние» shelf) can refresh
     /// without a manual reload.
@@ -560,6 +689,20 @@ impl PlayerState {
         let eq_preamp_db: f64 = LocalStorage::get(EQ_PREAMP_KEY).map(clamp_eq_db).unwrap_or(0.0);
         let eq_gains_db: [f64; 10] =
             LocalStorage::get(EQ_BANDS_KEY).unwrap_or([0.0; 10]).map(clamp_eq_db);
+        // Normalization settings, validated like the EQ ones.
+        let normalize_enabled: bool = LocalStorage::get(NORMALIZE_ENABLED_KEY).unwrap_or(false);
+        let normalize_mode: NormalizeMode =
+            match LocalStorage::get::<String>(NORMALIZE_MODE_KEY).ok().as_deref() {
+                Some("album") => NormalizeMode::Album,
+                _ => NormalizeMode::Track,
+            };
+        let normalize_target_lufs: f64 = LocalStorage::get(NORMALIZE_TARGET_KEY)
+            .map(clamp_normalize_target)
+            .unwrap_or(NORMALIZE_TARGET_LUFS);
+        let normalize_preamp_db: f64 =
+            LocalStorage::get(NORMALIZE_PREAMP_KEY).map(clamp_normalize_preamp).unwrap_or(0.0);
+        let normalize_avoid_clipping: bool =
+            LocalStorage::get(NORMALIZE_AVOID_CLIPPING_KEY).unwrap_or(true);
 
         let queue: RwSignal<Vec<TrackView>> = RwSignal::new(Vec::new());
         let index: RwSignal<Option<usize>> = RwSignal::new(None);
@@ -591,10 +734,18 @@ impl PlayerState {
             eq_preset: RwSignal::new(eq_preset),
             eq_preamp_db: RwSignal::new(eq_preamp_db),
             eq_gains_db: RwSignal::new(eq_gains_db),
+            normalize_enabled: RwSignal::new(normalize_enabled),
+            normalize_mode: RwSignal::new(normalize_mode),
+            normalize_target_lufs: RwSignal::new(normalize_target_lufs),
+            normalize_preamp_db: RwSignal::new(normalize_preamp_db),
+            normalize_avoid_clipping: RwSignal::new(normalize_avoid_clipping),
+            norm_gain_db: RwSignal::new(None),
             audio_ctx: OnceLock::new(),
             eq_source: OnceLock::new(),
             eq_preamp: OnceLock::new(),
             eq_filters: OnceLock::new(),
+            norm_gain: OnceLock::new(),
+            norm_limiter: OnceLock::new(),
             history_version: RwSignal::new(0),
             audio: OnceLock::new(),
             me: OnceLock::new(),
@@ -610,6 +761,17 @@ impl PlayerState {
             return;
         }
         let _ = self.toasts.set(toasts);
+
+        // Re-apply the normalization gain whenever the current track changes:
+        // reading the shared memo below is the only tracked dependency, so the
+        // effect re-runs on `queue`/`index` updates and nothing else.
+        {
+            let st = Arc::clone(&self);
+            Effect::new(move |_| {
+                let _ = st.current().get();
+                st.apply_normalization();
+            });
+        }
 
         // Position ticker: 4 Hz while the element exists; cheap and independent of
         // element event timing. (CODE_REVIEW №26: without the timeout argument the
@@ -687,10 +849,31 @@ impl PlayerState {
                 if let Some(bands) = map.get("player.eq.bands").and_then(|b| parse_eq_bands(b)) {
                     st.eq_gains_db.set(bands);
                 }
+                // Normalization mirror (plan §2): applied over the localStorage
+                // values, same contract as the EQ keys above.
+                if let Some(enabled) = map.get("player.normalize.enabled") {
+                    st.normalize_enabled.set(enabled == "1");
+                }
+                if let Some(mode) = map.get("player.normalize.mode") {
+                    st.normalize_mode.set(NormalizeMode::parse(mode));
+                }
+                if let Some(v) =
+                    map.get("player.normalize.target").and_then(|v| parse_normalize_target(v))
+                {
+                    st.normalize_target_lufs.set(v);
+                }
+                if let Some(v) =
+                    map.get("player.normalize.preamp").and_then(|v| parse_normalize_preamp(v))
+                {
+                    st.normalize_preamp_db.set(v);
+                }
+                if let Some(v) = map.get("player.normalize.avoid_clipping") {
+                    st.normalize_avoid_clipping.set(v == "1");
+                }
                 // The audio element may already exist (settings load is async):
-                // wire the graph now, otherwise EQ would only start working
-                // after the next element creation.
-                st.ensure_eq_if_enabled();
+                // wire the graph now, otherwise normalization/EQ would only
+                // start working after the next element creation.
+                st.ensure_graph_if_enabled();
                 st.resume_audio_ctx();
                 st.apply_eq();
             }
@@ -708,6 +891,11 @@ impl PlayerState {
         let _ = LocalStorage::set(EQ_PRESET_KEY, self.eq_preset.get());
         let _ = LocalStorage::set(EQ_PREAMP_KEY, self.eq_preamp_db.get());
         let _ = LocalStorage::set(EQ_BANDS_KEY, self.eq_gains_db.get());
+        let _ = LocalStorage::set(NORMALIZE_ENABLED_KEY, self.normalize_enabled.get());
+        let _ = LocalStorage::set(NORMALIZE_MODE_KEY, self.normalize_mode.get().stored());
+        let _ = LocalStorage::set(NORMALIZE_TARGET_KEY, self.normalize_target_lufs.get());
+        let _ = LocalStorage::set(NORMALIZE_PREAMP_KEY, self.normalize_preamp_db.get());
+        let _ = LocalStorage::set(NORMALIZE_AVOID_CLIPPING_KEY, self.normalize_avoid_clipping.get());
 
         let mut map = HashMap::new();
         map.insert("player.volume".to_string(), format!("{}", self.volume.get()));
@@ -725,6 +913,23 @@ impl PlayerState {
         map.insert(
             "player.eq.bands".to_string(),
             serde_json::to_string(&self.eq_gains_db.get()).unwrap_or_else(|_| "[]".to_string()),
+        );
+        map.insert(
+            "player.normalize.enabled".to_string(),
+            if self.normalize_enabled.get() { "1" } else { "0" }.to_string(),
+        );
+        map.insert("player.normalize.mode".to_string(), self.normalize_mode.get().stored().to_string());
+        map.insert(
+            "player.normalize.target".to_string(),
+            format!("{}", self.normalize_target_lufs.get()),
+        );
+        map.insert(
+            "player.normalize.preamp".to_string(),
+            format!("{}", self.normalize_preamp_db.get()),
+        );
+        map.insert(
+            "player.normalize.avoid_clipping".to_string(),
+            if self.normalize_avoid_clipping.get() { "1" } else { "0" }.to_string(),
         );
         wasm_bindgen_futures::spawn_local(async move {
             let _ = api::put_settings(&map).await;
@@ -858,7 +1063,7 @@ impl PlayerState {
                 let _ = LocalStorage::set(PANEL_VISIBLE_KEY, true);
             }
             // The AudioContext may be suspended until a user gesture.
-            self.ensure_eq_if_enabled();
+            self.ensure_graph_if_enabled();
             self.resume_audio_ctx();
             self.play_promise(audio.play());
         }
@@ -1016,7 +1221,7 @@ impl PlayerState {
         let on = !self.eq_enabled.get();
         self.eq_enabled.set(on);
         if on {
-            self.ensure_eq_graph();
+            self.ensure_graph_if_enabled();
             self.resume_audio_ctx();
         }
         self.apply_eq();
@@ -1062,10 +1267,64 @@ impl PlayerState {
         self.set_eq_preset("flat");
     }
 
-    /// Builds the Web Audio graph exactly once: `source -> preamp -> band
-    /// filters -> speakers`. Without Web Audio (or if any node fails) the
-    /// element keeps playing directly, exactly as before the EQ existed.
-    fn ensure_eq_graph(&self) {
+    // -- volume normalization (plan `doc/volume-normalization-plan.md`) ----
+
+    /// Toggles normalization; turning it on wires the graph and re-applies the
+    /// gain to the current track right away, so playback picks it up without
+    /// a restart.
+    pub fn toggle_normalize_enabled(&self) {
+        let on = !self.normalize_enabled.get();
+        self.normalize_enabled.set(on);
+        if on {
+            self.ensure_graph_if_enabled();
+            self.resume_audio_ctx();
+        }
+        self.apply_normalization();
+        self.persist();
+    }
+
+    pub fn set_normalize_mode(&self, mode: NormalizeMode) {
+        self.normalize_mode.set(mode);
+        // Phase 1: album mode still uses the track-level gain until the
+        // album loudness column lands (plan §5, phase 2).
+        self.apply_normalization();
+        self.persist();
+    }
+
+    pub fn set_normalize_target(&self, lufs: f64) {
+        self.normalize_target_lufs.set(clamp_normalize_target(lufs));
+        self.apply_normalization();
+        self.persist();
+    }
+
+    pub fn set_normalize_preamp(&self, db: f64) {
+        self.normalize_preamp_db.set(clamp_normalize_preamp(db));
+        self.apply_normalization();
+        self.persist();
+    }
+
+    pub fn toggle_normalize_avoid_clipping(&self) {
+        let on = !self.normalize_avoid_clipping.get();
+        self.normalize_avoid_clipping.set(on);
+        self.apply_normalization();
+        self.persist();
+    }
+
+    /// Builds the Web Audio graph on a playback gesture / setting change when
+    /// EQ or normalization is enabled but the graph was not wired earlier
+    /// (e.g. settings arrived after the element existed).
+    fn ensure_graph_if_enabled(&self) {
+        if !self.eq_enabled.get_untracked() && !self.normalize_enabled.get_untracked() {
+            return;
+        }
+        self.build_graph();
+    }
+
+    /// Builds the Web Audio graph exactly once: `source -> normalization gain
+    /// -> limiter -> EQ preamp -> band filters -> speakers`. Without Web Audio
+    /// (or if any node fails) the element keeps playing directly, exactly as
+    /// before normalization and the EQ existed.
+    fn build_graph(&self) {
         if self.audio_ctx.get().is_some() {
             return;
         }
@@ -1082,6 +1341,20 @@ impl PlayerState {
         if self.audio_ctx.set(SendWrapper::new(ctx.clone())).is_err() {
             return;
         }
+        // Normalization nodes, ahead of the EQ ones in the chain.
+        let Ok(norm_gain) = ctx.create_gain() else {
+            return;
+        };
+        norm_gain.gain().set_value(1.0);
+        let Ok(limiter) = ctx.create_dynamics_compressor() else {
+            return;
+        };
+        // Start with a neutral limiter; `apply_normalization` arms it.
+        limiter.threshold().set_value(0.0);
+        limiter.knee().set_value(0.0);
+        limiter.ratio().set_value(1.0);
+        limiter.attack().set_value(0.003);
+        limiter.release().set_value(0.25);
         let Ok(preamp) = ctx.create_gain() else {
             return;
         };
@@ -1106,8 +1379,10 @@ impl PlayerState {
         };
 
         let destination = ctx.destination();
-        let mut nodes: Vec<&web_sys::AudioNode> = Vec::with_capacity(EQ_BANDS_HZ.len() + 3);
+        let mut nodes: Vec<&web_sys::AudioNode> = Vec::with_capacity(EQ_BANDS_HZ.len() + 5);
         nodes.push(source.unchecked_ref());
+        nodes.push(norm_gain.unchecked_ref());
+        nodes.push(limiter.unchecked_ref());
         nodes.push(preamp.unchecked_ref());
         for filter in &filters {
             nodes.push(filter.unchecked_ref());
@@ -1123,22 +1398,18 @@ impl PlayerState {
         if !linked {
             // A partially connected graph is silent. The element is already
             // captured at this point, so at least route it straight to the
-            // speakers; EQ is unavailable, but playback is not.
+            // speakers; normalization and EQ are unavailable, but playback
+            // is not.
             let _ = nodes[0].connect_with_audio_node(destination.unchecked_ref());
         }
 
+        let _ = self.norm_gain.set(SendWrapper::new(norm_gain));
+        let _ = self.norm_limiter.set(SendWrapper::new(limiter));
         let _ = self.eq_source.set(SendWrapper::new(source));
         let _ = self.eq_preamp.set(SendWrapper::new(preamp));
         let _ = self.eq_filters.set(SendWrapper::new(filters));
         self.apply_eq();
-    }
-
-    /// Builds the graph on a playback gesture when EQ is enabled but the graph
-    /// was not wired earlier (e.g. settings arrived after the element existed).
-    fn ensure_eq_if_enabled(&self) {
-        if self.eq_enabled.get_untracked() {
-            self.ensure_eq_graph();
-        }
+        self.apply_normalization();
     }
 
     /// Pushes the current signals into the graph. Disabled EQ (or a missing
@@ -1160,6 +1431,46 @@ impl PlayerState {
         for (filter, db) in filters.iter().zip(gains) {
             filter.gain().set_value(if enabled { db as f32 } else { 0.0 });
         }
+    }
+
+    /// Pushes the normalization state into the graph. Off, without analysis,
+    /// or without a graph means neutral: gain 1.0 and a neutral limiter.
+    ///
+    /// Album mode targets the album's mean loudness, falling back to the
+    /// track's own level when the album was never analyzed (plan §5). The
+    /// measured sample peak caps the boost while clip protection is on
+    /// (plan §6); the limiter stays armed as the final backstop.
+    fn apply_normalization(&self) {
+        let Some(gain_node) = self.norm_gain.get() else {
+            self.norm_gain_db.set(None);
+            return;
+        };
+        let enabled = self.normalize_enabled.get_untracked();
+        let avoid_clipping = self.normalize_avoid_clipping.get_untracked();
+        let mode = self.normalize_mode.get_untracked();
+        let gain_db = enabled
+            .then(|| self.current().get_untracked())
+            .flatten()
+            .and_then(|track| {
+                let lufs = reference_lufs(mode, track.loudness_lufs, track.album_loudness_lufs);
+                normalize_gain_db(
+                    self.normalize_target_lufs.get_untracked(),
+                    lufs,
+                    self.normalize_preamp_db.get_untracked(),
+                    if avoid_clipping { track.sample_peak_dbfs } else { None },
+                )
+            });
+        gain_node.gain().set_value(gain_db.map_or(1.0, db_to_linear) as f32);
+
+        if let Some(limiter) = self.norm_limiter.get() {
+            let armed = enabled && self.normalize_avoid_clipping.get_untracked();
+            limiter.threshold().set_value(if armed { -1.0 } else { 0.0 });
+            limiter.knee().set_value(0.0);
+            limiter.ratio().set_value(if armed { 20.0 } else { 1.0 });
+            limiter.attack().set_value(0.003);
+            limiter.release().set_value(0.25);
+        }
+        self.norm_gain_db.set(gain_db);
     }
 
     /// Browsers suspend the `AudioContext` until a user gesture; resume it
@@ -1192,7 +1503,10 @@ impl PlayerState {
         let source = self.context_source.get_untracked();
         let me = self.me.get().expect("install before use").clone();
         // The AudioContext may be suspended until a user gesture.
-        self.ensure_eq_if_enabled();
+        self.ensure_graph_if_enabled();
+        // The gain must be correct before the first samples play: the
+        // deferred effect on `current()` may not have run yet.
+        self.apply_normalization();
         self.resume_audio_ctx();
         self.play_promise_with(audio.play(), move || {
             // Every start of playback is reported — including a replay of a
@@ -1235,7 +1549,7 @@ impl PlayerState {
             if st.repeat.get_untracked() == RepeatMode::One {
                 if let Some(audio) = st.audio.get() {
                     audio.set_current_time(0.0);
-                    st.ensure_eq_if_enabled();
+                    st.ensure_graph_if_enabled();
                     st.resume_audio_ctx();
                     st.play_promise(audio.play());
                 }
@@ -1313,11 +1627,9 @@ impl PlayerState {
         // fresh element would play at the default volume of 1.0.
         let _ = self.audio.set(SendWrapper::new(audio.clone()));
         apply_volume(self);
-        // Wire the equalizer graph (no-op unless EQ was enabled in a previous
-        // session; the element then keeps playing directly).
-        if self.eq_enabled.get_untracked() {
-            self.ensure_eq_graph();
-        }
+        // Wire the audio graph if EQ or normalization was enabled in a previous
+        // session (otherwise the element keeps playing directly).
+        self.ensure_graph_if_enabled();
         SendWrapper::new(audio.clone())
     }
 
@@ -2178,5 +2490,102 @@ mod eq_tests {
         assert_eq!(parse_eq_preamp("NaN"), None);
         assert_eq!(parse_eq_preamp("inf"), None);
         assert_eq!(parse_eq_preamp("nope"), None);
+    }
+}
+
+#[cfg(test)]
+mod normalize_tests {
+    use super::*;
+
+    #[test]
+    fn quiet_track_is_boosted_loud_track_is_cut() {
+        // Quiet track: -25 LUFS → target -18 needs +7 dB.
+        assert_eq!(normalize_gain_db(-18.0, Some(-25.0), 0.0, None), Some(7.0));
+        // Loud track: -10 LUFS → target -18 needs -8 dB.
+        assert_eq!(normalize_gain_db(-18.0, Some(-10.0), 0.0, None), Some(-8.0));
+        // Already on target: untouched.
+        assert_eq!(normalize_gain_db(-18.0, Some(-18.0), 0.0, None), Some(0.0));
+    }
+
+    #[test]
+    fn preamp_shifts_the_gain() {
+        assert_eq!(normalize_gain_db(-18.0, Some(-25.0), 3.0, None), Some(10.0));
+        assert_eq!(normalize_gain_db(-18.0, Some(-25.0), -3.0, None), Some(4.0));
+    }
+
+    #[test]
+    fn missing_or_non_finite_analysis_is_neutral() {
+        assert_eq!(normalize_gain_db(-18.0, None, 0.0, None), None);
+        assert_eq!(normalize_gain_db(-18.0, Some(f64::NAN), 0.0, None), None);
+        assert_eq!(normalize_gain_db(-18.0, Some(f64::INFINITY), 0.0, None), None);
+    }
+
+    #[test]
+    fn gain_is_fused_to_plus_minus_24_db() {
+        // A 100 LU below target would ask for +86 dB — the fuse caps it.
+        assert_eq!(normalize_gain_db(-18.0, Some(-100.0), 0.0, None), Some(GAIN_MAX_DB));
+        assert_eq!(normalize_gain_db(-18.0, Some(100.0), 0.0, None), Some(GAIN_MIN_DB));
+    }
+
+    #[test]
+    fn peak_caps_only_the_boost() {
+        // Peak -3 dBFS: the boost is capped at -1 - (-3) = +2 dB…
+        assert_eq!(normalize_gain_db(-18.0, Some(-30.0), 0.0, Some(-3.0)), Some(2.0));
+        // …while cuts stay untouched: -18 - (-5) = -13, below the +2 cap.
+        assert_eq!(normalize_gain_db(-18.0, Some(-5.0), 0.0, Some(-3.0)), Some(-13.0));
+        // A peak at 0 dBFS caps the gain at -1 dBFS.
+        assert_eq!(normalize_gain_db(-18.0, Some(-30.0), 0.0, Some(0.0)), Some(-1.0));
+    }
+
+    #[test]
+    fn non_finite_target_and_preamp_are_treated_as_neutral() {
+        // NaN target/preamp fall back to 0: 0 - (-25) = +25, fused to +24.
+        assert_eq!(normalize_gain_db(f64::NAN, Some(-25.0), f64::NAN, None), Some(GAIN_MAX_DB));
+    }
+
+    #[test]
+    fn settings_are_clamped_into_the_slider_ranges() {
+        assert_eq!(clamp_normalize_target(-100.0), NORMALIZE_TARGET_MIN);
+        assert_eq!(clamp_normalize_target(0.0), NORMALIZE_TARGET_MAX);
+        assert_eq!(clamp_normalize_target(-18.0), -18.0);
+        assert_eq!(clamp_normalize_target(f64::NAN), NORMALIZE_TARGET_LUFS);
+        assert_eq!(clamp_normalize_preamp(-99.0), NORMALIZE_PREAMP_MIN);
+        assert_eq!(clamp_normalize_preamp(99.0), NORMALIZE_PREAMP_MAX);
+        assert_eq!(clamp_normalize_preamp(f64::NAN), 0.0);
+        assert_eq!(parse_normalize_target("NaN"), None);
+        assert_eq!(parse_normalize_preamp("inf"), None);
+        assert_eq!(parse_normalize_target("-16.5"), Some(-16.5));
+    }
+
+    #[test]
+    fn mode_roundtrips_through_its_stored_form() {
+        assert_eq!(NormalizeMode::parse(NormalizeMode::Track.stored()), NormalizeMode::Track);
+        assert_eq!(NormalizeMode::parse(NormalizeMode::Album.stored()), NormalizeMode::Album);
+        assert_eq!(NormalizeMode::parse("nonsense"), NormalizeMode::Track);
+        assert_eq!(NormalizeMode::default(), NormalizeMode::Track);
+    }
+
+    #[test]
+    fn album_mode_targets_the_album_mean_with_a_track_fallback() {
+        // Album mode: the album mean is the reference…
+        assert_eq!(
+            reference_lufs(NormalizeMode::Album, Some(-12.0), Some(-9.5)),
+            Some(-9.5)
+        );
+        // …falling back to the track's own level when the album is unanalyzed.
+        assert_eq!(reference_lufs(NormalizeMode::Album, None, Some(-9.5)), Some(-9.5));
+        assert_eq!(reference_lufs(NormalizeMode::Album, Some(-12.0), None), Some(-12.0));
+        assert_eq!(reference_lufs(NormalizeMode::Album, None, None), None);
+        // Track mode ignores the album level entirely.
+        assert_eq!(reference_lufs(NormalizeMode::Track, Some(-12.0), Some(-9.5)), Some(-12.0));
+        assert_eq!(reference_lufs(NormalizeMode::Track, None, Some(-9.5)), None);
+    }
+
+    #[test]
+    fn album_reference_feeds_the_gain_formula() {
+        // Track at -20 LUFS inside a -25 LUFS album: album mode corrects the
+        // album's offset, not the track's own deviation.
+        let lufs = reference_lufs(NormalizeMode::Album, Some(-20.0), Some(-25.0));
+        assert_eq!(normalize_gain_db(-18.0, lufs, 0.0, None), Some(7.0));
     }
 }

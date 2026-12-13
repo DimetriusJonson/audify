@@ -11,6 +11,7 @@ pub mod library_settings;
 pub mod lightbox;
 pub mod menu;
 pub mod metadata;
+pub mod playback_settings;
 pub mod player;
 pub mod smart;
 pub mod table;

@@ -1,6 +1,7 @@
-//! `/settings` — the app settings page (plan §11.2), organised in two tabs:
+//! `/settings` — the app settings page (plan §11.2), organised in three tabs:
 //! «Общая» (interface style, the library folder section —
-//! `doc/library-folder-plan.md` §8.1) and «Метаданные» (the identification
+//! `doc/library-folder-plan.md` §8.1), «Звук» (volume normalization —
+//! `doc/volume-normalization-plan.md`) and «Метаданные» (the identification
 //! section).
 
 use std::sync::Arc;
@@ -9,18 +10,23 @@ use leptos::prelude::*;
 
 use crate::components::library_settings::LibrarySettingsSection;
 use crate::components::metadata::MetadataSection;
-use crate::state::{AnalysisStore, LibraryStore, MetadataStore, StyleStore, ToastStore, UiStyle};
+use crate::components::playback_settings::NormalizationSection;
+use crate::state::{
+    AnalysisStore, LibraryStore, MetadataStore, PlayerState, StyleStore, ToastStore, UiStyle,
+};
 
 /// Вкладки страницы настроек.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum SettingsTab {
     General,
+    Audio,
     Metadata,
 }
 
 /// Подписи вкладок в порядке отображения.
-const TABS: [(SettingsTab, &str); 2] = [
+const TABS: [(SettingsTab, &str); 3] = [
     (SettingsTab::General, "Общая"),
+    (SettingsTab::Audio, "Звук"),
     (SettingsTab::Metadata, "Метаданные"),
 ];
 
@@ -30,6 +36,7 @@ pub fn SettingsPage(
     metadata: Arc<MetadataStore>,
     library: Arc<LibraryStore>,
     style: Arc<StyleStore>,
+    player: Arc<PlayerState>,
     #[allow(unused_variables)] analysis: Arc<AnalysisStore>,
 ) -> impl IntoView {
     let (tab, set_tab) = signal(SettingsTab::General);
@@ -65,6 +72,12 @@ pub fn SettingsPage(
                     <div class="flex flex-col gap-6" role="tabpanel">
                         <StyleSection style=style.clone() />
                         <LibrarySettingsSection library=library.clone() toasts=toasts.clone() />
+                    </div>
+                }
+                .into_any(),
+                SettingsTab::Audio => view! {
+                    <div class="flex flex-col gap-6">
+                        <NormalizationSection player=player.clone() />
                     </div>
                 }
                 .into_any(),

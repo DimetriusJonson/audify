@@ -190,6 +190,104 @@ async fn search_finds_tracks_artists_albums() {
 }
 
 #[tokio::test]
+async fn track_view_exposes_loudness_lufs() {
+    let pool = pool().await;
+
+    // A track with a finished analysis carries its loudness in TrackView…
+    let track_id = add_queued_track(&pool, "Loud Track").await;
+    sqlx::query("UPDATE track_analysis SET status = 'done', version = 1, loudness_lufs = -9.5 WHERE track_id = ?")
+        .bind(track_id)
+        .execute(&pool)
+        .await
+        .unwrap();
+
+    let tracks = repo::library::list_tracks(&pool, 10, 0).await.unwrap();
+    assert_eq!(tracks.tracks.len(), 1);
+    assert_eq!(tracks.tracks[0].loudness_lufs, Some(-9.5));
+
+    // …while a track without analysis rows reports None.
+    sqlx::query("INSERT INTO tracks (artist_id, title, duration_ms, path, file_hash, added_at) \
+                 VALUES ((SELECT id FROM artists LIMIT 1), 'Без анализа', 1000, 'media/n.wav', 'hash-n', ?)")
+        .bind(models::now_rfc3339())
+        .execute(&pool)
+        .await
+        .unwrap();
+    let tracks = repo::library::list_tracks(&pool, 10, 0).await.unwrap();
+    assert_eq!(tracks.tracks.len(), 2);
+    let loudness: Vec<Option<f64>> =
+        tracks.tracks.iter().map(|t| t.loudness_lufs).collect();
+    assert!(loudness.contains(&Some(-9.5)));
+    assert!(loudness.contains(&None));
+}
+
+/// Album mode (plan §5) targets the album mean: `album_loudness_lufs` is the
+/// average of the album's finished analyses, `sample_peak_dbfs` (plan §6)
+/// rides along for the player's peak cap.
+#[tokio::test]
+async fn track_view_exposes_album_loudness_and_peak() {
+    let pool = pool().await;
+
+    sqlx::query("INSERT INTO artists (name) VALUES ('Артист')").execute(&pool).await.unwrap();
+    let artist_id: (i64,) = sqlx::query_as("SELECT id FROM artists WHERE name = 'Артист'")
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+    let album_id: (i64,) =
+        sqlx::query_as("INSERT INTO albums (artist_id, title) VALUES (?, 'Альбом') RETURNING id")
+            .bind(artist_id.0)
+            .fetch_one(&pool)
+            .await
+            .unwrap();
+
+    for (i, lufs) in [(-12.0f64), (-6.0)].into_iter().enumerate() {
+        let id: (i64,) = sqlx::query_as(
+            "INSERT INTO tracks (artist_id, album_id, title, duration_ms, path, file_hash, added_at) \
+             VALUES (?, ?, ?, 1000, ?, ?, ?) RETURNING id",
+        )
+        .bind(artist_id.0)
+        .bind(album_id.0)
+        .bind(format!("Альбомный трек {i}"))
+        .bind(format!("media/a{i}.wav"))
+        .bind(format!("hash-a{i}"))
+        .bind(models::now_rfc3339())
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+        sqlx::query(
+            "INSERT INTO track_analysis (track_id, status, version, loudness_lufs, sample_peak_dbfs) \
+             VALUES (?, 'done', 2, ?, -1.5)",
+        )
+        .bind(id.0)
+        .bind(lufs)
+        .execute(&pool)
+        .await
+        .unwrap();
+    }
+    // An album-less track keeps `album_loudness_lufs` null.
+    let other = add_queued_track(&pool, "Одиночка").await;
+    sqlx::query("UPDATE track_analysis SET status = 'done', version = 2, loudness_lufs = 0.0 \
+                 WHERE track_id = ?")
+        .bind(other)
+        .execute(&pool)
+        .await
+        .unwrap();
+
+    let tracks = repo::library::list_tracks(&pool, 10, 0).await.unwrap();
+    assert_eq!(tracks.tracks.len(), 3);
+    let album: Vec<Option<f64>> =
+        tracks.tracks.iter().map(|t| t.album_loudness_lufs).collect();
+    // Both album tracks see the album mean (-12 + -6) / 2 = -9; the
+    // album-less track stays None.
+    assert_eq!(album.iter().filter(|v| v.is_some()).count(), 2);
+    for v in album.iter().flatten() {
+        assert!((v + 9.0).abs() < 1e-9, "album mean {v}");
+    }
+    // The peaks travel with the rows for the player's cap.
+    let peaks: Vec<Option<f64>> = tracks.tracks.iter().map(|t| t.sample_peak_dbfs).collect();
+    assert_eq!(peaks.iter().filter(|p| p.is_some()).count(), 2);
+}
+
+#[tokio::test]
 async fn recent_returns_played_albums_artists_and_playlists() {
     let pool = pool().await;
 
@@ -522,6 +620,7 @@ async fn save_result_ok(pool: &db::DbPool, track_id: i64, attempts: i64, version
         0.4,
         0.3,
         Some(-9.0),
+        Some(-1.0),
         Some(6.0),
         800.0,
         0.2,

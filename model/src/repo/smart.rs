@@ -35,6 +35,8 @@ pub struct Candidate {
     pub acousticness: Option<f64>,
     pub instrumentalness: Option<f64>,
     pub loudness_lufs: Option<f64>,
+    pub sample_peak_dbfs: Option<f64>,
+    pub album_loudness_lufs: Option<f64>,
     pub musical_mode: Option<i64>,
     pub genre_family: Option<String>,
     pub mood_tags: String,
@@ -166,7 +168,7 @@ fn candidates_sql(preset: &Preset, level: FilterLevel) -> String {
     format!(
         "SELECT {TRACK_VIEW_COLUMNS}, \
          ta.bpm, ta.energy, ta.valence, ta.danceability, ta.acousticness, \
-         ta.instrumentalness, ta.loudness_lufs, ta.musical_mode, ta.genre_family, ta.mood_tags, \
+         ta.instrumentalness, ta.musical_mode, ta.genre_family, ta.mood_tags, \
          COALESCE(hs.total_plays, 0) AS total_plays, \
          COALESCE(hs.bucket_plays, 0) AS bucket_plays, \
          hs.last_played_at \
@@ -266,7 +268,7 @@ fn fallback_sql() -> String {
     format!(
         "SELECT {TRACK_VIEW_COLUMNS}, \
          NULL AS bpm, NULL AS energy, NULL AS valence, NULL AS danceability, \
-         NULL AS acousticness, NULL AS instrumentalness, NULL AS loudness_lufs, \
+         NULL AS acousticness, NULL AS instrumentalness, \
          NULL AS musical_mode, NULL AS genre_family, '[]' AS mood_tags, \
          COALESCE(hs.total_plays, 0) AS total_plays, \
          COALESCE(hs.bucket_plays, 0) AS bucket_plays, \
@@ -373,6 +375,8 @@ fn row_to_candidate(row: &sqlx::sqlite::SqliteRow) -> Candidate {
         acousticness: row.get("acousticness"),
         instrumentalness: row.get("instrumentalness"),
         loudness_lufs: row.get("loudness_lufs"),
+        sample_peak_dbfs: row.get("sample_peak_dbfs"),
+        album_loudness_lufs: row.get("album_loudness_lufs"),
         musical_mode: row.get("musical_mode"),
         genre_family: row.get("genre_family"),
         mood_tags: row.get("mood_tags"),

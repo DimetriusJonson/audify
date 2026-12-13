@@ -155,6 +155,20 @@ pub struct TrackView {
     /// no_match|failed|skipped`), null when the row does not exist yet.
     #[serde(default)]
     pub metadata_status: Option<String>,
+    /// Integrated loudness (EBU R128) measured by the background analysis, in LUFS.
+    /// The player turns it into a gain per `doc/volume-normalization-plan.md`;
+    /// `None` while the track has no finished analysis (the player leaves it untouched).
+    #[serde(default)]
+    pub loudness_lufs: Option<f64>,
+    /// Sample peak of the track in dBFS; the player caps the normalization
+    /// boost with it. `None` when unanalyzed or silent.
+    #[serde(default)]
+    pub sample_peak_dbfs: Option<f64>,
+    /// Mean loudness of the track's album, in LUFS — the reference level for
+    /// album-mode normalization (plan §5). Null for orphaned tracks, albums
+    /// without a finished analysis, or single-track rows.
+    #[serde(default)]
+    pub album_loudness_lufs: Option<f64>,
 }
 
 /// Columns shared by every track-view query; kept here so joins cannot drift apart.
@@ -162,7 +176,12 @@ pub const TRACK_VIEW_COLUMNS: &str = "t.id AS id, t.title AS title, t.artist_id 
      ar.name AS artist_name, t.album_id AS album_id, al.title AS album_title, \
      t.duration_ms AS duration_ms, t.track_no AS track_no, t.disc_no AS disc_no, \
      t.play_count AS play_count, t.added_at AS added_at, \
-     (SELECT ti.status FROM track_identification ti WHERE ti.track_id = t.id) AS metadata_status";
+     (SELECT ti.status FROM track_identification ti WHERE ti.track_id = t.id) AS metadata_status, \
+     (SELECT ta.loudness_lufs FROM track_analysis ta WHERE ta.track_id = t.id) AS loudness_lufs, \
+     (SELECT ta3.sample_peak_dbfs FROM track_analysis ta3 WHERE ta3.track_id = t.id) AS sample_peak_dbfs, \
+     (SELECT AVG(ta2.loudness_lufs) FROM track_analysis ta2
+        JOIN tracks t2 ON t2.id = ta2.track_id
+        WHERE t2.album_id = t.album_id AND ta2.loudness_lufs IS NOT NULL) AS album_loudness_lufs";
 
 pub const TRACK_VIEW_FROM: &str = "FROM tracks t \
      JOIN artists ar ON ar.id = t.artist_id \
@@ -392,6 +411,10 @@ pub struct TrackFeatures {
     pub acousticness: Option<f64>,
     pub instrumentalness: Option<f64>,
     pub loudness_lufs: Option<f64>,
+    /// Sample peak in dBFS (`20·log10(max |sample|)`); null for silence or
+    /// rows analyzed before the peak column existed.
+    #[serde(default)]
+    pub sample_peak_dbfs: Option<f64>,
     pub dynamic_range_db: Option<f64>,
     pub spectral_centroid_hz: Option<f64>,
     pub spectral_flatness: Option<f64>,

@@ -22,6 +22,10 @@ pub struct Features {
     pub acousticness: f64,
     pub instrumentalness: f64,
     pub loudness_lufs: Option<f64>,
+    /// Maximum absolute sample of the decoded fragment, in dBFS
+    /// (`20·log10(peak)`); `None` for pure silence. The player caps the
+    /// normalization boost with it (`doc/volume-normalization-plan.md` §6).
+    pub sample_peak_dbfs: Option<f64>,
     pub dynamic_range_db: Option<f64>,
     pub spectral_centroid_hz: f64,
     pub spectral_flatness: f64,
@@ -40,6 +44,9 @@ pub fn extract(audio: &DecodedAudio, genre_hint: Option<&str>) -> Features {
 
     // --- loudness (ebur128) ------------------------------------------------
     let (loudness_lufs, dynamic_range_db) = loudness(&samples, audio.sample_rate);
+    // Measured on the *raw* fragment: `preprocess` fades the edges, which
+    // would otherwise shave the peak down (plan §6, phase 2).
+    let sample_peak_dbfs = sample_peak_db(&audio.samples);
 
     // --- tempo -------------------------------------------------------------
     let tempo = tempo::estimate(&samples, audio.sample_rate);
@@ -154,6 +161,7 @@ pub fn extract(audio: &DecodedAudio, genre_hint: Option<&str>) -> Features {
         acousticness,
         instrumentalness,
         loudness_lufs,
+        sample_peak_dbfs,
         dynamic_range_db,
         spectral_centroid_hz: centroid_hz,
         spectral_flatness: flatness,
@@ -198,6 +206,15 @@ fn preprocess(samples: &[f32]) -> Vec<f32> {
     }
     out.truncate(keep);
     out
+}
+
+/// Sample peak of the fragment in dBFS: `20·log10(max |sample|)`. `None` for
+/// a fragment that never leaves silence (the player then skips the peak cap).
+fn sample_peak_db(samples: &[f32]) -> Option<f64> {
+    let peak = samples
+        .iter()
+        .fold(0.0f64, |m, &s| m.max(f64::from(s).abs()));
+    (peak > 0.0).then(|| 20.0 * peak.log10())
 }
 
 /// Integrated loudness and loudness range via ebur128. `None` when the
@@ -405,6 +422,33 @@ mod tests {
             pos += sr as usize / 2; // 0.5 s → 120 BPM
         }
         samples
+    }
+
+    #[test]
+    fn sample_peak_is_twenty_log_ten_of_the_max_absolute_sample() {
+        // Full-scale sine-ish signal: peak 1.0 → 0 dBFS.
+        let one = vec![0.0f32, 0.5, -1.0, 0.25];
+        assert!((sample_peak_db(&one).unwrap()).abs() < 1e-9);
+        // Half amplitude → ≈ −6 dBFS.
+        let half = vec![0.5f32, -0.5];
+        assert!((sample_peak_db(&half).unwrap() + 6.02).abs() < 0.01);
+        // Pure silence has no peak to report.
+        assert_eq!(sample_peak_db(&[0.0; 16]), None);
+        assert_eq!(sample_peak_db(&[]), None);
+    }
+
+    #[test]
+    fn extract_reports_the_fragment_peak() {
+        let sr = 8000u32;
+        let mut samples = sine(440.0, 4 * sr as usize, sr, 0.5);
+        // One full-scale transient the sine alone never reaches.
+        samples[sr as usize] = -1.0;
+        let f = extract(&audio(samples, sr), None);
+        assert!(
+            f.sample_peak_dbfs.is_some_and(|p| p.abs() < 1e-6),
+            "peak {}: expected ≈ 0 dBFS",
+            f.sample_peak_dbfs.unwrap_or(f64::NAN)
+        );
     }
 
     #[test]

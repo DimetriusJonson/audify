@@ -96,6 +96,7 @@ web-sys = { version = "0.3", features = [
   "AudioNode",
   "AudioParam",
   "AudioDestinationNode",
+  "DynamicsCompressorNode",
   "MediaElementAudioSourceNode",
   "BiquadFilterNode",
   "BiquadFilterType",

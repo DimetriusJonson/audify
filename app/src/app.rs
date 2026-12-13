@@ -185,7 +185,7 @@ fn LibraryPageView() -> impl IntoView {
 #[component]
 fn SettingsPageView() -> impl IntoView {
     let s = stores();
-    view! { <SettingsPage toasts=s.toasts library=s.library.clone() metadata=s.metadata analysis=s.analysis style=s.style /> }
+    view! { <SettingsPage toasts=s.toasts library=s.library.clone() metadata=s.metadata analysis=s.analysis style=s.style player=s.player.clone() /> }
 }
 
 #[component]

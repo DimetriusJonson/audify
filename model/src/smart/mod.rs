@@ -262,5 +262,8 @@ fn track_view(c: &Candidate) -> TrackView {
         play_count: c.play_count,
         added_at: c.added_at.clone(),
         metadata_status: None,
+        loudness_lufs: c.loudness_lufs,
+        sample_peak_dbfs: c.sample_peak_dbfs,
+        album_loudness_lufs: c.album_loudness_lufs,
     }
 }

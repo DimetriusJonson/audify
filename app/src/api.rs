@@ -66,6 +66,18 @@ pub struct TrackView {
     /// Identification status (`pending|review|failed|…`); null pre-identification.
     #[serde(default)]
     pub metadata_status: Option<String>,
+    /// Integrated loudness (EBU R128) in LUFS, measured by the background
+    /// analysis; null while the track has no finished analysis. The player turns
+    /// it into a gain per `doc/volume-normalization-plan.md`.
+    #[serde(default)]
+    pub loudness_lufs: Option<f64>,
+    /// Sample peak in dBFS; the player caps the normalization boost with it.
+    #[serde(default)]
+    pub sample_peak_dbfs: Option<f64>,
+    /// Mean loudness of the track's album in LUFS — the reference level for
+    /// album-mode normalization; null when the album has no finished analysis.
+    #[serde(default)]
+    pub album_loudness_lufs: Option<f64>,
 }
 
 #[derive(Debug, Clone, Deserialize)]

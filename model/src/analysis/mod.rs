@@ -19,4 +19,4 @@ pub use manager::AnalysisManager;
 
 /// Bumping this re-queues the whole library for background analysis —
 /// increment whenever feature formulas or thresholds change (plan §6.3).
-pub const ANALYSIS_VERSION: i64 = 1;
+pub const ANALYSIS_VERSION: i64 = 2;

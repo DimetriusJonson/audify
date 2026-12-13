@@ -50,11 +50,11 @@ async fn add_track(
     .unwrap();
 
     sqlx::query(
-        "INSERT INTO track_analysis
-            (track_id, status, version, energy, valence, danceability)
-         VALUES (?, 'done', 1, ?, ?, ?)",
+        "INSERT INTO track_analysis (track_id, status, version, energy, valence, danceability) \
+         VALUES (?, 'done', ?, ?, ?, ?)",
     )
     .bind(track_id)
+    .bind(model::analysis::ANALYSIS_VERSION)
     .bind(energy)
     .bind(valence)
     .bind(dance)
@@ -123,6 +123,21 @@ async fn filter_ladder_is_monotonic() {
 
 /// CODE_REVIEW №1: `NoBpm` must not be stricter than `Strict` — the
 /// candidate sets must nest by track id.
+#[tokio::test]
+async fn generated_playlist_carries_loudness_lufs() {
+    let pool = pool().await;
+    add_track(&pool, "Артист", "Громкий", 0.5, 0.5, 0.5).await;
+    sqlx::query("UPDATE track_analysis SET loudness_lufs = -7.5 WHERE status = 'done'")
+        .execute(&pool)
+        .await
+        .unwrap();
+
+    let pl = generate(&pool, "party", None, Some(42), Some(20), at()).await.unwrap();
+    assert_eq!(pl.tracks.len(), 1);
+    assert_eq!(pl.tracks[0].track.loudness_lufs, Some(-7.5));
+}
+
+/// CODE_REVIEW №1: `NoBpm` must not be stricter than `Strict`.
 #[tokio::test]
 async fn no_bpm_superset_of_strict() {
     let pool = pool().await;

@@ -11,8 +11,8 @@ use wasm_bindgen::JsCast;
 use crate::api::TrackView;
 use crate::components::equalizer::EqualizerPanel;
 use crate::components::icons::{
-    IconClose, IconEq, IconMusic, IconNext, IconPause, IconPlay, IconPrev, IconRepeat,
-    IconRepeatOne, IconShuffle, IconVolume, IconVolumeMute,
+    IconClose, IconEq, IconMusic, IconNext, IconNormalize, IconPause, IconPlay, IconPrev,
+    IconRepeat, IconRepeatOne, IconShuffle, IconVolume, IconVolumeMute,
 };
 use crate::components::ui::IconButton;
 use crate::state::{PlayerState, RepeatMode};
@@ -156,6 +156,7 @@ pub fn PlayerPanel(player: Arc<PlayerState>) -> impl IntoView {
                     <RepeatToggle player=player.clone() />
                 </div>
                 <div class="flex items-center gap-1">
+                    <NormalizeToggle player=player.clone() />
                     <EqToggle player=player.clone() />
                     <VolumeControl player=player.clone() />
                 </div>
@@ -187,6 +188,36 @@ fn EqToggle(player: Arc<PlayerState>) -> impl IntoView {
             on:click=move |_| player.toggle_eq_expanded()
         >
             <IconEq class="h-4 w-4"/>
+        </button>
+    }
+}
+
+/// Small normalization indicator/toggle next to the EQ button: filled while
+/// normalization is on, with the applied gain in the tooltip.
+#[component]
+fn NormalizeToggle(player: Arc<PlayerState>) -> impl IntoView {
+    let enabled = player.normalize_enabled;
+    let gain_db = player.norm_gain_db;
+    let class = move || {
+        if enabled.get() {
+            "inline-flex h-9 w-9 items-center justify-center rounded-full bg-primary text-primary-ink transition-colors hover:bg-primary-hover"
+        } else {
+            "inline-flex h-9 w-9 items-center justify-center rounded-full text-ink-muted transition-colors hover:bg-surface-alt hover:text-ink"
+        }
+    };
+    let title = move || match gain_db.get() {
+        Some(db) => format!("Нормализация громкости: {db:+.1} дБ"),
+        None => "Нормализация громкости".to_string(),
+    };
+    view! {
+        <button
+            class=class
+            title=title
+            aria-label="Нормализация громкости"
+            aria-pressed=move || enabled.get()
+            on:click=move |_| player.toggle_normalize_enabled()
+        >
+            <IconNormalize class="h-4 w-4"/>
         </button>
     }
 }

@@ -104,6 +104,7 @@ pub async fn save_result(
     acousticness: f64,
     instrumentalness: f64,
     loudness_lufs: Option<f64>,
+    sample_peak_dbfs: Option<f64>,
     dynamic_range_db: Option<f64>,
     spectral_centroid_hz: f64,
     spectral_flatness: f64,
@@ -119,7 +120,7 @@ pub async fn save_result(
         SET status = 'done', version = ?, error = NULL, next_attempt_at = NULL,
             bpm = ?, bpm_confidence = ?, musical_key = ?, musical_mode = ?, key_confidence = ?,
             energy = ?, valence = ?, danceability = ?, acousticness = ?, instrumentalness = ?,
-            loudness_lufs = ?, dynamic_range_db = ?, spectral_centroid_hz = ?,
+            loudness_lufs = ?, sample_peak_dbfs = ?, dynamic_range_db = ?, spectral_centroid_hz = ?,
             spectral_flatness = ?, onset_rate = ?, duration_analyzed_ms = ?,
             genre_family = ?, mood_tags = ?, activity_tags = ?,
             analyzed_at = ?, updated_at = ?
@@ -138,6 +139,7 @@ pub async fn save_result(
     .bind(acousticness)
     .bind(instrumentalness)
     .bind(loudness_lufs)
+    .bind(sample_peak_dbfs)
     .bind(dynamic_range_db)
     .bind(spectral_centroid_hz)
     .bind(spectral_flatness)
@@ -324,7 +326,7 @@ pub async fn get_features(pool: &DbPool, track_id: i64) -> Result<Option<TrackFe
         SELECT track_id, status, locked, version, bpm, bpm_confidence,
                musical_key, musical_mode, key_confidence, energy, valence,
                danceability, acousticness, instrumentalness, loudness_lufs,
-               dynamic_range_db, spectral_centroid_hz, spectral_flatness,
+               sample_peak_dbfs, dynamic_range_db, spectral_centroid_hz, spectral_flatness,
                onset_rate, duration_analyzed_ms, genre_family, mood_tags,
                activity_tags, analyzed_at
         FROM track_analysis

@@ -161,6 +161,18 @@ pub fn IconEq(class: &'static str) -> impl IntoView {
     }
 }
 
+/// Volume normalization: a waveform squeezed between two level lines.
+#[component]
+pub fn IconNormalize(class: &'static str) -> impl IntoView {
+    view! {
+        <svg class=class viewBox="0 0 24 24" fill="none" stroke="currentColor"
+             stroke-width="2" stroke-linecap="round" aria-hidden="true">
+            <path d="M3 5h4M17 5h4M3 19h4M17 19h4"/>
+            <path d="M7 9v6M10 6v12M12 8v8M14 6v12M17 10v4"/>
+        </svg>
+    }
+}
+
 #[component]
 pub fn IconClose(class: &'static str) -> impl IntoView {
     view! {

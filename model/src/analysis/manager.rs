@@ -250,6 +250,7 @@ impl AnalysisManager {
                     features.acousticness,
                     features.instrumentalness,
                     features.loudness_lufs,
+                    features.sample_peak_dbfs,
                     features.dynamic_range_db,
                     features.spectral_centroid_hz,
                     features.spectral_flatness,

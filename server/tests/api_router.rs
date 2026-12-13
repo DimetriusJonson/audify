@@ -168,6 +168,70 @@ async fn tracks_listing_respects_limit_and_offset() {
     assert_eq!(resp.status(), StatusCode::OK);
 }
 
+/// `GET /api/tracks` is the player's normalization data source: every row
+/// must carry `loudness_lufs`, `sample_peak_dbfs` and the album mean
+/// `album_loudness_lufs` (doc/volume-normalization-plan.md §5–6).
+#[tokio::test]
+async fn tracks_contract_carries_normalization_fields() {
+    let (state, _dir) = env("loudness").await;
+    sqlx::query("INSERT INTO artists (name) VALUES ('Артист')")
+        .execute(&state.pool)
+        .await
+        .unwrap();
+    let artist_id: (i64,) = sqlx::query_as("SELECT id FROM artists WHERE name = 'Артист'")
+        .fetch_one(&state.pool)
+        .await
+        .unwrap();
+    let album_id: (i64,) = sqlx::query_as(
+        "INSERT INTO albums (artist_id, title) VALUES (?, 'Контрактный альбом') RETURNING id",
+    )
+    .bind(artist_id.0)
+    .fetch_one(&state.pool)
+    .await
+    .unwrap();
+    let mut ids = Vec::new();
+    for (i, lufs) in [(-12.0f64), (-9.0)].into_iter().enumerate() {
+        let id: (i64,) = sqlx::query_as(
+            "INSERT INTO tracks (artist_id, album_id, title, duration_ms, path, file_hash, added_at) \
+             VALUES (?, ?, ?, 200000, ?, ?, ?) RETURNING id",
+        )
+        .bind(artist_id.0)
+        .bind(album_id.0)
+        .bind(format!("Альбомный трек {i}"))
+        .bind(format!("media/album-{i}.mp3"))
+        .bind(format!("hash-loud-{i}"))
+        .bind(model::models::now_rfc3339())
+        .fetch_one(&state.pool)
+        .await
+        .unwrap();
+        sqlx::query(
+            "INSERT INTO track_analysis (track_id, status, version, loudness_lufs, sample_peak_dbfs) \
+             VALUES (?, 'done', 2, ?, -1.5)",
+        )
+        .bind(id.0)
+        .bind(lufs)
+        .execute(&state.pool)
+        .await
+        .unwrap();
+        ids.push(id.0);
+    }
+    assert_eq!(ids.len(), 2);
+
+    let resp = get(state, "/tracks").await;
+    assert_eq!(resp.status(), StatusCode::OK);
+    let page: serde_json::Value = body_json(resp).await;
+    let tracks = page["tracks"].as_array().unwrap();
+    assert_eq!(tracks.len(), 2);
+    for track in tracks {
+        let lufs = track["loudness_lufs"].as_f64().expect("loudness_lufs");
+        assert!(lufs == -12.0 || lufs == -9.0, "unexpected loudness: {track}");
+        assert_eq!(track["sample_peak_dbfs"].as_f64().expect("sample_peak_dbfs"), -1.5);
+        // The album mean of the two tracks: (-12 + -9) / 2 = -10.5.
+        let album = track["album_loudness_lufs"].as_f64().expect("album_loudness_lufs");
+        assert!((album + 10.5).abs() < 1e-9, "album mean {album}");
+    }
+}
+
 #[tokio::test]
 async fn features_patch_then_get_roundtrips() {
     let (state, _dir) = env("features").await;

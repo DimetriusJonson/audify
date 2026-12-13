@@ -102,6 +102,8 @@ mod tests {
                 acousticness: None,
                 instrumentalness: None,
                 loudness_lufs: None,
+                sample_peak_dbfs: None,
+                album_loudness_lufs: None,
                 musical_mode: None,
                 genre_family: None,
                 mood_tags: "[]".into(),
