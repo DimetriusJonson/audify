@@ -18,5 +18,9 @@
   "0.1.4": {
     "en": "Volume normalization like VLC's ReplayGain: the player corrects loudness toward a target level, with album- and playlist-wide modes chosen automatically from what you launched, plus peak protection and a limiter. The player's volume/normalization/EQ row now appears on hover. Also: a unified «Recent» list with a «Сейчас уместно» card, imports keep their folder structure, the library folder is configurable, and track-title search is fixed.",
     "ru": "Нормализация громкости как ReplayGain в VLC: плеер выравнивает громкость до целевого уровня, с режимами по альбому и плейлисту, которые выбираются автоматически по тому, что запущено, защитой пиков и лимитером. Строка громкости/нормализации/EQ в плеере появляется при наведении. Также: единый список «Недавние», карточка «Сейчас уместно», импорт с сохранением структуры папок, настраиваемая папка библиотеки и исправленный поиск по названию трека."
+  },
+  "0.1.5": {
+    "en": "Code review fixes across the app and CI: layered architecture (model/server/frontend), 15 review items addressed, and continuous integration with tests, clippy and automated releases.",
+    "ru": "Исправления по code review во всём приложении и CI: слоистая архитектура (model/server/frontend), закрыты 15 пунктов ревью, добавлены непрерывная интеграция с тестами, clippy и автоматические релизы."
   }
 }
