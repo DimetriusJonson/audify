@@ -22,5 +22,9 @@
   "0.1.5": {
     "en": "Code review fixes across the app and CI: layered architecture (model/server/frontend), 15 review items addressed, and continuous integration with tests, clippy and automated releases.",
     "ru": "Исправления по code review во всём приложении и CI: слоистая архитектура (model/server/frontend), закрыты 15 пунктов ревью, добавлены непрерывная интеграция с тестами, clippy и автоматические релизы."
+  },
+  "0.1.6": {
+    "en": "Fix: analyzed tracks no longer miss their measured loudness — the EBU R128 meter was created without the integrated mode, so global loudness always failed; style: the neutral theme is now a muted blue instead of gray in light and dark mode.",
+    "ru": "Исправление: проанализированные треки больше не остаются без измеренной громкости — метр EBU R128 создавался без интегрированного режима, из-за чего глобальная громкость всегда завершалась ошибкой; стиль: нейтральная тема стала приглушённо-синей вместо серой в светлой и тёмной теме."
   }
 }
