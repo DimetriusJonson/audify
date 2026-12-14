@@ -27,6 +27,11 @@ jobs:
           sudo apt-get install -y libwebkit2gtk-4.1-dev libappindicator3-dev librsvg2-dev patchelf xdg-utils curl rpm libdbus-1-dev
       - uses: dtolnay/rust-toolchain@stable
       - uses: Swatinem/rust-cache@v2
+      # `site/` — выход cargo-leptos (в .gitignore). tauri-build из src-tauri/build.rs лишь
+      # проверяет существование путей из `bundle.resources` («../site»), содержимое нужно
+      # только при сборке бандла, которого в CI нет.
+      - name: Create empty site dir
+        run: mkdir -p site
       - name: Tests
         run: cargo test --workspace
 
@@ -44,5 +49,7 @@ jobs:
         with:
           components: clippy
       - uses: Swatinem/rust-cache@v2
+      - name: Create empty site dir
+        run: mkdir -p site
       - name: Clippy
         run: cargo clippy --workspace --all-targets -- -D warnings
