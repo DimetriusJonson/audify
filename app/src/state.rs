@@ -126,7 +126,7 @@ impl Default for ThemeStore {
 // ---------------------------------------------------------------------------
 
 /// The colour scheme on top of the light/dark theme: the standard amber palette
-/// or a neutral monochrome one. Orthogonal to [`ThemeMode`]: every style has
+/// or a muted indigo one. Orthogonal to [`ThemeMode`]: every style has
 /// both a light and a dark palette (see `style/tailwind.css`).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub enum UiStyle {

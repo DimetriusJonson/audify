@@ -99,7 +99,7 @@ pub fn SettingsPage(
 /// Описание варианта стиля: заголовок и подпись под ним.
 const STYLE_OPTIONS: [(UiStyle, &str); 2] = [
     (UiStyle::Standard, "Янтарные акценты, привычная палитра"),
-    (UiStyle::Neutral, "Приглушённые серые тона вместо янтарного"),
+    (UiStyle::Neutral, "Спокойный синий вместо янтарного"),
 ];
 
 #[component]
