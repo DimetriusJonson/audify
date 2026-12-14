@@ -218,7 +218,11 @@ fn sample_peak_db(samples: &[f32]) -> Option<f64> {
 /// Integrated loudness and loudness range via ebur128. `None` when the
 /// fragment is too short for a meaningful measurement (< 3 s for LRA).
 fn loudness(samples: &[f32], sample_rate: u32) -> (Option<f64>, Option<f64>) {
-    let Ok(mut ebu) = EbuR128::new(1, sample_rate, Mode::M | Mode::LRA) else {
+    // `Mode::I` is mandatory: gating blocks are only accumulated in that mode
+    // and `loudness_global()` returns `InvalidMode` without it — the old
+    // `Mode::M | Mode::LRA` made `loudness_lufs` permanently NULL. `Mode::I`
+    // implies M, `Mode::LRA` implies S.
+    let Ok(mut ebu) = EbuR128::new(1, sample_rate, Mode::I | Mode::LRA) else {
         return (None, None);
     };
     if ebu.add_frames_f32(samples).is_err() {
@@ -462,6 +466,20 @@ mod tests {
         for v in [f.energy, f.valence, f.danceability, f.acousticness, f.instrumentalness] {
             assert!(v.is_finite() && (0.0..=1.0).contains(&v), "feature out of range: {v}");
         }
+    }
+
+    /// Regression: `loudness_global()` needs `Mode::I` (gating blocks are only
+    /// collected in that mode). Without it `loudness_lufs` was always `None`
+    /// and `track_analysis.loudness_lufs` stayed empty for every track.
+    #[test]
+    fn extract_measures_loudness_of_non_silent_audio() {
+        let sr = 22050u32;
+        let f = extract(&audio(sine(440.0, 4 * sr as usize, sr, 0.5), sr), None);
+        let lufs = f.loudness_lufs.expect("non-silent audio must yield a loudness");
+        // 0.5-amplitude sine ≈ −9 dBFS; K-weighting is ~neutral at 440 Hz.
+        assert!(lufs > -15.0 && lufs < -3.0, "loudness {lufs} LUFS");
+        // LRA comes from the same call; the mode must keep producing it.
+        assert!(f.dynamic_range_db.is_none_or(|d| d.is_finite()));
     }
 
     #[test]
