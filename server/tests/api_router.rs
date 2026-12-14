@@ -117,7 +117,7 @@ async fn playlist_create_get_update_delete_roundtrip() {
     // Delete → 204, then the playlist is gone.
     let req = router!(state.clone())
         .clone()
-        .oneshot(Request::delete(&format!("/playlists/{id}")).body(Body::empty()).unwrap())
+        .oneshot(Request::delete(format!("/playlists/{id}")).body(Body::empty()).unwrap())
         .await
         .unwrap();
     assert_eq!(req.status(), StatusCode::NO_CONTENT);

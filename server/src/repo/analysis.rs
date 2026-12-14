@@ -469,27 +469,46 @@ pub async fn set_status(pool: &DbPool, job_id: i64, status: &str) -> Result<(), 
 /// Marks the job done once its backlog is fully drained: no `pending` and no
 /// `running` tracks left (a crash/cancel can leave `running` rows behind —
 /// they are reset here). Returns true when the job was finished.
+///
+/// CODE_REVIEW №10: `COUNT`, сброс `running → pending` и статус задания —
+/// в одной записи-транзакции, чтобы строка, захваченная другим воркером
+/// между счётом и сбросом, не теряла `running`.
 pub async fn finish_if_drained(pool: &DbPool, job_id: i64) -> Result<bool, AppError> {
+    // `BEGIN IMMEDIATE`: write-lock с самого начала, чтобы между `COUNT` и
+    // сбросом `running` не вклинивался чужой `claim_next`.
+    let mut tx = pool.begin_with("BEGIN IMMEDIATE").await?;
     let backlog: i64 = sqlx::query_scalar(
         "SELECT COUNT(*) FROM track_analysis WHERE status IN ('pending','running') AND locked = 0",
     )
-    .fetch_one(pool)
+    .fetch_one(&mut *tx)
     .await?;
-    if backlog == 0 {
-        let now = now_rfc3339();
-        sqlx::query(
-            r#"
-            UPDATE track_analysis SET status = 'pending', updated_at = ?
-            WHERE status = 'running'
-            "#,
-        )
-        .bind(&now)
-        .execute(pool)
-        .await?;
-        set_status(pool, job_id, "done").await?;
-        return Ok(true);
+    if backlog > 0 {
+        tx.rollback().await?;
+        return Ok(false);
     }
-    Ok(false)
+    let now = now_rfc3339();
+    sqlx::query(
+        r#"
+        UPDATE track_analysis SET status = 'pending', updated_at = ?
+        WHERE status = 'running'
+        "#,
+    )
+    .bind(&now)
+    .execute(&mut *tx)
+    .await?;
+    sqlx::query(
+        r#"
+        UPDATE analysis_jobs
+        SET status = 'done', finished_at = ?
+        WHERE id = ?
+        "#,
+    )
+    .bind(&now)
+    .bind(job_id)
+    .execute(&mut *tx)
+    .await?;
+    tx.commit().await?;
+    Ok(true)
 }
 
 /// Tracks waiting to be (or currently being) analysed.

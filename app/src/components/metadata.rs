@@ -82,7 +82,6 @@ pub fn MetadataSection(metadata: Arc<MetadataStore>, toasts: Arc<ToastStore>) ->
 
     let save = move |values: std::collections::HashMap<String, String>| {
         let (metadata, toasts) = (metadata_for_save.clone(), toasts_for_save.clone());
-        let load = load.clone();
         wasm_bindgen_futures::spawn_local(async move {
             match api::put_settings(&values).await {
                 Ok(()) => {
@@ -124,7 +123,6 @@ pub fn MetadataSection(metadata: Arc<MetadataStore>, toasts: Arc<ToastStore>) ->
     // environment, so every call clones the Arc out of it.
     let save_key = Arc::new({
         let (metadata, toasts) = (metadata.clone(), toasts.clone());
-        let load = load.clone();
         move |key: String| {
             let (metadata, toasts) = (metadata.clone(), toasts.clone());
             set_busy.set(true);
@@ -153,7 +151,6 @@ pub fn MetadataSection(metadata: Arc<MetadataStore>, toasts: Arc<ToastStore>) ->
     // block may not move the captured handles out of the closure environment).
     let clear_key = Arc::new({
         let (metadata, toasts) = (metadata.clone(), toasts.clone());
-        let load = load.clone();
         move || {
             let (metadata, toasts) = (metadata.clone(), toasts.clone());
             set_busy.set(true);
@@ -487,7 +484,7 @@ fn SliderRow(
                 prop:value=value
                 disabled=disabled
                 on:input=move |e| {
-                    if let Some(v) = event_target_value(&e).parse::<f64>().ok() {
+                    if let Ok(v) = event_target_value(&e).parse::<f64>() {
                         on_change(v);
                     }
                 }
@@ -666,7 +663,6 @@ pub fn ReviewModal(
                                             metadata=metadata
                                             toasts=toasts
                                             on_done={
-                                                let set_rows = set_rows;
                                                 Arc::new(move || {
                                                     // Reload the remaining review rows.
                                                     wasm_bindgen_futures::spawn_local(async move {
@@ -958,7 +954,7 @@ pub fn IdentificationDialog(
                                     <span class="text-ink-muted">" · заблокирован"</span>
                                 })}
                             </p>
-                            {row.candidate.as_ref().map(|c| candidate_block(c))}
+                            {row.candidate.as_ref().map(candidate_block)}
                             {(!row.missing_fields.is_empty()).then(|| view! {
                                 <p class="text-xs text-ink-muted">
                                     {format!("Не хватает: {}", row.missing_fields.iter().map(|f| field_label(f)).collect::<Vec<_>>().join(", "))}

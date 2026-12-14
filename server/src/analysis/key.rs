@@ -183,7 +183,7 @@ mod tests {
         }
         let est = estimate(&samples, rate);
         let tonic = est.key.expect("a sustained chord has a key");
-        let dist = ((tonic - 0).rem_euclid(12)).min(12 - tonic.rem_euclid(12));
+        let dist = (tonic.rem_euclid(12)).min(12 - tonic.rem_euclid(12));
         assert!(dist <= 2, "tonic {tonic} too far from C");
     }
 }

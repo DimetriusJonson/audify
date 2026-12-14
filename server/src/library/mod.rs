@@ -411,25 +411,29 @@ impl LibraryMoveManager {
         set_phase(&self.pool, job_id, "switching").await?;
         self.publish(job_id).await;
 
-        // П.1: защита от гонки — media/covers не должны появиться в цели.
+        // П.1/П.2 (CODE_REVIEW №3): возврат в `data_dir` — существующие
+        // media/covers уезжают в `.audify-old-*` (`ensure_default_root` при
+        // старте всегда создаёт `data_dir/media`, поэтому П.1 для `data_dir`
+        // срабатывать не должен). Для любой другой цели media/covers в ней —
+        // гонка, и цель отклоняется.
+        let data_dir =
+            dunce::canonicalize(&self.paths.data_dir).unwrap_or_else(|_| self.paths.data_dir.clone());
+        let back_to_default = target == data_dir
+            || dunce::canonicalize(target).unwrap_or_else(|_| target.to_path_buf()) == data_dir;
         for name in ["media", "covers"] {
-            if target.join(name).exists() {
+            let live = target.join(name);
+            if !live.exists() {
+                continue;
+            }
+            if back_to_default {
+                let old = target.join(format!(".audify-old-{name}-{job_id}"));
+                remove_dir_best_effort(&old);
+                std::fs::rename(&live, &old)?;
+            } else {
                 return Err(AppError::library(
                     "target_not_empty",
                     format!("в целевой папке уже есть {name}"),
                 ));
-            }
-        }
-
-        // П.2: возврат в data_dir — существующие media/covers уезжают в .audify-old-*.
-        if target == self.paths.data_dir {
-            for name in ["media", "covers"] {
-                let live = target.join(name);
-                if live.is_dir() {
-                    let old = target.join(format!(".audify-old-{name}-{job_id}"));
-                    remove_dir_best_effort(&old);
-                    std::fs::rename(&live, &old)?;
-                }
             }
         }
 
@@ -808,6 +812,9 @@ fn canonical_target(target: &str) -> Result<PathBuf, AppError> {
 
 fn validate_target(target: &str, current: &Path, data_dir: &Path) -> Result<PathBuf, AppError> {
     let canonical = canonical_target(target)?;
+    // CODE_REVIEW №4: `current` тоже канонизируем — сравнение «та же папка»
+    // не должно ломаться на симлинках.
+    let current = dunce::canonicalize(current).unwrap_or_else(|_| current.to_path_buf());
 
     // Пп.5–7: не та же папка, не вложена, не media/covers внутри текущей.
     if canonical == current {
@@ -816,7 +823,7 @@ fn validate_target(target: &str, current: &Path, data_dir: &Path) -> Result<Path
             "эта папка уже используется как библиотека",
         ));
     }
-    if canonical.starts_with(current) || current.starts_with(&canonical) {
+    if canonical.starts_with(&current) || current.starts_with(&canonical) {
         return Err(AppError::library(
             "same_location",
             "папки не должны быть вложены друг в друга",
@@ -898,6 +905,31 @@ pub async fn attach(
         return Err(AppError::library("target_not_empty", "папка не существует"));
     }
 
+    // CODE_REVIEW №6: attach подменяет корень библиотеки, поэтому запрещён,
+    // пока идёт перенос/импорт, и не может указывать на папку, пересекающуюся
+    // с текущей библиотекой (те же правила, что у `validate_target`).
+    if active_job(pool).await?.is_some() || crate::repo::imports::active_job(pool).await?.is_some()
+    {
+        return Err(AppError::library(
+            "library_busy",
+            "сначала дождитесь окончания текущей операции",
+        ));
+    }
+    let current = paths.library_dir();
+    let current = dunce::canonicalize(&current).unwrap_or(current);
+    if canonical == current || canonical.starts_with(&current) || current.starts_with(&canonical) {
+        return Err(AppError::library(
+            "same_location",
+            "папка пересекается с текущей библиотекой (вложенность)",
+        ));
+    }
+    if canonical == current.join("media") || canonical == current.join("covers") {
+        return Err(AppError::library(
+            "same_location",
+            "нельзя подключить media/ или covers/ как папку библиотеки",
+        ));
+    }
+
     // П.1: маркер и library_id.
     let marker = config::read_marker(&canonical)?.ok_or_else(|| {
         AppError::library("marker_mismatch", "в папке нет маркера библиотеки Audify")
@@ -925,8 +957,11 @@ pub async fn attach(
         ));
     }
 
-    // П.6: указатель + подмена корня; pending_cleanup очищается.
-    let pointer = LibraryPointer::new(marker.id, &canonical);
+    // П.6: указатель + подмена корня. `pending_cleanup` старого указателя
+    // сохраняем (CODE_REVIEW №6) — отложенная очистка не должна потеряться.
+    let mut pointer = LibraryPointer::new(marker.id, &canonical);
+    pointer.pending_cleanup =
+        read_pointer(&paths.data_dir).ok().flatten().map(|p| p.pending_cleanup).unwrap_or_default();
     write_pointer_atomic(&paths.data_dir, &pointer)?;
     paths.switch_library(LibraryRoot::new(canonical));
     Ok(())
@@ -937,7 +972,19 @@ pub async fn attach(
 // ---------------------------------------------------------------------------
 
 pub async fn build_status(pool: &DbPool, paths: &AppPaths) -> Result<LibraryStatus, AppError> {
-    let root = paths.library_root();
+    let mut root = paths.library_root();
+
+    // CODE_REVIEW №7: статус перепроверяет корень. Если он помечен
+    // недоступным (диск отмонтовали), но снова на месте — `available`
+    // становится true без перезапуска приложения.
+    if !root.available {
+        let expected = read_pointer(&paths.data_dir).ok().flatten().map(|p| p.library_id);
+        let fresh = config::validate_library_dir(&root.dir, expected.as_deref());
+        if fresh.available {
+            paths.switch_library(fresh.clone());
+        }
+        root = fresh;
+    }
 
     let track_count: (i64,) = sqlx::query_as("SELECT COUNT(*) FROM tracks").fetch_one(pool).await?;
 
@@ -1055,7 +1102,10 @@ pub async fn get_job(pool: &DbPool, id: i64) -> Result<LibraryMoveJob, AppError>
 }
 
 /// Активное задание (`active IS NOT NULL`), если есть.
-async fn active_job(pool: &DbPool) -> Result<Option<LibraryMoveJob>, AppError> {
+///
+/// `pub(crate)`: менеджеры импорта/анализа/идентификации проверяют занятость
+/// переноса перед стартом (CODE_REVIEW №2).
+pub(crate) async fn active_job(pool: &DbPool) -> Result<Option<LibraryMoveJob>, AppError> {
     Ok(sqlx::query_as(crate::sqlsafe::safe(job_sql(
         "WHERE active IS NOT NULL ORDER BY id LIMIT 1",
     )))

@@ -347,6 +347,15 @@ const REPEAT_KEY: &str = "audify.player.repeat";
 const PANEL_POS_KEY: &str = "audify.player.panel";
 const PANEL_VISIBLE_KEY: &str = "audify.player.panelVisible";
 
+/// CODE_REVIEW №12: окно дебаунса записи настроек на сервер. Перетаскивание
+/// ползунка громкости/эквалайзера больше не делает `PUT /settings` на каждый
+/// шаг — запрос уходит один раз после паузы в `PERSIST_DEBAUNCE_MS`.
+const PERSIST_DEBAUNCE_MS: u32 = 300;
+
+/// Generation counter of the debounced `persist`: устаревшие отложенные
+/// запросы сравнивают своё поколение с текущим и отменяются (last-value-wins).
+static PERSIST_GENERATION: AtomicU32 = AtomicU32::new(0);
+
 // ---------------------------------------------------------------------------
 // Equalizer
 // ---------------------------------------------------------------------------
@@ -900,6 +909,10 @@ impl PlayerState {
     }
 
     fn persist(&self) {
+        // CODE_REVIEW №12: localStorage пишем сразу (это дёшево и синхронно),
+        // а сетевой `PUT /settings` — с дебаунсом «последнее значение побеждает»:
+        // перетаскивание ползунка больше не шлёт десятки запросов, порядок
+        // применения на серверу гарантирован (один запрос на окно дебаунса).
         let _ = LocalStorage::set(VOLUME_KEY, self.volume.get());
         let _ = LocalStorage::set(SHUFFLE_KEY, self.shuffle.get());
         let _ = LocalStorage::set(REPEAT_KEY, self.repeat.get().stored());
@@ -948,7 +961,16 @@ impl PlayerState {
             "player.normalize.avoid_clipping".to_string(),
             if self.normalize_avoid_clipping.get() { "1" } else { "0" }.to_string(),
         );
+        // CODE_REVIEW №12: «последнее значение побеждает» — каждый вызов
+        // обновляет окно; запрос уходит один раз, если с момента вызова
+        // прошло не меньше `PERSIST_DEBAUNCE_MS` и никто не вызвал
+        // `persist` позже. Устаревшие ожидания ничего не отправляют.
+        let generation = PERSIST_GENERATION.fetch_add(1, Ordering::Relaxed) + 1;
         wasm_bindgen_futures::spawn_local(async move {
+            gloo_timers::future::TimeoutFuture::new(PERSIST_DEBAUNCE_MS).await;
+            if PERSIST_GENERATION.load(Ordering::Relaxed) != generation {
+                return;
+            }
             let _ = api::put_settings(&map).await;
         });
     }
@@ -1117,7 +1139,11 @@ impl PlayerState {
             return;
         }
         match self.index.get_untracked() {
-            Some(0) | None => self.seek(0),
+            // CODE_REVIEW №13: на первом треке «назад» перезапускает его же
+            // (перемотка в 0), а на пустом плеере не делает ничего —
+            // `seek` там no-op, а семантически это не «перемотка».
+            Some(0) => self.seek(0),
+            None => {}
             Some(i) => {
                 self.index.set(Some(i - 1));
                 self.load_and_play();
@@ -1770,6 +1796,12 @@ impl SharedEvents {
     }
 }
 
+impl Default for SharedEvents {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
 pub struct ImportStore {
     jobs: RwSignal<Vec<ImportJob>>,
     /// The job started from this session. The progress panel stays pinned to it
@@ -2120,12 +2152,11 @@ impl AnalysisStore {
         let status = me.status;
         let seq = me.refresh_seq.fetch_add(1, Relaxed) + 1;
         wasm_bindgen_futures::spawn_local(async move {
-            if let Ok(counts) = api::analysis_status().await {
-                if seq >= me.applied_seq.load(Relaxed) {
+            if let Ok(counts) = api::analysis_status().await
+                && seq >= me.applied_seq.load(Relaxed) {
                     me.applied_seq.store(seq, Relaxed);
                     status.set(Some(counts));
                 }
-            }
         });
     }
 

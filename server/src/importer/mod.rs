@@ -86,6 +86,14 @@ impl ImportManager {
         if !source.is_dir() {
             return Err(AppError::invalid(format!("папка не найдена: {}", source.display())));
         }
+        // CODE_REVIEW №2: импорт не запускается поверх активного переноса
+        // библиотеки — файлы физически переезжают во время копирования.
+        if crate::library::active_job(&self.pool).await?.is_some() {
+            return Err(AppError::library(
+                "library_busy",
+                "сначала дождитесь окончания переноса библиотеки",
+            ));
+        }
         if self.any_active().await? {
             return Err(AppError::invalid("импорт уже выполняется"));
         }

@@ -40,6 +40,26 @@ async fn non_loopback_host_is_forbidden() {
 }
 
 #[tokio::test]
+async fn loopback_prefixed_hosts_are_forbidden() {
+    // CODE_REVIEW №1: a prefix check let these through.
+    for host in [
+        "127.0.0.1.attacker.example",
+        "127.0.0.1.attacker.example:3000",
+        "127.0.0.1evil.example",
+        "localhost.attacker.example",
+        "localhostx:3000",
+        "[::1].attacker.example",
+        "notlocalhost",
+    ] {
+        assert_eq!(check(host, None).await, StatusCode::FORBIDDEN, "host {host} must be rejected");
+    }
+    // Bare loopback hosts (no port) still pass.
+    for host in ["127.0.0.1", "localhost", "[::1]"] {
+        assert_eq!(check(host, None).await, StatusCode::OK, "host {host} must pass");
+    }
+}
+
+#[tokio::test]
 async fn foreign_origin_is_forbidden() {
     assert_eq!(
         check("127.0.0.1:3000", Some("http://evil.example.com")).await,

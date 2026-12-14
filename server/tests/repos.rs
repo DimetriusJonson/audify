@@ -354,7 +354,9 @@ async fn recent_returns_played_albums_artists_and_playlists() {
         Some(models::RecentItem::Artist { item, .. }) if item.id == artist_id.0
     ));
 
-    // A playlist listen registers the playlist card — and only it.
+    // A playlist listen adds the playlist card; the track's album and artist
+    // are refreshed too (CODE_REVIEW №8: прослушивание из плейлиста
+    // засчитывается и альбому, и артисту).
     std::thread::sleep(std::time::Duration::from_millis(5));
     let playlist_ctx =
         repo::history::PlayContext { source: Some("playlist".to_string()), ..Default::default() };
@@ -362,12 +364,19 @@ async fn recent_returns_played_albums_artists_and_playlists() {
 
     let recent = repo::library::recent(&pool, 20).await.unwrap();
     assert_eq!(recent.items.len(), 3);
-    assert!(matches!(
-        recent.items.first(),
-        Some(models::RecentItem::Playlist { item, .. }) if item.id == playlist.id
-    ));
+    // Карточка плейлиста есть; альбом и артист того же трека обновлены, а не
+    // продублированы (все три карточки делят один `played_at` — порядок
+    // между ними нестабилен, проверяем состав).
+    assert!(recent.items.iter().any(|i| matches!(
+        i,
+        models::RecentItem::Playlist { item, .. } if item.id == playlist.id
+    )));
     assert_eq!(
         recent.items.iter().filter(|i| matches!(i, models::RecentItem::Album { .. })).count(),
+        1
+    );
+    assert_eq!(
+        recent.items.iter().filter(|i| matches!(i, models::RecentItem::Artist { .. })).count(),
         1
     );
 
@@ -380,8 +389,8 @@ async fn recent_returns_played_albums_artists_and_playlists() {
     let all = repo::library::list_tracks(&pool, 10, 0).await.unwrap();
     assert!(all.tracks.iter().any(|t| t.id == t3));
 
-    // A smart-playlist listen registers the preset itself: its album and
-    // artist never reach the shelves, and the playlist joins the smart group.
+    // A smart-playlist listen registers the preset itself plus the track's
+    // album and artist cards (CODE_REVIEW №8).
     sqlx::query("INSERT INTO artists (name) VALUES ('Смарт-артист')").execute(&pool).await.unwrap();
     let smart_artist: (i64,) = sqlx::query_as("SELECT id FROM artists WHERE name = 'Смарт-артист'")
         .fetch_one(&pool)
@@ -420,7 +429,8 @@ async fn recent_returns_played_albums_artists_and_playlists() {
             .iter()
             .any(|i| matches!(i, models::RecentItem::Smart { item, .. } if item.key == "evening"))
     );
-    // The smart listen's album and artist stay out of the shelves.
+    // The smart listen's album and artist stay out of the shelves
+    // (умная подборка регистрирует только свою карточку).
     assert!(!recent.items.iter().any(
         |i| matches!(i, models::RecentItem::Album { item, .. } if item.title == "Смарт-альбом")
     ));
@@ -441,6 +451,86 @@ async fn recent_returns_played_albums_artists_and_playlists() {
         recent.items.first(),
         Some(models::RecentItem::Smart { item, .. }) if item.key == "evening"
     ));
+}
+
+/// CODE_REVIEW №8: 30 прослушиваний альбомов + 1 прослушивание артиста при
+/// `limit=10` — артист всё равно в выдаче (квота на тип + добор).
+#[tokio::test]
+async fn recent_quota_keeps_a_single_artist_among_many_albums() {
+    let pool = pool().await;
+
+    // 30 альбомов у разных артистов, у каждого один трек.
+    for i in 0..30 {
+        sqlx::query("INSERT INTO artists (name) VALUES (?)")
+            .bind(format!("Артист {i}"))
+            .execute(&pool)
+            .await
+            .unwrap();
+        sqlx::query("INSERT INTO albums (artist_id, title) VALUES ((SELECT id FROM artists WHERE name = ?), ?)")
+            .bind(format!("Артист {i}"))
+            .bind(format!("Альбом {i}"))
+            .execute(&pool)
+            .await
+            .unwrap();
+        sqlx::query(
+            "INSERT INTO tracks (artist_id, album_id, title, duration_ms, path, file_hash, added_at) \
+             VALUES ((SELECT id FROM artists WHERE name = ?), \
+                     (SELECT id FROM albums WHERE title = ?), ?, 1000, ?, ?, ?)",
+        )
+        .bind(format!("Артист {i}"))
+        .bind(format!("Альбом {i}"))
+        .bind(format!("Т{i}"))
+        .bind(format!("media/a{i}.wav"))
+        .bind(format!("ha{i}"))
+        .bind(models::now_rfc3339())
+        .execute(&pool)
+        .await
+        .unwrap();
+    }
+
+    // 30 свежих прослушиваний альбомов (без источника).
+    for i in 0..30 {
+        let track: (i64,) =
+            sqlx::query_as("SELECT id FROM tracks WHERE path = ?")
+                .bind(format!("media/a{i}.wav"))
+                .fetch_one(&pool)
+                .await
+                .unwrap();
+        repo::history::mark_played(&pool, track.0, None, &Default::default()).await.unwrap();
+    }
+
+    // Прослушивание артиста, но СТАРШЕ всех альбомных.
+    sqlx::query("INSERT INTO artists (name) VALUES ('Старый артист')")
+        .execute(&pool)
+        .await
+        .unwrap();
+    sqlx::query(
+        "INSERT INTO tracks (artist_id, title, duration_ms, path, file_hash, added_at) \
+         VALUES ((SELECT id FROM artists WHERE name = 'Старый артист'), 'Старый трек', 1000, 'media/old.wav', 'ho', ?)",
+    )
+    .bind(models::now_rfc3339())
+    .execute(&pool)
+    .await
+    .unwrap();
+    let old_track: (i64,) =
+        sqlx::query_as("SELECT id FROM tracks WHERE path = 'media/old.wav'").fetch_one(&pool).await.unwrap();
+    sqlx::query(
+        "INSERT INTO play_history (track_id, played_at, source) \
+         VALUES (?, '2020-01-01T00:00:00.000Z', 'artist')",
+    )
+    .bind(old_track.0)
+    .execute(&pool)
+    .await
+    .unwrap();
+
+    let recent = repo::library::recent(&pool, 10).await.unwrap();
+    assert_eq!(recent.items.len(), 10);
+    assert!(
+        recent.items.iter().any(
+            |i| matches!(i, models::RecentItem::Artist { item, .. } if item.name == "Старый артист")
+        ),
+        "одиночное прослушивание артиста вытеснено 30 альбомами при limit=10"
+    );
 }
 
 #[tokio::test]
@@ -733,7 +823,7 @@ async fn save_failed_walks_the_retry_ladder() {
                 analysis_row(&pool, id).await;
             let next = next.expect("retry delay must be scheduled");
             let dt = chrono::DateTime::parse_from_rfc3339(&next).unwrap();
-            (dt.timestamp() - chrono::Utc::now().timestamp()) as i64
+            dt.timestamp() - chrono::Utc::now().timestamp()
         }
     };
 
@@ -896,6 +986,107 @@ async fn update_job_is_frozen_after_cancel() {
     assert_eq!((job.processed, job.failed), (2, 0), "counters must stay frozen");
 }
 
+/// CODE_REVIEW №9: `JobOutcome::Nothing` («трек уже размечен») — это
+/// обработанный трек, а не пропуск: `processed` растёт, `skipped` нет.
+#[tokio::test]
+async fn identification_nothing_counts_as_processed_not_skipped() {
+    let pool = pool().await;
+    let job = repo::identification::create_job(&pool, "manual", 0).await.unwrap();
+
+    repo::identification::update_job(&pool, job.id, Some("Трек"), repo::identification::JobOutcome::Nothing)
+        .await
+        .unwrap();
+    let job = repo::identification::get_job(&pool, job.id).await.unwrap();
+    assert_eq!((job.processed, job.skipped), (1, 0));
+
+    // А обычный пропуск по-прежнему идёт в `skipped`.
+    repo::identification::update_job(&pool, job.id, None, repo::identification::JobOutcome::Skipped)
+        .await
+        .unwrap();
+    let job = repo::identification::get_job(&pool, job.id).await.unwrap();
+    assert_eq!((job.processed, job.skipped), (2, 1));
+}
+
+/// CODE_REVIEW №10: пока есть backlog (в том числе новая строка, появившаяся
+/// параллельно с завершением), `finish_if_drained` не сбрасывает `running` —
+/// захваченный воркером трек не теряет состояние.
+#[tokio::test]
+async fn finish_if_drained_never_clobbers_a_live_running_claim() {
+    // Анализ.
+    let pool = pool().await;
+    let t1 = add_queued_track(&pool, "А1").await;
+    let t2 = add_queued_track(&pool, "А2").await;
+    let claim = repo::analysis::claim_next(&pool, 1).await.unwrap().expect("т1");
+    assert_eq!(claim.track_id, t1);
+
+    let job = repo::analysis::create_job(&pool, "manual", 2).await.unwrap();
+    assert!(!repo::analysis::finish_if_drained(&pool, job.id).await.unwrap());
+    let (status,): (String,) =
+        sqlx::query_as("SELECT status FROM track_analysis WHERE track_id = ?").bind(t1).fetch_one(&pool).await.unwrap();
+    assert_eq!(status, "running", "взятый воркером трек не должен терять claim");
+
+    // Идентификация: то же поведение на `track_identification`.
+    for t in [t1, t2] {
+        sqlx::query("INSERT INTO track_identification (track_id, status, version) VALUES (?, 'pending', 0)")
+            .bind(t)
+            .execute(&pool)
+            .await
+            .unwrap();
+    }
+    let claim = repo::identification::claim_next(&pool, 0).await.unwrap().expect("t1");
+    let job = repo::identification::create_job(&pool, "manual", 2).await.unwrap();
+    assert!(!repo::identification::finish_if_drained(&pool, job.id).await.unwrap());
+    let (status,): (String,) = sqlx::query_as("SELECT status FROM track_identification WHERE track_id = ?")
+        .bind(claim.track_id)
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+    assert_eq!(status, "running");
+
+    // Очередь опустошена: задание действительно завершается, `running` не
+    // остаётся виси вечно.
+    sqlx::query("UPDATE track_analysis SET status = 'done'")
+        .execute(&pool)
+        .await
+        .unwrap();
+    sqlx::query("UPDATE track_identification SET status = 'done' WHERE status = 'running'")
+        .execute(&pool)
+        .await
+        .unwrap();
+    assert!(repo::analysis::finish_if_drained(&pool, job.id).await.unwrap());
+    let job = repo::analysis::get_job(&pool, job.id).await.unwrap();
+    assert_eq!(job.status, "done");
+}
+
+/// CODE_REVIEW №14: `requeue_unavailable` увеличивает `total` активного
+/// задания — контракт `processed <= total` сохраняется.
+#[tokio::test]
+async fn requeue_unavailable_grows_active_job_total() {
+    let pool = pool().await;
+    let t1 = add_queued_track(&pool, "Р1").await;
+    let t2 = add_queued_track(&pool, "Р2").await;
+    for t in [t1, t2] {
+        sqlx::query("INSERT INTO track_identification (track_id, status, version, error) VALUES (?, 'skipped', 0, 'no_key')")
+            .bind(t)
+            .execute(&pool)
+            .await
+            .unwrap();
+    }
+
+    let job = repo::identification::create_job(&pool, "manual", 0).await.unwrap();
+
+    let requeued = repo::identification::requeue_unavailable(&pool).await.unwrap();
+    assert_eq!(requeued, 2);
+    let job = repo::identification::get_job(&pool, job.id).await.unwrap();
+    assert_eq!((job.processed, job.total), (0, 2), "`total` вырос на число re-queue");
+
+    // Нет skipped-строк — `total` не меняется.
+    let requeued = repo::identification::requeue_unavailable(&pool).await.unwrap();
+    assert_eq!(requeued, 0);
+    let job = repo::identification::get_job(&pool, job.id).await.unwrap();
+    assert_eq!(job.total, 2);
+}
+
 /// `mark_played` records the listener's local-time context and the shared
 /// `TimeBucket` boundaries (CODE_REVIEW №15).
 #[tokio::test]
@@ -924,7 +1115,8 @@ async fn mark_played_records_local_time_context() {
     .await
     .unwrap();
 
-    let rows: Vec<(i64, Option<String>, Option<String>, Option<String>)> = sqlx::query_as(
+    type PlayRow = (i64, Option<String>, Option<String>, Option<String>);
+    let rows: Vec<PlayRow> = sqlx::query_as(
         "SELECT local_hour, time_bucket, smart_key, source FROM play_history ORDER BY id",
     )
     .fetch_all(&pool)

@@ -457,7 +457,7 @@ mod tests {
         assert!(f.energy < 0.05, "energy {}", f.energy);
         assert_eq!(f.onset_rate, 0.0);
         assert!(f.bpm.is_none(), "silence has no tempo: {:?}", f.bpm);
-        assert!(f.loudness_lufs.map_or(true, |l| l < -30.0));
+        assert!(f.loudness_lufs.is_none_or(|l| l < -30.0));
         // Every 0..1 feature stays in range, nothing is NaN.
         for v in [f.energy, f.valence, f.danceability, f.acousticness, f.instrumentalness] {
             assert!(v.is_finite() && (0.0..=1.0).contains(&v), "feature out of range: {v}");

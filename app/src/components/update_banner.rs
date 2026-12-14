@@ -155,7 +155,7 @@ pub fn UpdateBanner(update: Arc<UpdateStore>) -> impl IntoView {
                         </div>
                     </Show>
 
-                    {(&actions)()}
+                    {actions()}
                 </div>
             </div>
         </Show>

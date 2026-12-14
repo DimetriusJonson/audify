@@ -10,6 +10,7 @@ use axum::{
 };
 use leptos::config::LeptosOptions;
 use tower::ServiceExt;
+use tower_http::compression::predicate::{DefaultPredicate, Predicate};
 use tower_http::compression::CompressionLayer;
 use tower_http::limit::RequestBodyLimitLayer;
 use tower_http::services::ServeDir;
@@ -52,7 +53,21 @@ pub async fn build_app_router(
         .layer(middleware::from_fn(crate::app_router::guard::host_origin_guard))
         .layer(RequestBodyLimitLayer::new(MAX_BODY_BYTES))
         .layer(TimeoutLayer::with_status_code(StatusCode::REQUEST_TIMEOUT, REQUEST_TIMEOUT))
-        .layer(CompressionLayer::new().br(true).gzip(true))
+        .layer(
+            CompressionLayer::new()
+                .br(true)
+                .gzip(true)
+                // CODE_REVIEW №5: потоковое аудио не сжимаем — `<audio>`
+                // полагается на точный Content-Length и Range/206.
+                .compress_when(DefaultPredicate::new().and(
+                    |_status: StatusCode,
+                     _version: http::Version,
+                     _headers: &http::HeaderMap,
+                     extensions: &http::Extensions| {
+                        extensions.get::<media_router::NoCompression>().is_none()
+                    },
+                )),
+        )
 }
 
 /// Serves files from the site root (`/pkg/*`, `/favicon.svg`, `/manifest.json`)

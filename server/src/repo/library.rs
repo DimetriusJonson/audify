@@ -77,16 +77,20 @@ pub async fn search(pool: &DbPool, q: &str, limit: i64) -> Result<SearchResults,
 }
 
 /// The "recent" shelf: everything played recently, as one interleaved list
-/// sorted by the newest listen. Each listen registers exactly one card — the
-/// entity the player was pointed at when the listen started, taken from
-/// `play_history.source`/`smart_key`/`playlist_id`:
+/// sorted by the newest listen. A listen registers cards per entity, taken
+/// from `play_history.source`/`smart_key`/`playlist_id`:
 /// - `smart_key` set → the smart playlist itself;
-/// - `playlist_id` set → that playlist;
+/// - `playlist_id` set → that playlist, plus the track's album and artist;
 /// - `source = 'artist'` → the track's artist;
-/// - `source = 'album'`, or an unattributed listen (`library`/`home`/older
-///   rows without a source) → the track's album.
+/// - `source = 'album'`, or an unattributed listen (`library`/`home`/rows
+///   without a source) → the track's album.
+///
 /// `played_at` is an RFC3339 UTC string, so sorting the merged list by it
 /// (descending) orders the cards by recency across all kinds.
+///
+/// CODE_REVIEW №8: один доминирующий тип больше не вытесняет остальные —
+/// у каждого типа с кандидатами гарантированная квота (`limit / present`),
+/// остаток добирается самыми свежими карточками любого типа.
 #[derive(sqlx::FromRow)]
 struct RecentAlbumRow {
     played_at: String,
@@ -124,23 +128,9 @@ pub async fn recent(pool: &DbPool, limit: i64) -> Result<RecentPlayed, AppError>
     .fetch_all(pool)
     .await?;
 
-    let mut items: Vec<RecentItem> = Vec::new();
-
-    for (key, played_at) in smart_rows {
-        let Some(preset) = crate::smart::presets::by_key(&key) else {
-            continue;
-        };
-        items.push(RecentItem::Smart {
-            played_at,
-            item: SmartRecent {
-                key,
-                title: preset.title.to_string(),
-                description: preset.description.to_string(),
-                icon: preset.icon.to_string(),
-            },
-        });
-    }
-
+    // CODE_REVIEW №8: у альбома «давность» считается по любым прослушиваниям
+    // его треков, кроме умных подборок, — прослушивание из плейлиста
+    // засчитывается и альбому.
     let album_rows: Vec<RecentAlbumRow> = sqlx::query_as(
         "SELECT MAX(ph.played_at) AS played_at, \
          al.id AS id, al.artist_id AS artist_id, ar.name AS artist_name, \
@@ -152,18 +142,18 @@ pub async fn recent(pool: &DbPool, limit: i64) -> Result<RecentPlayed, AppError>
          JOIN artists ar ON ar.id = al.artist_id \
          JOIN tracks pl ON pl.album_id = al.id \
          JOIN play_history ph ON ph.track_id = pl.id \
-          AND ph.smart_key IS NULL AND ph.playlist_id IS NULL \
-          AND (ph.source IS NULL OR ph.source IN ('album', 'library', 'home')) \
+          AND ph.smart_key IS NULL \
+          AND (ph.source IS NULL OR ph.source IN ('album', 'library', 'home') \
+               OR ph.playlist_id IS NOT NULL) \
          GROUP BY al.id \
          ORDER BY MAX(ph.played_at) DESC, MAX(ph.id) DESC LIMIT ?",
     )
     .bind(limit)
     .fetch_all(pool)
     .await?;
-    items.extend(
-        album_rows.into_iter().map(|r| RecentItem::Album { played_at: r.played_at, item: r.album }),
-    );
 
+    // CODE_REVIEW №8: артист «недавний» не только при `source = 'artist'`,
+    // но и при прослушивании из плейлиста.
     let artist_rows: Vec<RecentArtistRow> = sqlx::query_as(
         "SELECT MAX(ph.played_at) AS played_at, \
          a.id AS id, a.name AS name, a.genre AS genre, a.bio AS bio, \
@@ -173,18 +163,14 @@ pub async fn recent(pool: &DbPool, limit: i64) -> Result<RecentPlayed, AppError>
          (SELECT COUNT(*) FROM albums al WHERE al.artist_id = a.id) AS album_count \
          FROM artists a \
          JOIN tracks pl ON pl.artist_id = a.id \
-         JOIN play_history ph ON ph.track_id = pl.id AND ph.source = 'artist' \
+         JOIN play_history ph ON ph.track_id = pl.id \
+          AND (ph.source = 'artist' OR ph.playlist_id IS NOT NULL) \
          GROUP BY a.id \
          ORDER BY MAX(ph.played_at) DESC, MAX(ph.id) DESC LIMIT ?",
     )
     .bind(limit)
     .fetch_all(pool)
     .await?;
-    items.extend(
-        artist_rows
-            .into_iter()
-            .map(|r| RecentItem::Artist { played_at: r.played_at, item: r.artist }),
-    );
 
     let playlist_rows: Vec<RecentPlaylistRow> = sqlx::query_as(
         "SELECT MAX(ph.played_at) AS played_at, \
@@ -199,16 +185,57 @@ pub async fn recent(pool: &DbPool, limit: i64) -> Result<RecentPlayed, AppError>
     .bind(limit)
     .fetch_all(pool)
     .await?;
-    items.extend(
-        playlist_rows
-            .into_iter()
-            .map(|r| RecentItem::Playlist { played_at: r.played_at, item: r.playlist }),
-    );
+
+    // CODE_REVIEW №8: квота на тип + добор, а не слепой общий truncate —
+    // иначе 30 свежих альбомов вытесняют артиста с одним свежим прослушиванием.
+    let smart_items: Vec<RecentItem> = smart_rows
+        .into_iter()
+        .filter_map(|(key, played_at)| {
+            let preset = crate::smart::presets::by_key(&key)?;
+            Some(RecentItem::Smart {
+                played_at,
+                item: SmartRecent {
+                    key,
+                    title: preset.title.to_string(),
+                    description: preset.description.to_string(),
+                    icon: preset.icon.to_string(),
+                },
+            })
+        })
+        .collect();
+    let album_items: Vec<RecentItem> = album_rows
+        .into_iter()
+        .map(|r| RecentItem::Album { played_at: r.played_at, item: r.album })
+        .collect();
+    let artist_items: Vec<RecentItem> = artist_rows
+        .into_iter()
+        .map(|r| RecentItem::Artist { played_at: r.played_at, item: r.artist })
+        .collect();
+    let playlist_items: Vec<RecentItem> = playlist_rows
+        .into_iter()
+        .map(|r| RecentItem::Playlist { played_at: r.played_at, item: r.playlist })
+        .collect();
+
+    let mut groups = [smart_items, album_items, artist_items, playlist_items];
+    let present = groups.iter().filter(|g| !g.is_empty()).count();
+    let mut items: Vec<RecentItem> = Vec::new();
+    if present > 0 {
+        let quota = (limit as usize).div_ceil(present);
+        let mut rest: Vec<RecentItem> = Vec::new();
+        for group in &mut groups {
+            let take = group.len().min(quota as usize);
+            items.extend(group.drain(..take));
+            rest.append(group);
+        }
+        // Добор: самые свежие оставшиеся карточки любого типа.
+        rest.sort_by(|a, b| b.played_at().cmp(a.played_at()));
+        items.extend(rest.into_iter().take((limit as usize).saturating_sub(items.len())));
+    }
+    items.truncate(limit as usize);
 
     // Interleave the kinds by the time of the last listen, newest first.
     // Stable sort: equal timestamps keep the per-group order from above.
     items.sort_by(|a, b| b.played_at().cmp(a.played_at()));
-    items.truncate(limit as usize);
 
     Ok(RecentPlayed { items })
 }

@@ -253,6 +253,10 @@ impl AppPaths {
     }
 
     fn with_root(data_dir: PathBuf, root: LibraryRoot) -> Self {
+        // CODE_REVIEW №4: `data_dir` канонизируется один раз — сравнения с
+        // ним в `validate_target`/`run_phases` получают каноническую форму,
+        // даже если приложение запущено через симлинк на `data_dir`.
+        let data_dir = dunce::canonicalize(&data_dir).unwrap_or(data_dir);
         let db_path = data_dir.join("library.db");
         Self { data_dir, db_path, library: Arc::new(ArcSwap::from_pointee(root)) }
     }
@@ -320,7 +324,10 @@ impl AppPaths {
 /// Проверяет выбранный корень при старте (§5.3): для пользовательской папки
 /// `create_dir_all` никогда не вызывается — иначе на несмонтированном диске
 /// появится пустая папка на корневой ФС.
-fn validate_library_dir(dir: &std::path::Path, expected_id: Option<&str>) -> LibraryRoot {
+///
+/// `pub`: вызывается ещё и из `build_status` (CODE_REVIEW №7) — статус
+/// перепроверяет корень, чтобы вернувшийся диск снова стал `available`.
+pub fn validate_library_dir(dir: &std::path::Path, expected_id: Option<&str>) -> LibraryRoot {
     let meta = match std::fs::metadata(dir) {
         Ok(meta) => meta,
         Err(_) => return LibraryRoot::unavailable(dir, LibraryProblem::NotFound),

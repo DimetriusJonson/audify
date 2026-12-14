@@ -90,11 +90,10 @@ fn is_placeholder_title(value: &str, file_stem: &str) -> bool {
     if !v.is_empty() && v.chars().all(|c| c.is_ascii_digit()) {
         return true;
     }
-    if let Some(rest) = lower.strip_prefix("track ") {
-        if !rest.is_empty() && rest.chars().all(|c| c.is_ascii_digit()) {
+    if let Some(rest) = lower.strip_prefix("track ")
+        && !rest.is_empty() && rest.chars().all(|c| c.is_ascii_digit()) {
             return true;
         }
-    }
     !file_stem.is_empty() && v == file_stem
 }
 

@@ -11,7 +11,7 @@ use axum::{
 };
 use common::{add_track, body_bytes, env};
 use server::app_router::media_router;
-use tower::ServiceExt;
+use tower::{Service, ServiceExt};
 
 fn router(state: server::AppState) -> Router {
     Router::new().route("/media/tracks/{id}", get(media_router::stream_track)).with_state(state)
@@ -278,4 +278,60 @@ async fn album_image_without_row_is_404() {
     let (state, _dir) = env("image-missing").await;
     let resp = get_image(state, "/media/album-images/999999").await;
     assert_eq!(resp.status(), StatusCode::NOT_FOUND);
+}
+
+/// CODE_REVIEW №5: глобальный compression не ломает стрим трека — нет
+/// `Content-Encoding`, точный `Content-Length`, Range по-прежнему 206.
+#[tokio::test]
+async fn track_stream_survives_compression_layer() {
+    let (state, dir) = env("stream-compress").await;
+    let bytes: Vec<u8> = (0..8192u32).map(|i| (i % 251) as u8).collect();
+    std::fs::write(dir.join("media").join("track.mp3"), &bytes).unwrap();
+    let track = add_track(&state.pool, "Трек", "media/track.mp3", false).await;
+
+    let server::AppState { pool, paths, importer, library, analysis, identification, leptos_options } =
+        state;
+    let app = server::app_router::build_app_router::build_app_router(
+        pool,
+        paths,
+        importer,
+        library,
+        analysis,
+        identification,
+        leptos_options,
+    )
+    .await;
+
+    // Полный ответ: сжатия нет, Content-Length точный.
+    let mut app = app;
+    let resp = app
+        .call(
+            Request::get(format!("/api/media/tracks/{track}"))
+                .header(header::HOST, "127.0.0.1:3000")
+                .header(header::ACCEPT_ENCODING, "gzip")
+                .body(Body::empty())
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(resp.status(), StatusCode::OK);
+    assert!(resp.headers().get(header::CONTENT_ENCODING).is_none());
+    assert_eq!(resp.headers()[header::CONTENT_LENGTH].to_str().unwrap(), "8192");
+    assert_eq!(body_bytes(resp).await, bytes);
+
+    // Range: 206 и точные байты, без сжатия.
+    let resp = app
+        .call(
+            Request::get(format!("/api/media/tracks/{track}"))
+                .header(header::HOST, "127.0.0.1:3000")
+                .header(header::ACCEPT_ENCODING, "gzip")
+                .header(header::RANGE, "bytes=10-19")
+                .body(Body::empty())
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(resp.status(), StatusCode::PARTIAL_CONTENT);
+    assert!(resp.headers().get(header::CONTENT_ENCODING).is_none());
+    assert_eq!(body_bytes(resp).await, bytes[10..20]);
 }

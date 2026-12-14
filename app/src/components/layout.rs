@@ -175,7 +175,7 @@ fn SearchBar() -> impl IntoView {
             return;
         }
         let player = crate::app::stores().player;
-        let (set_results, set_open) = (set_results.clone(), set_open.clone());
+        let (set_results, set_open) = (set_results, set_open);
         let navigate = navigate.clone();
         wasm_bindgen_futures::spawn_local(async move {
             let results = match results.get_untracked() {

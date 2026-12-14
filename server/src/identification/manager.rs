@@ -184,6 +184,14 @@ impl IdentificationManager {
         track_ids: &[i64],
         options: StartOptions,
     ) -> Result<IdentificationJob, AppError> {
+        // CODE_REVIEW №2: идентификация не запускается поверх активного
+        // переноса библиотеки — файлы физически меняются во время копирования.
+        if crate::library::active_job(&self.pool).await?.is_some() {
+            return Err(AppError::library(
+                "library_busy",
+                "сначала дождитесь окончания переноса библиотеки",
+            ));
+        }
         // An in-flight job already consumes the pending backlog — appending
         // tracks and returning the current job is enough. The kick matters:
         // idle workers would otherwise sleep up to 60 s before noticing.
@@ -489,7 +497,7 @@ impl IdentificationManager {
                     track_id,
                     track.attempts,
                     IDENTIFICATION_VERSION,
-                    &reason,
+                    reason,
                 )
                 .await;
                 tracing::debug!(track = %title, "skipped: {reason}");
@@ -714,11 +722,10 @@ impl IdentificationManager {
             };
 
         // Cover availability check (only when a cover is missing).
-        if let Some(r) = result.as_mut() {
-            if request.missing.contains(&MissingField::Cover) && settings.download_covers {
+        if let Some(r) = result.as_mut()
+            && request.missing.contains(&MissingField::Cover) && settings.download_covers {
                 r.cover_available = r.candidate.release_group_mbid.is_some();
             }
-        }
 
         Ok(result)
     }
@@ -813,11 +820,10 @@ impl IdentificationManager {
 
         let mut fields = applicable_fields(candidate, &missing_now, &existing, &file_stem);
         // Manual path: only the fields the user picked (empty = everything).
-        if let Some(picked) = manual_fields {
-            if !picked.is_empty() {
+        if let Some(picked) = manual_fields
+            && !picked.is_empty() {
                 fields.retain(|f| picked.contains(f));
             }
-        }
         if fields.is_empty() {
             // Nothing applicable anymore (user filled the fields meanwhile or
             // the candidate lacks them, e.g. disc_no). Still mark the row
@@ -854,8 +860,8 @@ impl IdentificationManager {
 
         // 3. Artist upsert (only when artist is missing).
         let mut artist_id: i64 = row.get("artist_id");
-        if fields.contains(&MissingField::Artist) {
-            if let Some(name) = &candidate.artist {
+        if fields.contains(&MissingField::Artist)
+            && let Some(name) = &candidate.artist {
                 let id: i64 = sqlx::query(
                     "INSERT INTO artists (name, created_at) VALUES (?, ?) \
                      ON CONFLICT(name) DO UPDATE SET name = excluded.name RETURNING id",
@@ -868,7 +874,6 @@ impl IdentificationManager {
                 .get("id");
                 artist_id = id;
             }
-        }
 
         // 4. Album upsert under the album artist (only when album is missing).
         // Album artist: candidate → track artist fallback (AcoustID does not
@@ -950,12 +955,11 @@ impl IdentificationManager {
         let now = crate::models::now_rfc3339();
         let mut sets: Vec<String> = Vec::new();
         let mut values: Vec<String> = Vec::new();
-        if fields.contains(&MissingField::Title) {
-            if let Some(title) = &candidate.title {
+        if fields.contains(&MissingField::Title)
+            && let Some(title) = &candidate.title {
                 sets.push("title = ?".into());
                 values.push(title.clone());
             }
-        }
         if fields.contains(&MissingField::Artist) {
             sets.push("artist_id = ?".into());
             values.push(artist_id.to_string());
@@ -964,18 +968,16 @@ impl IdentificationManager {
             sets.push("album_id = ?".into());
             values.push(new_album_id.to_string());
         }
-        if fields.contains(&MissingField::TrackNo) {
-            if let Some(no) = candidate.track_no {
+        if fields.contains(&MissingField::TrackNo)
+            && let Some(no) = candidate.track_no {
                 sets.push("track_no = ?".into());
                 values.push(no.to_string());
             }
-        }
-        if fields.contains(&MissingField::DiscNo) {
-            if let Some(no) = candidate.disc_no {
+        if fields.contains(&MissingField::DiscNo)
+            && let Some(no) = candidate.disc_no {
                 sets.push("disc_no = ?".into());
                 values.push(no.to_string());
             }
-        }
         if !sets.is_empty() {
             let sql = format!("UPDATE tracks SET {} WHERE id = ?", sets.join(", "));
             let mut q = sqlx::query(crate::sqlsafe::safe(sql));
@@ -988,8 +990,8 @@ impl IdentificationManager {
 
         // 6. Album genre/year/cover refresh (when the album row exists).
         if let Some(album_id) = album_id {
-            if fields.contains(&MissingField::Year) {
-                if let Some(year) = candidate.year {
+            if fields.contains(&MissingField::Year)
+                && let Some(year) = candidate.year {
                     sqlx::query("UPDATE albums SET year = COALESCE(year, ?) WHERE id = ?")
                         .bind(year)
                         .bind(album_id)
@@ -997,9 +999,8 @@ impl IdentificationManager {
                         .await
                         .map_err(|e| e.to_string())?;
                 }
-            }
-            if fields.contains(&MissingField::Genre) {
-                if let Some(genre) = &candidate.genre {
+            if fields.contains(&MissingField::Genre)
+                && let Some(genre) = &candidate.genre {
                     sqlx::query("UPDATE albums SET genre = COALESCE(genre, ?) WHERE id = ?")
                         .bind(genre)
                         .bind(album_id)
@@ -1007,7 +1008,6 @@ impl IdentificationManager {
                         .await
                         .map_err(|e| e.to_string())?;
                 }
-            }
         }
 
         // 7. track_identification: done + applied_fields + release-group/score.

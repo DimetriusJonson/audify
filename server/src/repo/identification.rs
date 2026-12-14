@@ -588,7 +588,11 @@ pub async fn update_job(
         JobOutcome::Identified => (1, 0, 0, 0, 0),
         JobOutcome::Review => (0, 1, 0, 0, 0),
         JobOutcome::NoMatch => (0, 0, 1, 0, 0),
-        JobOutcome::Skipped | JobOutcome::Nothing => (0, 0, 0, 1, 0),
+        JobOutcome::Skipped => (0, 0, 0, 1, 0),
+        // CODE_REVIEW №9: «трек уже размечен» — это обработанный трек, а не
+        // пропуск из-за настроек; `skipped` остаётся только для
+        // `disabled|no_key|no_consent|codec|too_short`.
+        JobOutcome::Nothing => (0, 0, 0, 0, 0),
         JobOutcome::Failed => (0, 0, 0, 0, 1),
     };
     sqlx::query(
@@ -617,27 +621,48 @@ pub async fn update_job(
 }
 
 /// Marks the job done once its backlog is fully drained.
+///
+/// CODE_REVIEW №10: `COUNT` → сброс `running`→`pending` → статус задания
+/// выполняются в одной записи-транзакции (`BEGIN IMMEDIATE` у sqlx-sqlite).
+/// Иначе между `COUNT` и `UPDATE` новая строка очереди могла быть уже
+/// захвачена другим воркером (`claim_next`), а глобальный `UPDATE`
+/// возвращал бы её в `pending` — работа воркера терялась.
 pub async fn finish_if_drained(pool: &DbPool, job_id: i64) -> Result<bool, AppError> {
+    // `BEGIN IMMEDIATE`: write-lock с самого начала, чтобы между `COUNT` и
+    // сбросом `running` не вклинивался чужой `claim_next`.
+    let mut tx = pool.begin_with("BEGIN IMMEDIATE").await?;
     let backlog: i64 = sqlx::query_scalar(
         "SELECT COUNT(*) FROM track_identification WHERE status IN ('pending','running') AND locked = 0",
     )
-    .fetch_one(pool)
+    .fetch_one(&mut *tx)
     .await?;
-    if backlog == 0 {
-        let now = now_rfc3339();
-        sqlx::query(
-            r#"
-            UPDATE track_identification SET status = 'pending', updated_at = ?
-            WHERE status = 'running'
-            "#,
-        )
-        .bind(&now)
-        .execute(pool)
-        .await?;
-        set_status(pool, job_id, "done").await?;
-        return Ok(true);
+    if backlog > 0 {
+        tx.rollback().await?;
+        return Ok(false);
     }
-    Ok(false)
+    let now = now_rfc3339();
+    sqlx::query(
+        r#"
+        UPDATE track_identification SET status = 'pending', updated_at = ?
+        WHERE status = 'running'
+        "#,
+    )
+    .bind(&now)
+    .execute(&mut *tx)
+    .await?;
+    sqlx::query(
+        r#"
+        UPDATE identification_jobs
+        SET status = 'done', finished_at = ?
+        WHERE id = ?
+        "#,
+    )
+    .bind(&now)
+    .bind(job_id)
+    .execute(&mut *tx)
+    .await?;
+    tx.commit().await?;
+    Ok(true)
 }
 
 /// Tracks waiting to be (or currently being) identified.
@@ -762,7 +787,7 @@ pub async fn queue_tracks(
 /// Re-queues rows skipped due to `disabled`/`no_key`/`no_consent` once the
 /// feature is enabled again (plan §7.6).
 pub async fn requeue_unavailable(pool: &DbPool) -> Result<u64, AppError> {
-    let result = sqlx::query(
+    let requeued = sqlx::query(
         r#"
         UPDATE track_identification
         SET status = 'pending', attempts = 0, next_attempt_at = NULL, error = NULL, updated_at = ?
@@ -771,8 +796,25 @@ pub async fn requeue_unavailable(pool: &DbPool) -> Result<u64, AppError> {
     )
     .bind(now_rfc3339())
     .execute(pool)
-    .await?;
-    Ok(result.rows_affected())
+    .await?
+    .rows_affected();
+
+    // CODE_REVIEW №14: возвращённые в очередь треки увеличивают объём активной
+    // работы — иначе `processed` обгонит `total` (`processed <= total` —
+    // контракт SSE-кадров и ответа `POST /metadata/run`).
+    if requeued > 0 {
+        sqlx::query(
+            r#"
+            UPDATE identification_jobs
+            SET total = total + ?
+            WHERE status IN ('pending', 'running')
+            "#,
+        )
+        .bind(requeued as i64)
+        .execute(pool)
+        .await?;
+    }
+    Ok(requeued)
 }
 
 /// Ensures every library track has a `track_identification` row (the 0007

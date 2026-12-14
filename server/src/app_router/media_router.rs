@@ -14,6 +14,11 @@ use crate::{
     error::{app_error_response, problem},
 };
 
+/// Маркер расширения ответа: тело не сжимать — `<audio>` полагается на точный
+/// `Content-Length` и `Range`/206 (CODE_REVIEW №5).
+#[derive(Clone, Copy, Debug)]
+pub struct NoCompression;
+
 /// `GET /api/media/tracks/:id` — audio with `Range` support (206/416), used by the
 /// `<audio>` element for seeking.
 pub async fn stream_track(
@@ -99,9 +104,13 @@ pub async fn stream_track(
         builder = builder.header(header::CONTENT_RANGE, format!("bytes {start}-{end}/{total}"));
     }
 
-    builder
+    let mut response = builder
         .body(body)
-        .unwrap_or_else(|_| problem(StatusCode::INTERNAL_SERVER_ERROR, "io_error", "сбой ответа"))
+        .unwrap_or_else(|_| problem(StatusCode::INTERNAL_SERVER_ERROR, "io_error", "сбой ответа"));
+    // CODE_REVIEW №5: глобальный CompressionLayer пропускает этот ответ
+    // без сжатия — иначе `Content-Length`/206 перестают совпадать с телом.
+    response.extensions_mut().insert(NoCompression);
+    response
 }
 
 /// Parses `bytes=start-end` (open-ended ranges accepted). Returns:

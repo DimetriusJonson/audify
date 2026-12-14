@@ -76,15 +76,13 @@ pub fn write_tags(path: &Path, write: &TagWrite) -> Result<u64, String> {
         use lofty::tag::ItemKey;
         tag.insert_text(ItemKey::AlbumArtist, album_artist.clone());
     }
-    if let Some(cover) = &write.cover {
-        if tag.pictures().is_empty() {
-            if let Some(mime) = mime_from_bytes(cover) {
+    if let Some(cover) = &write.cover
+        && tag.pictures().is_empty()
+            && let Some(mime) = mime_from_bytes(cover) {
                 let picture =
                     lofty::picture::Picture::unchecked(cover.clone()).mime_type(mime).build();
                 tag.push_picture(picture);
             }
-        }
-    }
 
     // Temp file next to the original, verified, then renamed over it.
     // `save_to_path` edits the file in place (opens read+write), so seed the
@@ -152,8 +150,8 @@ mod tests {
     pub fn wav_bytes(seconds: u64, sample_rate: u32) -> Vec<u8> {
         let frames = sample_rate as usize * seconds as usize;
         let mut pcm = vec![0i16; frames];
-        for i in 0..frames {
-            pcm[i] = (8000.0
+        for (i, sample) in pcm.iter_mut().enumerate() {
+            *sample = (8000.0
                 * (2.0 * std::f32::consts::PI * 440.0 * i as f32 / sample_rate as f32).sin())
                 as i16;
         }

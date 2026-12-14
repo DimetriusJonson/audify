@@ -83,6 +83,14 @@ impl AnalysisManager {
         track_ids: &[i64],
         force: bool,
     ) -> Result<AnalysisJob, AppError> {
+        // CODE_REVIEW №2: анализ не запускается поверх активного переноса
+        // библиотеки — пути к трекам физически меняются во время копирования.
+        if crate::library::active_job(&self.pool).await?.is_some() {
+            return Err(AppError::library(
+                "library_busy",
+                "сначала дождитесь окончания переноса библиотеки",
+            ));
+        }
         // An in-flight job already consumes the pending backlog — appending
         // tracks and returning the current job is enough. The kick matters:
         // idle workers would otherwise sleep up to 60 s before noticing the
@@ -90,8 +98,10 @@ impl AnalysisManager {
         if let Some(job) = analysis::active_job(&self.pool).await? {
             if !track_ids.is_empty() || force {
                 analysis::queue_tracks(&self.pool, track_ids, force, ANALYSIS_VERSION).await?;
-                self.kick();
             }
+            // CODE_REVIEW №11: кикаем и пустой запрос — воркеры могли заснуть
+            // до 60 с и не заметить треки, добавленные напрямую в БД.
+            self.kick();
             return Ok(job);
         }
 
@@ -209,12 +219,12 @@ impl AnalysisManager {
                 tokio::task::spawn_blocking(move || -> Result<_, AnalyzeError> {
                     if decode::codec_is_unsupported(&path) {
                         return Err(AnalyzeError::Skipped(
-                            format!("codec not supported {:?}", path).into(),
+                            format!("codec not supported {:?}", path),
                         ));
                     }
                     match decode::decode_fragment(&path) {
                         Ok(None) => {
-                            Err(AnalyzeError::Failed(format!("пустой файл {:?}", path).into()))
+                            Err(AnalyzeError::Failed(format!("пустой файл {:?}", path)))
                         }
                         Ok(Some(audio)) => {
                             let features = features::extract(&audio, genre_hint.as_deref());

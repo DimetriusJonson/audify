@@ -321,7 +321,7 @@ pub fn observe_width(target: NodeRef<leptos::html::Div>, on_width: impl Fn(f64) 
             return;
         };
         if let Ok(observer) = web_sys::ResizeObserver::new(&function) {
-            let _ = observer.observe(&el);
+            observer.observe(&el);
             *slot_for_effect.lock().unwrap_or_else(|e| e.into_inner()) = Some(observer);
         }
     });
@@ -480,7 +480,7 @@ pub fn PagedShelf(
                     let capacity = per_page.get();
                     let start = page.get().saturating_mul(capacity);
                     let end = (start + capacity).min(total);
-                    (start..end).map(|i| item(i)).collect_view()
+                    (start..end).map(&**item).collect_view()
                 }}
             </div>
         </section>
