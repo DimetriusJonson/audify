@@ -20,6 +20,8 @@ use crate::api::{
     self, AnalysisEvent, AnalysisJob, AnalysisStatus, IdentificationJob, ImportEvent, ImportJob,
     LibraryMoveEvent, LibraryMoveJob, LibraryStatus, MetadataEvent, MetadataStatus, TrackView,
 };
+use crate::i18n::{Locale, t_string};
+use leptos_i18n::I18nContext;
 
 // ---------------------------------------------------------------------------
 // Theme
@@ -56,13 +58,14 @@ impl ThemeMode {
             ThemeMode::System => ThemeMode::Light,
         }
     }
+}
 
-    pub fn label(self) -> &'static str {
-        match self {
-            ThemeMode::Light => "Светлая",
-            ThemeMode::Dark => "Тёмная",
-            ThemeMode::System => "Системная",
-        }
+/// Localized name of a theme mode (see [`ThemeMode`]).
+pub fn theme_label(mode: ThemeMode, i18n: I18nContext<Locale>) -> String {
+    match mode {
+        ThemeMode::Light => t_string!(i18n, settings_theme_light).to_string(),
+        ThemeMode::Dark => t_string!(i18n, settings_theme_dark).to_string(),
+        ThemeMode::System => t_string!(i18n, settings_theme_system).to_string(),
     }
 }
 
@@ -149,12 +152,13 @@ impl UiStyle {
             _ => UiStyle::Standard,
         }
     }
+}
 
-    pub fn label(self) -> &'static str {
-        match self {
-            UiStyle::Standard => "Стандартный",
-            UiStyle::Neutral => "Нейтральный",
-        }
+/// Localized name of an interface style (see [`UiStyle`]).
+pub fn style_label(style: UiStyle, i18n: I18nContext<Locale>) -> String {
+    match style {
+        UiStyle::Standard => t_string!(i18n, settings_style_standard).to_string(),
+        UiStyle::Neutral => t_string!(i18n, settings_style_neutral).to_string(),
     }
 }
 
@@ -527,14 +531,12 @@ pub enum NormalizeMode {
     Playlist,
 }
 
-impl NormalizeMode {
-    /// Human-readable name for the UI status line (plan §10.6).
-    pub fn label(self) -> &'static str {
-        match self {
-            NormalizeMode::Track => "По треку",
-            NormalizeMode::Album => "По альбому",
-            NormalizeMode::Playlist => "По плейлисту",
-        }
+/// Localized name for the UI status line (plan §10.6, see [`NormalizeMode`]).
+pub fn normalize_label(mode: NormalizeMode, i18n: I18nContext<Locale>) -> String {
+    match mode {
+        NormalizeMode::Track => t_string!(i18n, settings_normalize_track).to_string(),
+        NormalizeMode::Album => t_string!(i18n, settings_normalize_album).to_string(),
+        NormalizeMode::Playlist => t_string!(i18n, settings_normalize_playlist).to_string(),
     }
 }
 
@@ -699,6 +701,9 @@ pub struct PlayerState {
     current_memo: Memo<Option<TrackView>>,
     /// Toasts for player-side errors, wired by [`PlayerState::install`].
     toasts: OnceLock<Arc<ToastStore>>,
+    /// Active locale context, wired by [`PlayerState::install`] so the audio
+    /// event closures can build localized error toasts.
+    i18n: OnceLock<I18nContext<Locale>>,
 }
 
 impl PlayerState {
@@ -779,16 +784,18 @@ impl PlayerState {
             me: OnceLock::new(),
             current_memo,
             toasts: OnceLock::new(),
+            i18n: OnceLock::new(),
         }
     }
 
     /// Wires the signals to the DOM: the position ticker, keyboard shortcuts and
     /// the player-settings mirror from the `settings` table.
-    pub fn install(self: Arc<Self>, toasts: Arc<ToastStore>) {
+    pub fn install(self: Arc<Self>, toasts: Arc<ToastStore>, i18n: I18nContext<Locale>) {
         if self.me.set(self.clone()).is_err() {
             return;
         }
         let _ = self.toasts.set(toasts);
+        let _ = self.i18n.set(i18n);
 
         // Re-apply the normalization gain whenever the current track *or the
         // launch context* changes: a playlist launch corrects towards the queue
@@ -1654,6 +1661,7 @@ impl PlayerState {
         // used to leave the panel open with `is_playing` false and no feedback.
         // Surface it as a toast and keep the queue moving.
         let st = self.me.get().expect("install before use").clone();
+        let i18n = self.i18n.get().copied().expect("install before use");
         let error_cb = Closure::wrap(Box::new(move |_e: web_sys::Event| {
             st.is_playing.set(false);
             // Log the media error details: the code distinguishes a decode
@@ -1665,21 +1673,22 @@ impl PlayerState {
                 .get()
                 .and_then(|a| a.error())
                 .map(|e| {
-                    format!(
-                        "код {}, {}: {}",
-                        e.code(),
-                        e.message(),
-                        st.current().get_untracked().map(|t| t.title).unwrap_or_default()
+                    t_string!(
+                        i18n,
+                        playback_error_detail,
+                        code = e.code(),
+                        message = e.message(),
+                        title = st.current().get_untracked().map(|t| t.title).unwrap_or_default()
                     )
                 })
                 .unwrap_or_default();
             web_sys::console::error_1(&format!("audio error: {detail}").into());
             if let Some(toasts) = st.toasts.get() {
-                toasts.error(if detail.is_empty() {
-                    "Не удалось воспроизвести трек".into()
+                if detail.is_empty() {
+                    toasts.error(t_string!(i18n, player_playback_failed).to_string());
                 } else {
-                    format!("Не удалось воспроизвести трек: {detail}")
-                });
+                    toasts.error(t_string!(i18n, player_playback_failed_detail, detail = detail));
+                }
             }
             // Skip to the next track so one broken file does not stall the queue.
             st.next();
@@ -1850,7 +1859,7 @@ impl ImportStore {
     }
 
     /// Subscribes to the SSE stream; every frame replaces the job row by id.
-    pub fn connect(self: &Arc<Self>, toasts: Arc<ToastStore>) {
+    pub fn connect(self: &Arc<Self>, toasts: Arc<ToastStore>, i18n: I18nContext<Locale>) {
         let jobs = self.jobs;
         let pinned = self.pinned;
         let finished_version = self.finished;
@@ -1867,15 +1876,20 @@ impl ImportStore {
             let toast_text = if finished {
                 let job = &event.job;
                 match job.status.as_str() {
-                    "done" => Some(format!(
-                        "Импорт завершён: {} добавлено, {} пропущено, {} ошибок",
-                        job.imported, job.skipped, job.failed
+                    "done" => Some(t_string!(
+                        i18n,
+                        import_done_toast,
+                        imported = job.imported,
+                        skipped = job.skipped,
+                        failed = job.failed
                     )),
-                    "failed" => {
-                        Some(format!("Импорт не удался: {}", job.error.clone().unwrap_or_default()))
-                    }
+                    "failed" => Some(t_string!(
+                        i18n,
+                        import_failed,
+                        error = job.error.clone().unwrap_or_default()
+                    )),
                     // The importer spells the status `canceled` (one `l`).
-                    "canceled" => Some("Импорт отменён".to_string()),
+                    "canceled" => Some(t_string!(i18n, import_canceled).to_string()),
                     _ => None,
                 }
             } else {
@@ -1981,7 +1995,7 @@ impl LibraryStore {
 
     /// Подписки: SSE переноса; терминальный кадр показывает итог и переполучает
     /// статус из REST (кадры, потерянные во время обрыва, догружаются из REST).
-    pub fn connect(self: &Arc<Self>, toasts: Arc<ToastStore>) {
+    pub fn connect(self: &Arc<Self>, toasts: Arc<ToastStore>, i18n: I18nContext<Locale>) {
         let source = self.source.get_or_init(|| {
             SendWrapper::new(EventSource::new("/api/library/events").expect("/api/library/events"))
         });
@@ -1999,12 +2013,13 @@ impl LibraryStore {
             job_store.move_job.set(Some(job.clone()));
             if finished {
                 match job.phase.as_str() {
-                    "done" => toasts.info("Перенос библиотеки завершён"),
-                    "failed" => toasts.error(format!(
-                        "Перенос библиотеки не удался: {}",
-                        job.error.clone().unwrap_or_default()
+                    "done" => toasts.info(t_string!(i18n, library_move_done).to_string()),
+                    "failed" => toasts.error(t_string!(
+                        i18n,
+                        library_move_failed,
+                        error = job.error.clone().unwrap_or_default()
                     )),
-                    "canceled" => toasts.info("Перенос библиотеки отменён"),
+                    "canceled" => toasts.info(t_string!(i18n, library_move_canceled).to_string()),
                     _ => {}
                 }
                 job_store.refresh();
@@ -2162,7 +2177,7 @@ impl AnalysisStore {
 
     /// Subscribes to the SSE stream; every frame replaces the job row by id and
     /// refreshes the counters once the job settles.
-    pub fn connect(self: &Arc<Self>, toasts: Arc<ToastStore>) {
+    pub fn connect(self: &Arc<Self>, toasts: Arc<ToastStore>, i18n: I18nContext<Locale>) {
         let jobs = self.jobs;
         let pinned = self.pinned;
         let me = Arc::clone(self);
@@ -2199,17 +2214,26 @@ impl AnalysisStore {
                 match job.status.as_str() {
                     "done" => toasts.push(
                         ToastKind::Info,
-                        format!(
-                            "Анализ завершён: {} треков, {} пропущено, {} ошибок",
-                            job.analyzed, job.skipped, job.failed
+                        t_string!(
+                            i18n,
+                            smart_analysis_done,
+                            done = job.analyzed,
+                            skipped = job.skipped,
+                            failed = job.failed
                         ),
                     ),
                     "failed" => toasts.push(
                         ToastKind::Error,
-                        format!("Анализ не удался: {}", job.error.clone().unwrap_or_default()),
+                        t_string!(
+                            i18n,
+                            smart_analysis_failed,
+                            error = job.error.clone().unwrap_or_default()
+                        ),
                     ),
                     // The manager spells the status `canceled` (one `l`).
-                    "canceled" => toasts.push(ToastKind::Info, "Анализ отменён".to_string()),
+                    "canceled" => {
+                        toasts.push(ToastKind::Info, t_string!(i18n, smart_analysis_canceled).to_string())
+                    }
                     _ => {}
                 }
                 me.refresh_status();
@@ -2344,7 +2368,7 @@ impl MetadataStore {
 
     /// Subscribes to the SSE stream; frames replace the job row by id and
     /// refresh the counters when the job settles.
-    pub fn connect(self: &Arc<Self>, toasts: Arc<ToastStore>) {
+    pub fn connect(self: &Arc<Self>, toasts: Arc<ToastStore>, i18n: I18nContext<Locale>) {
         let jobs = self.jobs;
         let pinned = self.pinned;
         let me = Arc::clone(self);
@@ -2380,20 +2404,24 @@ impl MetadataStore {
                 match job.status.as_str() {
                     "done" => toasts.push(
                         ToastKind::Info,
-                        format!(
-                            "Метаданные определены: {} треков, {} на проверку, {} не найдено",
-                            job.identified, job.review, job.no_match
+                        t_string!(
+                            i18n,
+                            metadata_identified,
+                            done = job.identified,
+                            review = job.review,
+                            not_found = job.no_match
                         ),
                     ),
                     "failed" => toasts.push(
                         ToastKind::Error,
-                        format!(
-                            "Определение метаданных не удалось: {}",
-                            job.error.clone().unwrap_or_default()
+                        t_string!(
+                            i18n,
+                            metadata_identify_failed,
+                            error = job.error.clone().unwrap_or_default()
                         ),
                     ),
                     "canceled" => {
-                        toasts.push(ToastKind::Info, "Определение метаданных отменено".to_string())
+                        toasts.push(ToastKind::Info, t_string!(i18n, metadata_identify_canceled).to_string())
                     }
                     _ => {}
                 }

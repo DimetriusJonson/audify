@@ -15,6 +15,7 @@ use crate::components::icons::{
     IconRepeat, IconRepeatOne, IconShuffle, IconVolume, IconVolumeMute,
 };
 use crate::components::ui::IconButton;
+use crate::i18n::{t_string, use_i18n};
 use crate::state::{PlayerState, RepeatMode};
 
 /// Drag handle: pointer capture keeps the move events coming even when the
@@ -79,6 +80,7 @@ fn viewport() -> (i32, i32) {
 
 #[component]
 pub fn PlayerPanel(player: Arc<PlayerState>) -> impl IntoView {
+    let i18n = use_i18n();
     let visible = player.panel_visible;
     let current = player.current();
     let is_playing = player.is_playing;
@@ -121,8 +123,8 @@ pub fn PlayerPanel(player: Arc<PlayerState>) -> impl IntoView {
                 <TrackBadge current=current />
                 <button
                     class="ml-auto shrink-0 rounded-full p-1.5 text-ink-muted transition-colors hover:bg-surface-alt hover:text-ink"
-                    title="Закрыть панель"
-                    aria-label="Закрыть панель"
+                    title=move || t_string!(i18n, player_close_panel).to_string()
+                    aria-label=move || t_string!(i18n, player_close_panel).to_string()
                     on:pointerdown=move |e| e.stop_propagation()
                     on:click=move |_| close_player.close_panel()
                 >
@@ -134,13 +136,16 @@ pub fn PlayerPanel(player: Arc<PlayerState>) -> impl IntoView {
 
             <div class="mt-2 flex items-center justify-center gap-1">
                 <ShuffleToggle player=player.clone() />
-                <IconButton label="Предыдущий трек" on_click=Arc::new(move || prev_player.prev())>
+                <IconButton
+                    label=move || t_string!(i18n, player_prev).to_string()
+                    on_click=Arc::new(move || prev_player.prev())
+                >
                     <IconPrev class="h-5 w-5"/>
                 </IconButton>
                 <button
                     class="inline-flex h-11 w-11 items-center justify-center rounded-full bg-primary text-primary-ink transition-colors hover:bg-primary-hover"
-                    title="Пауза/продолжить (Пробел)"
-                    aria-label="Пауза или продолжить"
+                    title=move || t_string!(i18n, player_playpause).to_string()
+                    aria-label=move || t_string!(i18n, player_playpause).to_string()
                     on:click=move |_| toggle_player.toggle_play()
                 >
                     {move || if is_playing.get() {
@@ -149,7 +154,10 @@ pub fn PlayerPanel(player: Arc<PlayerState>) -> impl IntoView {
                         view! { <IconPlay class="h-6 w-6"/> }.into_any()
                     }}
                 </button>
-                <IconButton label="Следующий трек" on_click=Arc::new(move || next_player.next())>
+                <IconButton
+                    label=move || t_string!(i18n, player_next).to_string()
+                    on_click=Arc::new(move || next_player.next())
+                >
                     <IconNext class="h-5 w-5"/>
                 </IconButton>
                 <RepeatToggle player=player.clone() />
@@ -184,6 +192,7 @@ pub fn PlayerPanel(player: Arc<PlayerState>) -> impl IntoView {
 
 #[component]
 fn EqToggle(player: Arc<PlayerState>) -> impl IntoView {
+    let i18n = use_i18n();
     let eq_expanded = player.eq_expanded;
     let class = move || {
         if eq_expanded.get() {
@@ -195,8 +204,8 @@ fn EqToggle(player: Arc<PlayerState>) -> impl IntoView {
     view! {
         <button
             class=class
-            title="Эквалайзер"
-            aria-label="Эквалайзер"
+            title=move || t_string!(i18n, player_eq).to_string()
+            aria-label=move || t_string!(i18n, player_eq).to_string()
             on:click=move |_| player.toggle_eq_expanded()
         >
             <IconEq class="h-4 w-4"/>
@@ -208,6 +217,7 @@ fn EqToggle(player: Arc<PlayerState>) -> impl IntoView {
 /// normalization is on, with the applied gain in the tooltip.
 #[component]
 fn NormalizeToggle(player: Arc<PlayerState>) -> impl IntoView {
+    let i18n = use_i18n();
     let enabled = player.normalize_enabled;
     let gain_db = player.norm_gain_db;
     let class = move || {
@@ -218,14 +228,14 @@ fn NormalizeToggle(player: Arc<PlayerState>) -> impl IntoView {
         }
     };
     let title = move || match gain_db.get() {
-        Some(db) => format!("Нормализация громкости: {db:+.1} дБ"),
-        None => "Нормализация громкости".to_string(),
+        Some(db) => t_string!(i18n, player_normalize_gain, gain = format!("{db:+.1}")),
+        None => t_string!(i18n, player_normalize).to_string(),
     };
     view! {
         <button
             class=class
             title=title
-            aria-label="Нормализация громкости"
+            aria-label=move || t_string!(i18n, player_normalize).to_string()
             aria-pressed=move || enabled.get()
             on:click=move |_| player.toggle_normalize_enabled()
         >
@@ -340,6 +350,7 @@ fn Seekbar(player: Arc<PlayerState>) -> impl IntoView {
 
 #[component]
 fn ShuffleToggle(player: Arc<PlayerState>) -> impl IntoView {
+    let i18n = use_i18n();
     let shuffle = player.shuffle;
     let class = move || {
         if shuffle.get() {
@@ -351,8 +362,8 @@ fn ShuffleToggle(player: Arc<PlayerState>) -> impl IntoView {
     view! {
         <button
             class=class
-            title="Перемешать"
-            aria-label="Перемешать"
+            title=move || t_string!(i18n, player_shuffle).to_string()
+            aria-label=move || t_string!(i18n, player_shuffle).to_string()
             on:click=move |_| player.toggle_shuffle()
         >
             <IconShuffle class="h-4 w-4"/>
@@ -362,6 +373,7 @@ fn ShuffleToggle(player: Arc<PlayerState>) -> impl IntoView {
 
 #[component]
 fn RepeatToggle(player: Arc<PlayerState>) -> impl IntoView {
+    let i18n = use_i18n();
     let repeat = player.repeat;
     let class = move || {
         if repeat.get() != RepeatMode::Off {
@@ -371,15 +383,15 @@ fn RepeatToggle(player: Arc<PlayerState>) -> impl IntoView {
         }
     };
     let title = move || match repeat.get() {
-        RepeatMode::Off => "Повтор выключен",
-        RepeatMode::All => "Повтор всех",
-        RepeatMode::One => "Повтор одного",
+        RepeatMode::Off => t_string!(i18n, common_repeat_off).to_string(),
+        RepeatMode::All => t_string!(i18n, common_repeat_all).to_string(),
+        RepeatMode::One => t_string!(i18n, common_repeat_one).to_string(),
     };
     view! {
         <button
             class=class
             title=title
-            aria-label="Повтор"
+            aria-label=move || t_string!(i18n, player_repeat).to_string()
             on:click=move |_| player.cycle_repeat()
         >
             {move || match repeat.get() {
@@ -392,6 +404,7 @@ fn RepeatToggle(player: Arc<PlayerState>) -> impl IntoView {
 
 #[component]
 fn VolumeControl(player: Arc<PlayerState>) -> impl IntoView {
+    let i18n = use_i18n();
     let volume = player.volume;
     let muted = player.muted;
 
@@ -413,8 +426,8 @@ fn VolumeControl(player: Arc<PlayerState>) -> impl IntoView {
         <div class="flex min-w-0 items-center gap-1.5">
             <button
                 class="shrink-0 rounded-full p-1.5 text-ink-muted transition-colors hover:bg-surface-alt hover:text-ink"
-                title="Звук"
-                aria-label="Выключить или включить звук"
+                title=move || t_string!(i18n, player_volume).to_string()
+                aria-label=move || t_string!(i18n, player_volume_aria).to_string()
                 on:click=move |_| mute_player.toggle_mute()
             >
                 {move || if muted.get() || volume.get() == 0.0 {

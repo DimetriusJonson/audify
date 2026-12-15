@@ -4,9 +4,11 @@ use std::sync::Arc;
 
 use leptos::prelude::*;
 
+use crate::i18n::{t_display, t_string, use_i18n};
+
 #[component]
 pub fn IconButton(
-    label: &'static str,
+    label: impl Fn() -> String + Send + Sync + 'static + Copy,
     on_click: Arc<dyn Fn() + Send + Sync>,
     children: Children,
 ) -> impl IntoView {
@@ -26,6 +28,7 @@ pub fn IconButton(
 /// navigations push history entries, so one click returns to the previous page.
 #[component]
 pub fn BackButton() -> impl IntoView {
+    let i18n = use_i18n();
     let on_click = move |_| {
         if let Some(window) = web_sys::window()
             && let Ok(history) = window.history()
@@ -36,7 +39,7 @@ pub fn BackButton() -> impl IntoView {
     view! {
         <button
             class="mb-4 inline-flex items-center gap-1.5 rounded-lg border border-line px-3 py-1.5 text-sm font-medium text-ink-muted transition-colors hover:bg-surface-alt hover:text-ink"
-            aria-label="Назад"
+            aria-label=move || t_string!(i18n, common_back).to_string()
             on:click=on_click
         >
             <svg class="h-4 w-4" viewBox="0 0 24 24" fill="none" stroke="currentColor"
@@ -44,7 +47,7 @@ pub fn BackButton() -> impl IntoView {
                 <path d="M19 12H5"/>
                 <path d="M12 19l-7-7 7-7"/>
             </svg>
-            "Назад"
+            {move || t_display!(i18n, common_back).to_string()}
         </button>
     }
 }
@@ -58,10 +61,12 @@ pub fn Spinner() -> impl IntoView {
     }
 }
 
+/// Centered empty-state block. `title`/`hint` are label callbacks so callers
+/// can feed them localized (reactive) content.
 #[component]
 pub fn EmptyState(
-    title: &'static str,
-    #[prop(optional)] hint: &'static str,
+    title: impl Fn() -> String + Copy + Send + Sync + 'static,
+    #[prop(optional)] hint: Option<impl Fn() -> String + Copy + Send + Sync + 'static>,
     #[prop(optional)] children: Option<Children>,
 ) -> impl IntoView {
     view! {
@@ -74,8 +79,8 @@ pub fn EmptyState(
                     <circle cx="18" cy="16" r="3"/>
                 </svg>
             </div>
-            <p class="text-lg font-medium text-ink">{title}</p>
-            <p class="max-w-md text-sm text-ink-muted">{hint}</p>
+            <p class="text-lg font-medium text-ink">{(title)()}</p>
+            {hint.map(|h| view! { <p class="max-w-md text-sm text-ink-muted">{(h)()}</p> })}
             {children.map(|c| view! { <div class="mt-2">{c()}</div> })}
         </div>
     }

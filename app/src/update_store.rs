@@ -8,12 +8,14 @@ use gloo_storage::{LocalStorage, Storage};
 use leptos::prelude::*;
 use leptos::task::spawn_local;
 
+use crate::i18n::{Locale, t_string};
 use crate::state::ToastStore;
 use crate::tauri_ipc;
 use crate::update::{
     DISMISSED_VERSION_KEY, UpdateFailure, UpdateNotes, UpdatePhase, UpdateProgress,
     classify_update_failure, download_percent, is_dismissed_version, update_failure_message,
 };
+use leptos_i18n::I18nContext;
 
 /// What the header button and the banner show, mirrored from the desktop shell.
 #[derive(Clone)]
@@ -35,15 +37,17 @@ impl UpdateState {
     }
 }
 
-/// Localized release notes of the announced version, Russian first then English.
-pub fn state_notes(state: &UpdateState) -> Option<String> {
+/// Localized release notes of the announced version: the current locale first,
+/// then the other one, then the manifest fallback.
+pub fn state_notes(state: &UpdateState, i18n: I18nContext<Locale>) -> Option<String> {
     let trimmed = |text: &str| (!text.trim().is_empty()).then_some(text.trim().to_owned());
+    let current = i18n.get_locale_untracked().to_string();
+    let other = if current == "ru" { "en" } else { "ru" };
     if let Some(notes) = &state.notes_i18n {
-        if let Some(text) = notes.get("ru").and_then(|text| trimmed(text)) {
-            return Some(text);
-        }
-        if let Some(text) = notes.get("en").and_then(|text| trimmed(text)) {
-            return Some(text);
+        for lang in [current.as_str(), other] {
+            if let Some(text) = notes.get(lang).map(|s| s.as_str()).and_then(trimmed) {
+                return Some(text);
+            }
         }
     }
     state.notes.as_deref().and_then(trimmed)
@@ -53,11 +57,12 @@ pub fn state_notes(state: &UpdateState) -> Option<String> {
 pub struct UpdateStore {
     state: RwSignal<UpdateState>,
     toasts: Arc<ToastStore>,
+    i18n: I18nContext<Locale>,
 }
 
 impl UpdateStore {
-    pub fn new(toasts: Arc<ToastStore>) -> Self {
-        Self { state: RwSignal::new(UpdateState::idle()), toasts }
+    pub fn new(toasts: Arc<ToastStore>, i18n: I18nContext<Locale>) -> Self {
+        Self { state: RwSignal::new(UpdateState::idle()), toasts, i18n }
     }
 
     /// Updates are a desktop capability: the browser build has no signed artifacts to install.
@@ -91,9 +96,11 @@ impl UpdateStore {
                     let Some(update) = check.update else {
                         store.state.set(UpdateState::idle());
                         if manual {
-                            store
-                                .toasts
-                                .info(format!("Версия {} — последняя", check.current_version));
+                            store.toasts.info(t_string!(
+                                store.i18n,
+                                update_up_to_date,
+                                version = check.current_version
+                            ));
                         }
                         return;
                     };
@@ -201,7 +208,8 @@ impl UpdateStore {
     /// Reports a rejected check or install: startup failures stay silent, and everything the
     /// user has to see goes to the toast stack.
     fn handle_failure(&self, error: String, manual: bool) {
-        let message = update_failure_message(&error, "Произошла ошибка");
+        let fallback = t_string!(self.i18n, common_error).to_string();
+        let message = update_failure_message(&error, &fallback);
 
         // Any failure replaces the announcement, so the banner must leave «available».
         self.state.set(UpdateState::idle());
@@ -213,13 +221,13 @@ impl UpdateStore {
 
         match classify_update_failure(&message) {
             UpdateFailure::Unavailable => {
-                self.toasts.error("Автообновления недоступны в этой сборке");
+                self.toasts.error(t_string!(self.i18n, update_auto_unavailable).to_string());
             }
             UpdateFailure::NotFound => {
-                self.toasts.info("Для этой платформы ещё нет релиза");
+                self.toasts.info(t_string!(self.i18n, update_no_release).to_string());
             }
             UpdateFailure::Failed => {
-                self.toasts.error(format!("Не удалось обновить: {message}"));
+                self.toasts.error(t_string!(self.i18n, update_failed, message = message));
             }
         }
     }

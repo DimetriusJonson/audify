@@ -6,6 +6,7 @@ pub mod equalizer;
 pub mod gallery;
 pub mod icons;
 pub mod import;
+pub mod language_selector;
 pub mod layout;
 pub mod library_settings;
 pub mod lightbox;

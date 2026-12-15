@@ -8,12 +8,14 @@ use crate::api::{self, TrackView};
 use crate::components::metadata::MetadataBanner;
 use crate::components::table::{PlayShuffleBar, TrackTable};
 use crate::components::ui::{EmptyState, Spinner};
+use crate::i18n::{t_display, use_i18n};
 use crate::state::{PlayerState, ToastStore};
 
 const PAGE_SIZE: i64 = 50;
 
 #[component]
 pub fn LibraryPage(player: Arc<PlayerState>, toasts: Arc<ToastStore>) -> impl IntoView {
+    let i18n = use_i18n();
     let (tracks, set_tracks) = signal(Option::<Vec<TrackView>>::None);
     let (total, set_total) = signal(0i64);
     let (offset, set_offset) = signal(0i64);
@@ -56,16 +58,18 @@ pub fn LibraryPage(player: Arc<PlayerState>, toasts: Arc<ToastStore>) -> impl In
 
     view! {
         <div>
-            <h1 class="mb-4 text-2xl font-bold text-ink">"Все треки"</h1>
+            <h1 class="mb-4 text-2xl font-bold text-ink">
+                {move || t_display!(i18n, library_all_tracks).to_string()}
+            </h1>
             {move || match tracks.get() {
                 None if error.get() => view! {
                     <div class="py-16 text-center text-sm text-ink-soft">
-                        "Не удалось загрузить библиотеку. "
+                        {move || t_display!(i18n, library_load_failed).to_string()}
                         <button
                             class="font-medium text-accent hover:underline"
                             on:click=move |_| set_reload.update(|n| *n += 1)
                         >
-                            "Повторить"
+                            {move || t_display!(i18n, common_retry).to_string()}
                         </button>
                     </div>
                 }
@@ -73,8 +77,8 @@ pub fn LibraryPage(player: Arc<PlayerState>, toasts: Arc<ToastStore>) -> impl In
                 None => view! { <Spinner /> }.into_any(),
                 Some(list) if list.is_empty() => view! {
                     <EmptyState
-                        title="Библиотека пуста"
-                        hint="Импортируйте музыкальные файлы, чтобы начать."
+                        title=move || t_display!(i18n, library_empty_title).to_string()
+                        hint=move || t_display!(i18n, library_empty_hint).to_string()
                     ></EmptyState>
                 }
                 .into_any(),
@@ -89,7 +93,7 @@ pub fn LibraryPage(player: Arc<PlayerState>, toasts: Arc<ToastStore>) -> impl In
                                     class="rounded-lg border border-line px-4 py-2 text-sm font-medium text-ink transition-colors hover:bg-surface-alt"
                                     on:click=move |_| set_offset.update(|o| *o += PAGE_SIZE)
                                 >
-                                    "Показать ещё"
+                                    {move || t_display!(i18n, common_show_more).to_string()}
                                 </button>
                             </div>
                         })}

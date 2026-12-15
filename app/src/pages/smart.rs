@@ -11,23 +11,37 @@ use crate::api::{self, SmartIndex, SmartPlaylist, SmartTrack, TrackView};
 use crate::components::icons::{IconPause, IconPlay};
 use crate::components::menu::TrackMenu;
 use crate::components::smart::{
-    AnalysisProgress, PresetCard, play_shuffled_smart, play_smart, preset_icon,
-    secondary_button_class, stored_activity,
+    AnalysisProgress, PresetCard, play_shuffled_smart, play_smart, preset_description,
+    preset_icon, preset_title, secondary_button_class, stored_activity, suggestion_reason,
 };
 use crate::components::ui::{EmptyState, Spinner};
+use crate::i18n::{t_string, use_i18n};
 use crate::pages::{PageError, PlayPauseButton};
 use crate::state::{AnalysisStore, PlayerState, QueueSource, ToastStore};
 
 const ACTIVITY_KEY: &str = "audify.smart.activity";
 
+/// Resolves an activity chip's locale key to its label (t_string! requires a
+/// literal key, hence the match).
+fn chip_label(key: &str, i18n: leptos_i18n::I18nContext<crate::i18n::Locale>) -> String {
+    match key {
+        "smart_activity_focus" => t_string!(i18n, smart_activity_focus).to_string(),
+        "smart_activity_workout" => t_string!(i18n, smart_activity_workout).to_string(),
+        "smart_activity_commute" => t_string!(i18n, smart_activity_commute).to_string(),
+        "smart_activity_relax" => t_string!(i18n, smart_activity_relax).to_string(),
+        "smart_activity_party" => t_string!(i18n, smart_activity_party).to_string(),
+        _ => t_string!(i18n, smart_activity_sleep).to_string(),
+    }
+}
+
 /// The activity chips on the index page: label + the preset key it jumps to.
 const ACTIVITY_CHIPS: &[(&str, &str, &str)] = &[
-    ("focus", "Фокус", "target"),
-    ("workout", "Тренировка", "dumbbell"),
-    ("commute", "Дорога", "car"),
-    ("relax", "Отдых", "moon"),
-    ("party", "Вечеринка", "sparkles"),
-    ("sleep", "Ночь", "stars"),
+    ("focus", "smart_activity_focus", "target"),
+    ("workout", "smart_activity_workout", "dumbbell"),
+    ("commute", "smart_activity_commute", "car"),
+    ("relax", "smart_activity_relax", "moon"),
+    ("party", "smart_activity_party", "sparkles"),
+    ("sleep", "smart_activity_sleep", "stars"),
 ];
 
 fn store_activity(activity: &str) {
@@ -44,6 +58,7 @@ pub fn SmartIndexPage(
     toasts: Arc<ToastStore>,
     analysis: Arc<AnalysisStore>,
 ) -> impl IntoView {
+    let i18n = use_i18n();
     let (data, set_data) = signal(Option::<SmartIndex>::None);
     let (error, set_error) = signal(Option::<String>::None);
 
@@ -76,13 +91,15 @@ pub fn SmartIndexPage(
     view! {
         <div class="fade-in flex flex-col gap-8">
             <div>
-                <h1 class="text-3xl font-bold text-ink">"Умные плейлисты"</h1>
+                <h1 class="text-3xl font-bold text-ink">{move || t_string!(i18n, smart_title).to_string()}</h1>
                 <p class="mt-1 text-sm text-ink-muted">
-                    "Подборки собираются из признаков аудио: темп, тональность, энергия и настроение"
+                    {move || t_string!(i18n, smart_subtitle).to_string()}
                 </p>
             </div>
 
             {move || {
+                // Re-render on locale switch (see SmartPlaylistPage).
+                let _ = i18n.get_locale();
                 if let Some(err) = error.get() {
                     return view! { <PageError text=err /> }.into_any();
                 }
@@ -95,8 +112,8 @@ pub fn SmartIndexPage(
                         // Chips занятий: сохраняют выбор и ведут на пресет.
                         let chips: Vec<_> = ACTIVITY_CHIPS
                             .iter()
-                            .map(|(activity, label, icon)| {
-                                let (activity, label, icon) = (*activity, *label, *icon);
+                            .map(|(activity, label_key, icon)| {
+                                let (activity, label_key, icon) = (*activity, *label_key, *icon);
                                 let href = format!("/smart/{}", preset_for_activity(activity));
                                 view! {
                                     <A
@@ -105,7 +122,7 @@ pub fn SmartIndexPage(
                                         on:click=move |_| store_activity(activity)
                                     >
                                         <span class="text-primary">{preset_icon(icon, "h-4 w-4")}</span>
-                                        {label}
+                                        {move || chip_label(label_key, i18n)}
                                     </A>
                                 }
                             })
@@ -138,16 +155,27 @@ pub fn SmartIndexPage(
                                 <div class="flex flex-col gap-3 rounded-2xl border border-line bg-surface p-5 sm:flex-row sm:items-center">
                                     <span class="text-primary">{preset_icon("sparkles", "h-8 w-8")}</span>
                                     <div class="min-w-0 flex-1">
-                                        <p class="text-xs font-semibold uppercase tracking-wide text-ink-muted">"Сейчас"</p>
-                                        <h2 class="text-xl font-semibold text-ink">{suggestion.title.clone()}</h2>
-                                        <p class="text-sm text-ink-muted">{suggestion.reason.clone()}</p>
+                                        <p class="text-xs font-semibold uppercase tracking-wide text-ink-muted">{move || t_string!(i18n, smart_now).to_string()}</p>
+                                        {
+                                            let sug_key = suggestion.key.clone();
+                                            let sug_title = suggestion.title.clone();
+                                            let sug_reason = suggestion.reason.clone();
+                                            view! {
+                                                <h2 class="text-xl font-semibold text-ink">
+                                                    {move || preset_title(&sug_key, i18n).unwrap_or_else(|| sug_title.clone())}
+                                                </h2>
+                                                <p class="text-sm text-ink-muted">
+                                                    {move || suggestion_reason(&sug_reason, i18n)}
+                                                </p>
+                                            }
+                                        }
                                     </div>
                                     <div class="flex items-center gap-2">
                                         <A
                                             href=format!("/smart/{}", suggestion.key)
                                             attr:class="rounded-full border border-line px-5 py-2.5 text-sm font-medium text-ink-muted transition-colors hover:bg-surface-alt hover:text-ink"
                                         >
-                                            "Открыть"
+                                            {t_string!(i18n, smart_open)}
                                         </A>
                                         {
                                             let now_player = now_player.clone();
@@ -163,6 +191,7 @@ pub fn SmartIndexPage(
                                                                 now_toasts.clone(),
                                                                 suggestion.key.clone(),
                                                                 activity,
+                                                                i18n,
                                                             );
                                                         }
                                                     }
@@ -170,7 +199,7 @@ pub fn SmartIndexPage(
                                                     <svg class="h-5 w-5" viewBox="0 0 24 24" fill="currentColor">
                                                         <path d="M8 5.5v13l11-6.5z"/>
                                                     </svg>
-                                                    "Играть"
+                                                    {t_string!(i18n, common_play)}
                                                 </button>
                                             }
                                         }
@@ -196,8 +225,7 @@ pub fn SmartIndexPage(
                                     let s = now_status.get()?;
                                     (s.pending > 0 && s.done < 20).then(|| view! {
                                         <p class="rounded-xl border border-line bg-surface-alt px-4 py-3 text-sm text-ink-muted">
-                                            "Идёт анализ: " {s.done} " из " {s.total}
-                                            " — подборки собираются по метаданным и станут точнее по мере анализа."
+                                            {t_string!(i18n, smart_analysis_banner, done = s.done, total = s.total)}
                                         </p>
                                     })
                                 }}
@@ -234,6 +262,7 @@ pub fn SmartPlaylistPage(
     toasts: Arc<ToastStore>,
     key: Memo<String>,
 ) -> impl IntoView {
+    let i18n = use_i18n();
     let (data, set_data) = signal(Option::<SmartPlaylist>::None);
     let (error, set_error) = signal(Option::<String>::None);
     let (loading, set_loading) = signal(true);
@@ -277,7 +306,7 @@ pub fn SmartPlaylistPage(
             wasm_bindgen_futures::spawn_local(async move {
                 match api::save_smart(&key, &track_ids).await {
                     Ok(id) => {
-                        toasts.success("Плейлист сохранён");
+                        toasts.success(t_string!(i18n, playlist_saved).to_string());
                         navigate(&format!("/playlists/{id}"), Default::default());
                     }
                     Err(err) => toasts.error(err.message()),
@@ -289,6 +318,9 @@ pub fn SmartPlaylistPage(
     view! {
         <div class="fade-in flex flex-col gap-6">
             {move || {
+                // Re-render the whole page body on locale switch: reading the
+                // locale here registers it as a dependency of this dynamic child.
+                let _ = i18n.get_locale();
                 if let Some(err) = error.get() {
                     return view! { <PageError text=err /> }.into_any();
                 }
@@ -307,9 +339,12 @@ pub fn SmartPlaylistPage(
                 let queue_for_shuffle = tracks.clone();
                 let queue_for_save: Vec<i64> = playlist.tracks.iter().map(|t| t.track.id).collect();
                 let key = playlist.key.clone();
-                let title = playlist.title.clone();
-                let description = playlist.description.clone();
                 let context = playlist.context.clone();
+                // Локализуем по ключу пресета; неизвестный ключ — строка сервера.
+                let title_key = key.clone();
+                let title_fallback = playlist.title.clone();
+                let description_key = key.clone();
+                let description_fallback = playlist.description.clone();
 
                 let on_play: Arc<dyn Fn() + Send + Sync> = {
                     let player = player.clone();
@@ -331,19 +366,19 @@ pub fn SmartPlaylistPage(
                 };
 
                 let bucket = match context.time_bucket.as_str() {
-                    "morning" => "Утро",
-                    "day" => "День",
-                    "evening" => "Вечер",
-                    _ => "Ночь",
+                    "morning" => t_string!(i18n, smart_time_morning).to_string(),
+                    "day" => t_string!(i18n, smart_time_day).to_string(),
+                    "evening" => t_string!(i18n, smart_time_evening).to_string(),
+                    _ => t_string!(i18n, smart_time_night).to_string(),
                 };
                 let activity_badge = context.activity.as_ref().map(|a| match a.as_str() {
-                    "focus" => "Фокус",
-                    "workout" => "Тренировка",
-                    "commute" => "Дорога",
-                    "relax" => "Отдых",
-                    "party" => "Вечеринка",
-                    "sleep" => "Ночь",
-                    other => other,
+                    "focus" => t_string!(i18n, smart_activity_focus).to_string(),
+                    "workout" => t_string!(i18n, smart_activity_workout).to_string(),
+                    "commute" => t_string!(i18n, smart_activity_commute).to_string(),
+                    "relax" => t_string!(i18n, smart_activity_relax).to_string(),
+                    "party" => t_string!(i18n, smart_activity_party).to_string(),
+                    "sleep" => t_string!(i18n, smart_activity_sleep).to_string(),
+                    other => other.to_string(),
                 });
 
                 let rows: Vec<_> = playlist
@@ -361,11 +396,15 @@ pub fn SmartPlaylistPage(
                     <>
                         <div class="flex flex-col gap-4">
                             <div>
-                                <h1 class="text-3xl font-bold text-ink sm:text-4xl">{title.clone()}</h1>
-                                <p class="mt-1 text-sm text-ink-muted">{description.clone()}</p>
+                                <h1 class="text-3xl font-bold text-ink sm:text-4xl">
+                                    {move || preset_title(&title_key, i18n).unwrap_or_else(|| title_fallback.clone())}
+                                </h1>
+                                <p class="mt-1 text-sm text-ink-muted">
+                                    {move || preset_description(&description_key, i18n).unwrap_or_else(|| description_fallback.clone())}
+                                </p>
                                 <div class="mt-3 flex flex-wrap items-center gap-2">
                                     <span class="rounded-full bg-surface-alt px-3 py-1 text-xs font-medium text-ink-muted">
-                                        {format!("Сейчас: {bucket}")}
+                                        {t_string!(i18n, smart_now_activity, activity = bucket)}
                                     </span>
                                     {activity_badge.map(|badge| view! {
                                         <span class="rounded-full bg-surface-alt px-3 py-1 text-xs font-medium text-ink-muted">
@@ -374,7 +413,7 @@ pub fn SmartPlaylistPage(
                                     })}
                                     {context.provisional.then(|| view! {
                                         <span class="rounded-full border border-line px-3 py-1 text-xs font-medium text-ink-muted">
-                                            "Предварительно: анализ ещё идёт"
+                                            {t_string!(i18n, smart_provisional_note)}
                                         </span>
                                     })}
                                 </div>
@@ -388,13 +427,13 @@ pub fn SmartPlaylistPage(
                                 />
                                 <button
                                     class=secondary_button_class(false)
-                                    title="Перемешать и воспроизвести"
+                                    title=move || t_string!(i18n, common_shuffle_play).to_string()
                                     on:click=move |_| on_shuffle()
                                 >
-                                    "Случайно"
+                                    {t_string!(i18n, common_shuffle)}
                                 </button>
                                 <button class=secondary_button_class(false) on:click=move |_| refresh()>
-                                    "Обновить"
+                                    {t_string!(i18n, smart_refresh)}
                                 </button>
                                 <button
                                     class=secondary_button_class(false)
@@ -404,13 +443,13 @@ pub fn SmartPlaylistPage(
                                         move |_| save()
                                     }
                                 >
-                                    "Сохранить как плейлист"
+                                    {t_string!(i18n, smart_save_as_playlist)}
                                 </button>
                                 <A
                                     href="/smart"
                                     attr:class="ml-auto text-sm font-medium text-primary hover:text-primary-hover"
                                 >
-                                    "Сменить занятие"
+                                    {t_string!(i18n, smart_change_activity)}
                                 </A>
                             </div>
                         </div>
@@ -418,14 +457,14 @@ pub fn SmartPlaylistPage(
                         {if playlist.tracks.is_empty() {
                             view! {
                                 <EmptyState
-                                    title="Пока мало данных"
-                                    hint="Треки анализируются — подборка наполнится по мере анализа библиотеки."
+                                    title=move || t_string!(i18n, smart_little_data_title).to_string()
+                                    hint=move || t_string!(i18n, smart_little_data_hint).to_string()
                                 >
                                     <A
                                         href="/smart"
                                         attr:class="rounded-lg bg-primary px-4 py-2 font-medium text-primary-ink hover:bg-primary-hover"
                                     >
-                                        "← К умным плейлистам"
+                                        {t_string!(i18n, smart_back)}
                                     </A>
                                 </EmptyState>
                             }
@@ -438,11 +477,11 @@ pub fn SmartPlaylistPage(
                                             <thead class="sticky top-0 z-10 bg-surface-alt text-left text-xs uppercase tracking-wide text-ink-muted">
                                                 <tr>
                                                     <th class="w-10 px-3 py-2 font-medium">#</th>
-                                                    <th class="px-3 py-2 font-medium">Название</th>
-                                                    <th class="hidden px-3 py-2 font-medium md:table-cell">Артист</th>
+                                                    <th class="px-3 py-2 font-medium">{t_string!(i18n, table_title)}</th>
+                                                    <th class="hidden px-3 py-2 font-medium md:table-cell">{t_string!(i18n, table_artist)}</th>
                                                     <th class="hidden px-3 py-2 font-medium lg:table-cell">BPM</th>
-                                                    <th class="hidden px-3 py-2 font-medium lg:table-cell">Энергия</th>
-                                                    <th class="px-3 py-2 text-right font-medium">Длительность</th>
+                                                    <th class="hidden px-3 py-2 font-medium lg:table-cell">{t_string!(i18n, table_energy)}</th>
+                                                    <th class="px-3 py-2 text-right font-medium">{t_string!(i18n, table_duration)}</th>
                                                 </tr>
                                             </thead>
                                             <tbody>{rows}</tbody>
@@ -471,6 +510,7 @@ fn SmartTrackRow(
     key: String,
     index: usize,
 ) -> impl IntoView {
+    let i18n = use_i18n();
     let track = smart.track.clone();
     let current = player.current();
     let is_playing = player.is_playing;
@@ -531,12 +571,12 @@ fn SmartTrackRow(
                         <details class="group/why relative">
                             <summary
                                 class="flex h-5 w-5 cursor-pointer list-none items-center justify-center rounded-full border border-line text-[10px] text-ink-muted hover:text-primary"
-                                title="Почему этот трек"
+                                title=move || t_string!(i18n, smart_why_title).to_string()
                             >
                                 "?"
                             </summary>
                             <div class="absolute left-0 top-full z-20 mt-1 w-64 rounded-xl border border-line bg-surface p-3 text-xs shadow-panel">
-                                <p class="mb-1 font-semibold text-ink">{format!("Совпадение: {score}%")}</p>
+                                <p class="mb-1 font-semibold text-ink">{t_string!(i18n, smart_match, score = score)}</p>
                                 <ul class="flex flex-col gap-0.5 text-ink-muted">
                                     {smart.reasons.iter().map(|r| view! { <li>{r.clone()}</li> }).collect_view()}
                                 </ul>

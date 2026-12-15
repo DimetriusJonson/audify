@@ -40,6 +40,8 @@ rusty-chromaprint = "0.3"
 imagesize = { version = "0.15", default-features = false, features = ["bmp", "gif", "jpeg", "png", "tiff", "webp"] }
 js-sys = "0.3"
 leptos = { version = "0.8", default-features = false }
+leptos_i18n = { version = "0.6", default-features = false, features = ["csr"] }
+leptos_i18n_build = { version = "0.6", features = ["pretty_print"] }
 leptos_meta = "0.8"
 leptos_router = "0.8"
 lofty = "0.26"

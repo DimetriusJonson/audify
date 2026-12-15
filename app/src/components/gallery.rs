@@ -9,9 +9,11 @@ use leptos::prelude::*;
 
 use crate::api::{AlbumImage, album_image_full_url, album_image_url};
 use crate::components::lightbox::Lightbox;
+use crate::i18n::{t_string, use_i18n};
 
 #[component]
 pub fn AlbumGallery(images: Vec<AlbumImage>) -> impl IntoView {
+    let i18n = use_i18n();
     // Index of the photo currently shown fully. One page per photo: every
     // cover gets its turn, the last page repeats the first photo so the
     // viewport never ends up with empty space next to the final cover.
@@ -38,8 +40,8 @@ pub fn AlbumGallery(images: Vec<AlbumImage>) -> impl IntoView {
                 {multi.then(|| view! {
                     <button
                         class="flex h-8 w-8 shrink-0 items-center justify-center rounded-full border border-line bg-surface text-ink transition-colors hover:bg-surface-alt"
-                        aria-label="Предыдущее фото"
-                        title="Предыдущее фото"
+                        aria-label=move || t_string!(i18n, gallery_prev).to_string()
+                        title=move || t_string!(i18n, gallery_prev).to_string()
                         on:click=prev
                     >
                         <svg class="h-4 w-4" viewBox="0 0 24 24" fill="none" stroke="currentColor"
@@ -64,7 +66,7 @@ pub fn AlbumGallery(images: Vec<AlbumImage>) -> impl IntoView {
                             .map(|image| view! {
                                 <img
                                     src=album_image_url(image.id)
-                                    alt="Фото альбома"
+                                    alt=move || t_string!(i18n, gallery_alt).to_string()
                                     class="h-40 w-40 shrink-0 cursor-zoom-in rounded-xl border border-line object-cover transition-opacity hover:opacity-80 sm:h-52 sm:w-52"
                                     on:click={{
                                         let id = image.id;
@@ -78,8 +80,8 @@ pub fn AlbumGallery(images: Vec<AlbumImage>) -> impl IntoView {
                 {multi.then(|| view! {
                     <button
                         class="flex h-8 w-8 shrink-0 items-center justify-center rounded-full border border-line bg-surface text-ink transition-colors hover:bg-surface-alt"
-                        aria-label="Следующее фото"
-                        title="Следующее фото"
+                        aria-label=move || t_string!(i18n, gallery_next).to_string()
+                        title=move || t_string!(i18n, gallery_next).to_string()
                         on:click=next
                     >
                         <svg class="h-4 w-4 rotate-180" viewBox="0 0 24 24" fill="none"
@@ -93,7 +95,7 @@ pub fn AlbumGallery(images: Vec<AlbumImage>) -> impl IntoView {
             {move || (zoomed.get()).map(|id| view! {
                 <Lightbox
                     src=album_image_full_url(id)
-                    alt="Фото альбома".to_string()
+                    alt=t_string!(i18n, gallery_alt).to_string()
                     on_close=Callback::new(move |_| set_zoomed.set(None))
                 />
             })}

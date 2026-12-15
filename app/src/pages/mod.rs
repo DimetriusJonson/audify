@@ -14,6 +14,7 @@ use leptos::prelude::*;
 use crate::api::TrackView;
 use crate::components::cover::Cover;
 use crate::components::icons::IconShuffle;
+use crate::i18n::{t_string, use_i18n};
 use crate::components::menu::ActionsMenu;
 use crate::state::PlayerState;
 
@@ -52,6 +53,7 @@ pub fn DetailHeader(
     #[prop(optional)] player: Option<Arc<PlayerState>>,
     #[prop(optional)] on_shuffle: Option<Arc<dyn Fn() + Send + Sync>>,
 ) -> impl IntoView {
+    let i18n = use_i18n();
     // The cover cache buster doubles as a fixed dummy when the page has none.
     let cover_v = cover_v.unwrap_or_else(|| RwSignal::new(0));
     // Leptos cannot pass an optional prop conditionally, so the two menu shapes
@@ -100,7 +102,7 @@ pub fn DetailHeader(
                 {description.map(|text| view! { <div class="mt-3"><crate::components::clamp::DescriptionClamp text=text /></div> })}
                 <div class="mt-4 flex items-center gap-2">
                     {move || if tracks.is_empty() {
-                        view! { <span class="text-sm text-ink-muted">"Нет треков"</span> }.into_any()
+                        view! { <span class="text-sm text-ink-muted">{t_string!(i18n, common_no_tracks)}</span> }.into_any()
                     } else {
                         let shuffle_view = match (shuffle_player.clone(), shuffle_cb.clone()) {
                             (Some(player), Some(on_shuffle)) => view! {
@@ -129,7 +131,7 @@ pub fn DetailHeader(
                                         <svg class="h-5 w-5" viewBox="0 0 24 24" fill="currentColor">
                                             <path d="M8 5.5v13l11-6.5z"/>
                                         </svg>
-                                        "Воспроизвести"
+                                        {t_string!(i18n, common_play_tracks)}
                                     </button>
                                 }
                                 .into_any()
@@ -153,6 +155,7 @@ pub fn PlayPauseButton(
     tracks: Vec<TrackView>,
     on_play: Arc<dyn Fn() + Send + Sync>,
 ) -> impl IntoView {
+    let i18n = use_i18n();
     const CLASS: &str = "inline-flex items-center gap-2 rounded-full bg-primary px-5 py-2.5 font-medium text-primary-ink transition-colors hover:bg-primary-hover";
 
     // "Playing" means this very context: the current track must belong to it,
@@ -181,7 +184,7 @@ pub fn PlayPauseButton(
                     <svg class="h-5 w-5" viewBox="0 0 24 24" fill="currentColor">
                         <path d="M7 5h4v14H7zm6 0h4v14h-4z"/>
                     </svg>
-                    "Пауза"
+                    {t_string!(i18n, common_pause)}
                 }
                 .into_any()
             } else {
@@ -189,7 +192,7 @@ pub fn PlayPauseButton(
                     <svg class="h-5 w-5" viewBox="0 0 24 24" fill="currentColor">
                         <path d="M8 5.5v13l11-6.5z"/>
                     </svg>
-                    "Воспроизвести"
+                    {t_string!(i18n, common_play_tracks)}
                 }
                 .into_any()
             }}
@@ -206,6 +209,7 @@ pub fn ShuffleButton(
     player: Arc<PlayerState>,
     on_shuffle: Arc<dyn Fn() + Send + Sync>,
 ) -> impl IntoView {
+    let i18n = use_i18n();
     let shuffle = player.shuffle;
     let class = move || {
         if shuffle.get() {
@@ -217,12 +221,12 @@ pub fn ShuffleButton(
     view! {
         <button
             class=class
-            title="Случайное воспроизведение"
-            aria-label="Случайное воспроизведение"
+            title=move || t_string!(i18n, common_shuffle_play).to_string()
+            aria-label=move || t_string!(i18n, common_shuffle_play).to_string()
             on:click=move |_| on_shuffle()
         >
             <IconShuffle class="h-5 w-5"/>
-            "Случайно"
+            {t_string!(i18n, common_shuffle)}
         </button>
     }
 }

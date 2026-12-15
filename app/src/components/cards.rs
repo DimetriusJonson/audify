@@ -12,6 +12,7 @@ use wasm_bindgen::closure::Closure;
 use crate::api::{self, AlbumWithArtist, ArtistWithCounts, PlaylistSummary};
 use crate::components::cover::Cover;
 use crate::components::icons::{IconPause, IconPlay};
+use crate::i18n::{t_string, use_i18n};
 use crate::state::{PlayerState, QueueSource};
 
 /// What a card's Play button loads when pressed: the collection's first track.
@@ -30,6 +31,7 @@ enum CardQueue {
 /// cover link underneath stays clickable.
 #[component]
 fn CardPlayButton(player: Arc<PlayerState>, queue: CardQueue) -> impl IntoView {
+    let i18n = use_i18n();
     let is_playing = player.is_playing();
     let context_source = player.context_source();
 
@@ -103,9 +105,9 @@ fn CardPlayButton(player: Arc<PlayerState>, queue: CardQueue) -> impl IntoView {
             }
             aria-label=move || {
                 if decks_for_label() && is_playing.get() {
-                    "Пауза"
+                    t_string!(i18n, common_pause)
                 } else {
-                    "Играть"
+                    t_string!(i18n, common_play)
                 }
             }
             on:click=on_click
@@ -158,6 +160,7 @@ pub fn AlbumCard(album: AlbumWithArtist, player: Arc<PlayerState>) -> impl IntoV
 
 #[component]
 pub fn ArtistCard(artist: ArtistWithCounts, player: Arc<PlayerState>) -> impl IntoView {
+    let i18n = use_i18n();
     view! {
         <A href=format!("/artists/{}", artist.id) attr:class="group w-44 shrink-0 snap-start text-center">
             <div class="relative">
@@ -174,7 +177,7 @@ pub fn ArtistCard(artist: ArtistWithCounts, player: Arc<PlayerState>) -> impl In
                     {artist.name.clone()}
                 </span>
                 <span class="block truncate text-xs text-ink-muted">
-                    {artist.track_count.to_string()} " тр."
+                    {move || crate::count_tracks(artist.track_count as usize, i18n)}
                 </span>
             </div>
         </A>
@@ -183,6 +186,7 @@ pub fn ArtistCard(artist: ArtistWithCounts, player: Arc<PlayerState>) -> impl In
 
 #[component]
 pub fn PlaylistCard(playlist: PlaylistSummary, player: Arc<PlayerState>) -> impl IntoView {
+    let i18n = use_i18n();
     view! {
         <A href=format!("/playlists/{}", playlist.id) attr:class="group w-44 shrink-0 snap-start">
             <div class="relative">
@@ -199,7 +203,7 @@ pub fn PlaylistCard(playlist: PlaylistSummary, player: Arc<PlayerState>) -> impl
                     {playlist.title.clone()}
                 </span>
                 <span class="block text-xs text-ink-muted">
-                    {playlist.track_count.to_string()} " треков"
+                    {move || crate::count_tracks(playlist.track_count as usize, i18n)}
                 </span>
             </div>
         </A>
@@ -232,7 +236,7 @@ pub fn CardShelf(
 /// Wraps a section: title + shelf.
 #[component]
 pub fn Section(
-    title: &'static str,
+    title: impl Fn() -> String + Copy + Send + Sync + 'static,
     /// Turns the section title into a link (rendered before `href`).
     #[prop(optional)]
     title_href: Option<&'static str>,
@@ -265,7 +269,7 @@ pub fn Section(
                 <h2 class="text-xl font-semibold text-ink">
                     {title_href.map(|href| view! {
                         <A href=href attr:class="transition-colors hover:text-primary hover:underline">
-                            {title}
+                            {move || title()}
                         </A>
                     })}
                 </h2>
@@ -344,7 +348,7 @@ pub fn PagedShelf(
     /// Shelf title; `None` hides the title row's text (for pages that render
     /// their own header above the shelf).
     #[prop(optional)]
-    title: Option<&'static str>,
+    title: Option<Arc<dyn Fn() -> String + Send + Sync + 'static>>,
     /// Turns the shelf title into a link to `href` (client-side navigation).
     #[prop(optional)]
     title_href: Option<&'static str>,
@@ -369,6 +373,7 @@ pub fn PagedShelf(
     #[prop(optional)]
     children: Option<Children>,
 ) -> impl IntoView {
+    let i18n = use_i18n();
     let card_width = if card_width == 0 { 176 } else { card_width };
     let rows = rows.max(1);
     // Restored page: the shelf is re-created on every navigation, so the page
@@ -440,19 +445,25 @@ pub fn PagedShelf(
             >
                 {title.map(|title| view! {
                     <h2 class="text-xl font-semibold text-ink">
-                        {title_href.map(|href| view! {
-                            <A href=href attr:class="transition-colors hover:text-primary hover:underline">
-                                {title}
-                            </A>
-                        }.into_any()).unwrap_or_else(|| view! { <span>{title}</span> }.into_any())}
+                        {title_href.map(|href| {
+                            let title = title.clone();
+                            view! {
+                                <A href=href attr:class="transition-colors hover:text-primary hover:underline">
+                                    {move || title()}
+                                </A>
+                            }.into_any()
+                        }).unwrap_or_else(|| {
+                            let title = title.clone();
+                            view! { <span>{move || title()}</span> }.into_any()
+                        })}
                     </h2>
                 })}
                 {children.map(|content| content())}
                 <div class="flex items-center gap-1 ml-auto">
                     <button
                         class="inline-flex h-8 w-8 items-center justify-center rounded-lg border border-line text-ink-muted transition-colors hover:bg-surface-alt hover:text-ink disabled:pointer-events-none disabled:opacity-40"
-                        title="Предыдущая страница"
-                        aria-label="Предыдущая страница"
+                        title=move || t_string!(i18n, common_prev_page).to_string()
+                        aria-label=move || t_string!(i18n, common_prev_page).to_string()
                         disabled=prev_disabled
                         on:click=move |_| set_page.update(|p| *p = p.saturating_sub(1))
                     >
@@ -463,8 +474,8 @@ pub fn PagedShelf(
                     </button>
                     <button
                         class="inline-flex h-8 w-8 items-center justify-center rounded-lg border border-line text-ink-muted transition-colors hover:bg-surface-alt hover:text-ink disabled:pointer-events-none disabled:opacity-40"
-                        title="Следующая страница"
-                        aria-label="Следующая страница"
+                        title=move || t_string!(i18n, common_next_page).to_string()
+                        aria-label=move || t_string!(i18n, common_next_page).to_string()
                         disabled=next_disabled
                         on:click=move |_| set_page.update(|p| *p += 1)
                     >

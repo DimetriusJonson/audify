@@ -10,10 +10,12 @@ use leptos::prelude::*;
 use crate::api::{self, ArtistWithCounts};
 use crate::components::cards::{ArtistCard, PagedShelf};
 use crate::components::ui::{EmptyState, Spinner};
+use crate::i18n::{t_display, use_i18n};
 use crate::state::PlayerState;
 
 #[component]
 pub fn ArtistsPage(player: Arc<PlayerState>) -> impl IntoView {
+    let i18n = use_i18n();
     let (artists, set_artists) = signal(Option::<Vec<ArtistWithCounts>>::None);
     // Same retry pattern as the home page: a failed fetch turns the spinner
     // into a prompt instead of an endless spinner; bumping `reload` re-runs
@@ -42,17 +44,19 @@ pub fn ArtistsPage(player: Arc<PlayerState>) -> impl IntoView {
         // lives in the shelf's header row, next to the paging arrows, so no
         // empty strip is left between the two.
         <div class="mb-4">
-            <h1 class="text-3xl font-bold text-ink">"Артисты"</h1>
+            <h1 class="text-3xl font-bold text-ink">
+                {move || t_display!(i18n, nav_artists).to_string()}
+            </h1>
         </div>
         {move || match artists.get() {
             None if error.get() => view! {
                 <div class="py-16 text-center text-sm text-ink-soft">
-                    "Не удалось загрузить список артистов. "
+                    {move || t_display!(i18n, artists_load_failed).to_string()}
                     <button
                         class="font-medium text-accent hover:underline"
                         on:click=move |_| set_reload.update(|n| *n += 1)
                     >
-                        "Повторить"
+                        {move || t_display!(i18n, common_retry).to_string()}
                     </button>
                 </div>
             }
@@ -60,8 +64,8 @@ pub fn ArtistsPage(player: Arc<PlayerState>) -> impl IntoView {
             None => view! { <Spinner /> }.into_any(),
             Some(list) if list.is_empty() => view! {
                 <EmptyState
-                    title="Артистов пока нет"
-                    hint="Импортируйте музыкальные файлы — артисты появятся здесь автоматически."
+                    title=move || t_display!(i18n, artists_empty_title).to_string()
+                    hint=move || t_display!(i18n, artists_empty_hint).to_string()
                 />
             }
                 .into_any(),
@@ -85,7 +89,7 @@ pub fn ArtistsPage(player: Arc<PlayerState>) -> impl IntoView {
                 view! {
                     <PagedShelf total item card_width=176 rows=3 storage_key="audify.shelf.page.artists".to_string()>
                         <p class="max-w-2xl text-sm text-ink-muted">
-                            "Все исполнители из вашей библиотеки. Откройте карточку артиста, чтобы увидеть его альбомы и треки, или нажмите кнопку воспроизведения на карточке, чтобы слушать."
+                            {move || t_display!(i18n, artists_intro).to_string()}
                         </p>
                     </PagedShelf>
                 }.into_any()

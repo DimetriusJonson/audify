@@ -11,6 +11,7 @@ use wasm_bindgen::JsCast;
 
 use crate::api::{self, PlaylistSummary, TrackView};
 use crate::components::icons::IconMusic;
+use crate::i18n::{t_display, t_string, use_i18n};
 use crate::state::ToastStore;
 
 /// Cover preview for a not-yet-existing playlist: the seed track's album cover,
@@ -174,6 +175,7 @@ pub fn CreatePlaylistDialog(
     on_created: Arc<dyn Fn(PlaylistSummary) + Send + Sync>,
     on_close: Arc<dyn Fn() + Send + Sync>,
 ) -> impl IntoView {
+    let i18n = use_i18n();
     let (title, set_title) = signal(String::new());
     let (creating, set_creating) = signal(false);
 
@@ -204,7 +206,7 @@ pub fn CreatePlaylistDialog(
                 set_creating.set(false);
                 match result {
                     Ok(playlist) => {
-                        toasts.success(format!("Плейлист «{}» создан", playlist.title));
+                        toasts.success(t_string!(i18n, playlist_created, title = playlist.title.clone()));
                         on_created(playlist);
                         on_close();
                     }
@@ -221,7 +223,7 @@ pub fn CreatePlaylistDialog(
         view! {
             <div class="mt-6 rounded-xl border border-line bg-surface-alt/50 px-4 py-3">
                 <p class="mb-2 text-xs font-semibold uppercase tracking-wide text-ink-muted">
-                    "Трек будет добавлен в плейлист"
+                    {move || t_display!(i18n, playlist_track_hint).to_string()}
                 </p>
                 <div class="flex items-center gap-3 text-sm">
                     <span class="flex h-8 w-8 shrink-0 items-center justify-center rounded-lg bg-surface text-ink-muted">
@@ -268,8 +270,8 @@ pub fn CreatePlaylistDialog(
                 <div class="mb-2 flex justify-end">
                     <button
                         class="inline-flex h-8 w-8 items-center justify-center rounded-full text-ink-muted transition-colors hover:bg-surface-alt hover:text-ink"
-                        title="Закрыть"
-                        aria-label="Закрыть"
+                        title=move || t_string!(i18n, common_close).to_string()
+                        aria-label=move || t_string!(i18n, common_close).to_string()
                         on:click=move |_| x_close()
                     >
                         <svg class="h-5 w-5" viewBox="0 0 24 24" fill="none" stroke="currentColor"
@@ -284,12 +286,12 @@ pub fn CreatePlaylistDialog(
                     })}
                     <div class="min-w-0 flex-1">
                         <p class="text-xs font-semibold uppercase tracking-wide text-ink-muted">
-                            "Плейлист"
+                            {move || t_display!(i18n, playlist_word).to_string()}
                         </p>
                         <input
                             type="text"
                             class="mt-1 w-full rounded-lg border border-line bg-surface px-3 py-2 text-2xl font-bold text-ink outline-none transition-colors placeholder:font-normal placeholder:text-ink-faint/70 focus:border-primary sm:text-3xl"
-                            placeholder="Название плейлиста"
+                            placeholder=move || t_string!(i18n, playlist_name_placeholder).to_string()
                             maxlength=120
                             prop:value=move || title.get()
                             on:input=move |e| set_title.set(event_target_value(&e))
@@ -300,7 +302,7 @@ pub fn CreatePlaylistDialog(
                             }
                         />
                         <p class="mt-2 text-sm text-ink-muted">
-                            "Новый плейлист появится в списке плейлистов."
+                            {move || t_display!(i18n, playlist_create_hint).to_string()}
                         </p>
                     </div>
                 </div>
@@ -313,7 +315,7 @@ pub fn CreatePlaylistDialog(
                         disabled=move || creating.get() || title.get().trim().is_empty()
                         on:click=move |_| submit_click()
                     >
-                        {move || if creating.get() { "Создание…" } else { "Создать" }}
+                        {move || if creating.get() { t_string!(i18n, playlist_creating) } else { t_string!(i18n, playlist_create) }}
                     </button>
                 </div>
             </div>

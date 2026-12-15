@@ -2,6 +2,7 @@
 
 use std::sync::Arc;
 
+use gloo_storage::{LocalStorage, Storage};
 use leptos::prelude::*;
 use leptos_meta::{Stylesheet, Title, provide_meta_context};
 use leptos_router::components::{A, Outlet, ParentRoute, Route, Router, Routes};
@@ -28,10 +29,42 @@ use crate::state::{
     ThemeStore, ToastStore,
 };
 use crate::update_store::UpdateStore;
+use crate::i18n::{t_display, I18nContextProvider, Locale, use_i18n};
+
+/// Restores the persisted locale (`localStorage["lang"]`). The provider picks
+/// the browser language as the initial locale and re-applies it from its own
+/// internal effect on the next tick, so this effect subscribes to the active
+/// locale and re-applies the saved choice after any such overwrite — otherwise
+/// the browser language can win the effect-ordering race and the user's
+/// selection is lost on the next start.
+#[component]
+fn LocaleBootstrap() -> impl IntoView {
+    let i18n = use_i18n();
+    Effect::new(move |_| {
+        let saved: String = LocalStorage::get("lang").unwrap_or_default();
+        if let Ok(locale) = saved.parse::<Locale>() {
+            if locale != i18n.get_locale() {
+                i18n.set_locale(locale);
+            }
+        }
+    });
+}
 
 #[component]
 pub fn App() -> impl IntoView {
     provide_meta_context();
+
+    view! {
+        <I18nContextProvider>
+            <LocaleBootstrap />
+            <AppShell />
+        </I18nContextProvider>
+    }
+}
+
+#[component]
+fn AppShell() -> impl IntoView {
+    let i18n = use_i18n();
 
     let theme = Arc::new(ThemeStore::new());
     let style = Arc::new(StyleStore::new());
@@ -43,16 +76,16 @@ pub fn App() -> impl IntoView {
     let analysis = Arc::new(AnalysisStore::new(events.clone()));
     let metadata = Arc::new(MetadataStore::new(events));
     let dialog = Arc::new(CreatePlaylistStore::new());
-    let update = Arc::new(UpdateStore::new(toasts.clone()));
+    let update = Arc::new(UpdateStore::new(toasts.clone(), i18n));
     // Папка библиотеки и перенос (план `doc/library-folder-plan.md` §8.5).
     let library = Arc::new(LibraryStore::new());
 
     // One-time wiring: ticker, shortcuts, settings mirror, SSE subscriptions.
-    player.clone().install(toasts.clone());
-    imports.connect(toasts.clone());
-    analysis.connect(toasts.clone());
-    metadata.connect(toasts.clone());
-    library.connect(toasts.clone());
+    player.clone().install(toasts.clone(), i18n);
+    imports.connect(toasts.clone(), i18n);
+    analysis.connect(toasts.clone(), i18n);
+    metadata.connect(toasts.clone(), i18n);
+    library.connect(toasts.clone(), i18n);
     library.refresh();
     // Route views are plain `fn` items (they must be `Send + Clone`), so the
     // shared stores travel through a thread-local instead of reactive context.
@@ -215,15 +248,16 @@ fn BackUnlessHome() -> impl IntoView {
 
 #[component]
 fn NotFound() -> impl IntoView {
+    let i18n = use_i18n();
     view! {
         <div class="flex flex-col items-center gap-4 py-24 text-center">
             <p class="text-5xl font-bold text-ink">404</p>
-            <p class="text-ink-muted">"Такой страницы нет"</p>
+            <p class="text-ink-muted">{move || t_display!(i18n, not_found_page).to_string()}</p>
             <A
                 href="/"
                 attr:class="rounded-lg bg-primary px-4 py-2 font-medium text-primary-ink hover:bg-primary-hover"
             >
-                "На главную"
+                {move || t_display!(i18n, home_btn).to_string()}
             </A>
         </div>
     }

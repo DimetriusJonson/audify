@@ -8,11 +8,13 @@ use crate::api::{self, ArtistDetail};
 use crate::components::cards::{AlbumCard, Section};
 use crate::components::table::TrackTable;
 use crate::components::ui::Spinner;
+use crate::i18n::{t_display, t_string, use_i18n};
 use crate::pages::{DetailHeader, PageError, id_param};
 use crate::state::{PlayerState, QueueSource, ToastStore};
 
 #[component]
 pub fn ArtistPage(player: Arc<PlayerState>, toasts: Arc<ToastStore>) -> impl IntoView {
+    let i18n = use_i18n();
     let id = id_param();
 
     let (data, set_data) = signal(Option::<ArtistDetail>::None);
@@ -35,7 +37,7 @@ pub fn ArtistPage(player: Arc<PlayerState>, toasts: Arc<ToastStore>) -> impl Int
 
     Effect::new(move |_| {
         let Some(id) = id.get() else {
-            set_error.set(Some("Артист не найден".to_string()));
+            set_error.set(Some(t_string!(i18n, artist_not_found).to_string()));
             return;
         };
         let (set_data, set_error) = (set_data, set_error);
@@ -56,6 +58,8 @@ pub fn ArtistPage(player: Arc<PlayerState>, toasts: Arc<ToastStore>) -> impl Int
     view! {
         <div class="fade-in">
             {move || {
+                // Re-render the page body on locale switch (see album page).
+                let _ = i18n.get_locale();
                 if let Some(err) = error.get() {
                     return view! { <PageError text=err /> }.into_any();
                 }
@@ -94,13 +98,11 @@ pub fn ArtistPage(player: Arc<PlayerState>, toasts: Arc<ToastStore>) -> impl Int
                         };
 
                         let meta = vec![
-                            "Артист".to_string(),
+                            t_string!(i18n, metadata_field_artist).to_string(),
                             format!(
-                                "{} {} · {} {}",
-                                detail.artist.track_count,
-                                plural(detail.artist.track_count, "трек", "трека", "треков"),
-                                detail.artist.album_count,
-                                plural(detail.artist.album_count, "альбом", "альбома", "альбомов"),
+                                "{} · {}",
+                                crate::count_tracks(detail.artist.track_count as usize, i18n),
+                                crate::count_albums(detail.artist.album_count as usize, i18n),
                             ),
                             detail.artist.genre.clone().unwrap_or_default(),
                         ];
@@ -116,7 +118,7 @@ pub fn ArtistPage(player: Arc<PlayerState>, toasts: Arc<ToastStore>) -> impl Int
                                 wasm_bindgen_futures::spawn_local(async move {
                                     match api::delete_artist(artist_id).await {
                                         Ok(()) => {
-                                            toasts.success("Артист удалён");
+                                            toasts.success(t_string!(i18n, artist_deleted).to_string());
                                             set_deleted.set(true);
                                         }
                                         Err(err) => toasts.error(err.message()),
@@ -140,7 +142,7 @@ pub fn ArtistPage(player: Arc<PlayerState>, toasts: Arc<ToastStore>) -> impl Int
                                     };
                                     match api::set_artist_cover(artist_id, &path).await {
                                         Ok(()) => {
-                                            toasts.success("Обложка артиста обновлена");
+                                            toasts.success(t_string!(i18n, artist_cover_updated).to_string());
                                             // Unique `?v=` per upload: the browser must
                                             // refetch instead of reusing a cached cover.
                                             cover_v.set(js_sys::Date::now() as i64);
@@ -164,9 +166,10 @@ pub fn ArtistPage(player: Arc<PlayerState>, toasts: Arc<ToastStore>) -> impl Int
                                 meta=meta
                                 description=detail.artist.bio.clone()
                                 tracks=detail.tracks.clone()
-                                confirm_message=format!(
-                                    "Артист «{}» и все его треки и альбомы будут удалены безвозвратно.",
-                                    detail.artist.name
+                                confirm_message=t_string!(
+                                    i18n,
+                                    artist_delete_confirm,
+                                    name = detail.artist.name.clone()
                                 )
                                 on_play=on_play
                                 on_delete=on_delete
@@ -186,7 +189,7 @@ pub fn ArtistPage(player: Arc<PlayerState>, toasts: Arc<ToastStore>) -> impl Int
                                     .collect_view();
                                 view! {
                                     <div class="mb-10">
-                                        <Section title="Альбомы">{cards}</Section>
+                                        <Section title=move || t_display!(i18n, nav_albums).to_string()>{cards}</Section>
                                     </div>
                                 }
                             })}

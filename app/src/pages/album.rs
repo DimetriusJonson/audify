@@ -9,11 +9,13 @@ use crate::api::{self, AlbumDetail};
 use crate::components::gallery::AlbumGallery;
 use crate::components::table::TrackTable;
 use crate::components::ui::Spinner;
+use crate::i18n::{t_string, use_i18n};
 use crate::pages::{DetailHeader, PageError, id_param};
 use crate::state::{PlayerState, QueueSource, ToastStore};
 
 #[component]
 pub fn AlbumPage(player: Arc<PlayerState>, toasts: Arc<ToastStore>) -> impl IntoView {
+    let i18n = use_i18n();
     let id = id_param();
 
     let (data, set_data) = signal(Option::<AlbumDetail>::None);
@@ -33,7 +35,7 @@ pub fn AlbumPage(player: Arc<PlayerState>, toasts: Arc<ToastStore>) -> impl Into
 
     Effect::new(move |_| {
         let Some(id) = id.get() else {
-            set_error.set(Some("Альбом не найден".to_string()));
+            set_error.set(Some(t_string!(i18n, album_not_found).to_string()));
             return;
         };
         let (set_data, set_error) = (set_data, set_error);
@@ -54,6 +56,9 @@ pub fn AlbumPage(player: Arc<PlayerState>, toasts: Arc<ToastStore>) -> impl Into
     view! {
         <div class="fade-in">
             {move || {
+                // Re-render the page body on locale switch: reading the locale
+                // registers it as a dependency of this dynamic child.
+                let _ = i18n.get_locale();
                 if let Some(err) = error.get() {
                     return view! { <PageError text=err /> }.into_any();
                 }
@@ -84,17 +89,8 @@ pub fn AlbumPage(player: Arc<PlayerState>, toasts: Arc<ToastStore>) -> impl Into
                         let album = detail.album;
                         let year = album.year.map(|y| y.to_string()).unwrap_or_default();
                         let meta = vec![
-                            "Альбом".to_string(),
-                            format!(
-                                "{} {}",
-                                album.track_count,
-                                crate::pages::artist::plural(
-                                    album.track_count,
-                                    "трек",
-                                    "трека",
-                                    "треков"
-                                ),
-                            ),
+                            t_string!(i18n, metadata_field_album).to_string(),
+                            crate::count_tracks(album.track_count as usize, i18n),
                             album.genre.clone().unwrap_or_default(),
                         ];
                         let tracks = detail.tracks.clone();
@@ -107,7 +103,7 @@ pub fn AlbumPage(player: Arc<PlayerState>, toasts: Arc<ToastStore>) -> impl Into
                                 wasm_bindgen_futures::spawn_local(async move {
                                     match api::delete_album(album_id).await {
                                         Ok(()) => {
-                                            toasts.success("Альбом удалён");
+                                            toasts.success(t_string!(i18n, album_deleted));
                                             set_deleted.set(true);
                                         }
                                         Err(err) => toasts.error(err.message()),
@@ -138,10 +134,7 @@ pub fn AlbumPage(player: Arc<PlayerState>, toasts: Arc<ToastStore>) -> impl Into
                                 meta=meta
                                 description=None
                                 tracks=detail.tracks.clone()
-                                confirm_message=format!(
-                                    "Альбом «{}» и все его треки будут удалены безвозвратно.",
-                                    album.title
-                                )
+                                confirm_message=t_string!(i18n, album_delete_msg, name = album.title.clone())
                                 on_play=on_play
                                 on_delete=on_delete
                                 aside=aside

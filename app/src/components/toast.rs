@@ -3,10 +3,12 @@
 use leptos::prelude::*;
 
 use crate::components::icons::IconClose;
+use crate::i18n::{t_string, use_i18n};
 use crate::state::{ToastKind, ToastStore};
 
 #[component]
 pub fn ToastHost(toasts: std::sync::Arc<ToastStore>) -> impl IntoView {
+    let i18n = use_i18n();
     let list = toasts.toasts();
 
     view! {
@@ -57,7 +59,7 @@ pub fn ToastHost(toasts: std::sync::Arc<ToastStore>) -> impl IntoView {
                                 <p class="min-w-0 flex-1 text-sm text-ink">{toast.text.clone()}</p>
                                 <button
                                     class="shrink-0 rounded-full p-1 text-ink-muted transition-colors hover:bg-surface-alt hover:text-ink"
-                                    aria-label="Закрыть уведомление"
+                                    aria-label=move || t_string!(i18n, common_close_notification).to_string()
                                     on:click=move |_| toasts.dismiss(toast.id)
                                 >
                                     <IconClose class="h-3.5 w-3.5"/>

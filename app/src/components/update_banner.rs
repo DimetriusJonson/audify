@@ -6,6 +6,7 @@ use leptos::prelude::*;
 use web_sys::window;
 
 use crate::components::update_icons::{BADGE_ICON, CheckIcon, DownloadIcon, RefreshIcon};
+use crate::i18n::{t_display, t_string, use_i18n};
 use crate::update::{STARTUP_UPDATE_DELAY_MS, UpdatePhase, is_windows_user_agent};
 use crate::update_store::{UpdateStore, state_notes};
 
@@ -28,6 +29,7 @@ fn on_windows() -> bool {
 
 #[component]
 pub fn UpdateBanner(update: Arc<UpdateStore>) -> impl IntoView {
+    let i18n = use_i18n();
     // The startup check waits for the first paint and never announces anything by itself.
     if update.is_supported() {
         let startup = update.clone();
@@ -65,7 +67,7 @@ pub fn UpdateBanner(update: Arc<UpdateStore>) -> impl IntoView {
 
     // The manifest carries the notes in both languages: the banner follows the release notes
     // and falls back to the manifest's own `notes` when a localized text is missing.
-    let notes = move || state_notes(&state.get());
+    let notes = move || state_notes(&state.get(), i18n);
 
     let label = move || {
         let state = state.get();
@@ -73,11 +75,11 @@ pub fn UpdateBanner(update: Arc<UpdateStore>) -> impl IntoView {
 
         match state.phase {
             UpdatePhase::Downloading => {
-                format!("Скачивание {version}... {}%", state.percent)
+                t_string!(i18n, update_downloading, version = version, percent = state.percent)
             }
-            UpdatePhase::Installing => format!("Установка {version}..."),
-            UpdatePhase::Ready => format!("{version} установлена"),
-            _ => format!("Доступно обновление {version}"),
+            UpdatePhase::Installing => t_string!(i18n, update_installing, version = version),
+            UpdatePhase::Ready => t_string!(i18n, update_installed, version = version),
+            _ => t_string!(i18n, update_available, version = version),
         }
     };
 
@@ -91,19 +93,19 @@ pub fn UpdateBanner(update: Arc<UpdateStore>) -> impl IntoView {
         match phase() {
             UpdatePhase::Available => Some(view! {
                 <button type="button" class=PRIMARY_BUTTON on:click=move |_| install.install()>
-                    "Установить обновление"
+                    {move || t_display!(i18n, update_install).to_string()}
                 </button>
                 <button type="button" class=SECONDARY_BUTTON on:click=move |_| dismiss.dismiss()>
-                    "Не сейчас"
+                    {move || t_display!(i18n, update_not_now).to_string()}
                 </button>
             }
             .into_any()),
             UpdatePhase::Ready => Some(view! {
                 <button type="button" class=PRIMARY_BUTTON on:click=move |_| restart.restart()>
-                    "Перезапустить"
+                    {move || t_display!(i18n, update_restart).to_string()}
                 </button>
                 <button type="button" class=SECONDARY_BUTTON on:click=move |_| later.clear()>
-                    "Позже"
+                    {move || t_display!(i18n, update_later).to_string()}
                 </button>
             }
             .into_any()),
@@ -132,13 +134,13 @@ pub fn UpdateBanner(update: Arc<UpdateStore>) -> impl IntoView {
 
                     <Show when=move || windows && phase() == UpdatePhase::Installing>
                         <span class=NOTE_TEXT>
-                            "Установщик запускается отдельно от приложения: он закрывает приложение и запускает его заново после установки."
+                            {move || t_display!(i18n, update_installer_note).to_string()}
                         </span>
                     </Show>
 
                     <Show when=move || installed() && !windows>
                         <span class=NOTE_TEXT>
-                            "Перезапустите приложение, чтобы запустить установленную версию."
+                            {move || t_display!(i18n, update_restart_note).to_string()}
                         </span>
                     </Show>
 

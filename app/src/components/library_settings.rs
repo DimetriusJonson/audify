@@ -9,32 +9,43 @@ use std::sync::Arc;
 
 use leptos::prelude::*;
 
+use crate::i18n::{t_string, use_i18n};
 use crate::state::{LibraryStore, ToastStore};
 
-/// Человекочитаемый размер (§8.1).
-pub fn format_bytes(bytes: u64) -> String {
-    const UNITS: [&str; 5] = ["Б", "КБ", "МБ", "ГБ", "ТБ"];
+/// Человекочитаемый размер (§8.1); единицы измерения — из локали.
+pub fn format_bytes(bytes: u64, i18n: leptos_i18n::I18nContext<crate::i18n::Locale>) -> String {
     let mut value = bytes as f64;
     let mut unit = 0;
-    while value >= 1024.0 && unit + 1 < UNITS.len() {
+    while value >= 1024.0 && unit + 1 < 5 {
         value /= 1024.0;
         unit += 1;
     }
-    if unit == 0 { format!("{bytes} Б") } else { format!("{value:.1} {}", UNITS[unit]) }
+    let suffix = match unit {
+        0 => t_string!(i18n, bytes_unit_b),
+        1 => t_string!(i18n, bytes_unit_kb),
+        2 => t_string!(i18n, bytes_unit_mb),
+        3 => t_string!(i18n, bytes_unit_gb),
+        _ => t_string!(i18n, bytes_unit_tb),
+    };
+    if unit == 0 {
+        format!("{bytes} {suffix}")
+    } else {
+        format!("{value:.1} {suffix}")
+    }
 }
 
 /// Подпись фазы задания (§8.3).
-fn phase_label(phase: &str) -> &'static str {
+fn phase_label(phase: &str, i18n: leptos_i18n::I18nContext<crate::i18n::Locale>) -> String {
     match phase {
-        "queued" | "preparing" => "Подготовка…",
-        "copying" => "Копирование…",
-        "verifying" => "Проверка…",
-        "switching" => "Переключение…",
-        "cleanup" => "Очистка…",
-        "done" => "Перенос завершён",
-        "failed" => "Перенос не удался",
-        "canceled" => "Перенос отменён",
-        _ => "Перенос…",
+        "queued" | "preparing" => t_string!(i18n, library_phase_preparing).to_string(),
+        "copying" => t_string!(i18n, library_phase_copying).to_string(),
+        "verifying" => t_string!(i18n, library_phase_verifying).to_string(),
+        "switching" => t_string!(i18n, library_phase_switching).to_string(),
+        "cleanup" => t_string!(i18n, library_phase_cleanup).to_string(),
+        "done" => t_string!(i18n, library_phase_done).to_string(),
+        "failed" => t_string!(i18n, library_phase_failed).to_string(),
+        "canceled" => t_string!(i18n, library_phase_canceled).to_string(),
+        _ => t_string!(i18n, library_phase_moving).to_string(),
     }
 }
 
@@ -44,13 +55,17 @@ async fn pick_folder() -> Option<String> {
 }
 
 /// «Подключить существующую» — выбрать папку и подключить её без копирования (§6.9).
-fn attach_existing(library: Arc<LibraryStore>, toasts: Arc<ToastStore>) {
+fn attach_existing(
+    library: Arc<LibraryStore>,
+    toasts: Arc<ToastStore>,
+    i18n: leptos_i18n::I18nContext<crate::i18n::Locale>,
+) {
     wasm_bindgen_futures::spawn_local(async move {
         let Some(path) = pick_folder().await else {
             return;
         };
         match library.attach(&path, false).await {
-            Ok(_) => toasts.info("Библиотека подключена"),
+            Ok(_) => toasts.info(t_string!(i18n, library_connected)),
             Err(err) => toasts.error(err),
         }
     });
@@ -65,6 +80,7 @@ pub fn LibrarySettingsSection(
     library: Arc<LibraryStore>,
     toasts: Arc<ToastStore>,
 ) -> impl IntoView {
+    let i18n = use_i18n();
     let status = library.status();
 
     // Диалог подтверждения переноса (§8.2): цель и опции.
@@ -82,12 +98,12 @@ pub fn LibrarySettingsSection(
     // Блок «Изменить папку… / Подключить / Вернуть по умолчанию» + статистика.
     let folder = move || {
         let Some(s) = status.get() else {
-            return view! { <p class="text-sm text-ink-muted">"Загрузка…"</p> }.into_any();
+            return view! { <p class="text-sm text-ink-muted">{t_string!(i18n, common_loading)}</p> }.into_any();
         };
 
         let attach1 = {
             let (library, toasts) = (library_for_folder.clone(), toasts_for_folder.clone());
-            move |_| attach_existing(library.clone(), toasts.clone())
+            move |_| attach_existing(library.clone(), toasts.clone(), i18n)
         };
         let retry = {
             let library = library_for_folder.clone();
@@ -106,7 +122,7 @@ pub fn LibrarySettingsSection(
         };
         let attach = {
             let (library, toasts) = (library_for_folder.clone(), toasts_for_folder.clone());
-            move |_| attach_existing(library.clone(), toasts.clone())
+            move |_| attach_existing(library.clone(), toasts.clone(), i18n)
         };
         let restore = {
             let (library, toasts) = (library_for_folder.clone(), toasts_for_folder.clone());
@@ -127,36 +143,37 @@ pub fn LibrarySettingsSection(
                 </p>
                 {s.is_default.then(|| view! {
                     <span class="w-fit rounded-full bg-surface-alt px-2 py-0.5 text-xs text-ink-muted">
-                        "По умолчанию"
+                        {t_string!(i18n, library_default)}
                     </span>
                 })}
                 <p class="text-sm text-ink-muted">
-                    {format!(
-                        "Треков: {} · Занято: {} · Свободно на диске: {}",
-                        s.track_count,
-                        format_bytes(s.total_bytes),
-                        format_bytes(s.free_bytes)
+                    {t_string!(
+                        i18n,
+                        library_stats,
+                        tracks = s.track_count,
+                        used = format_bytes(s.total_bytes, i18n),
+                        free = format_bytes(s.free_bytes, i18n)
                     )}
                 </p>
 
                 {(!s.available).then(|| view! {
                     <div class="rounded-xl border border-danger/40 bg-danger/10 p-3">
-                        <p class="text-sm font-medium text-danger">"Папка библиотеки недоступна"</p>
+                        <p class="text-sm font-medium text-danger">{t_string!(i18n, library_folder_unavailable)}</p>
                         <p class="mt-1 text-xs text-ink-muted">
-                            {s.problem.clone().unwrap_or_else(|| "Нет доступа к каталогу".to_string())}
+                            {s.problem.clone().unwrap_or_else(|| t_string!(i18n, library_no_catalog_access).to_string())}
                         </p>
                         <div class="mt-2 flex gap-2">
                             <button
                                 class="rounded-lg bg-primary px-3 py-1.5 text-sm font-medium text-primary-ink transition-colors hover:bg-primary-hover"
                                 on:click=attach1
                             >
-                                "Подключить существующую"
+                                {t_string!(i18n, library_connect_existing)}
                             </button>
                             <button
                                 class="rounded-lg border border-line px-3 py-1.5 text-sm font-medium text-ink hover:bg-surface-alt"
                                 on:click=retry
                             >
-                                "Повторить"
+                                {t_string!(i18n, common_retry)}
                             </button>
                         </div>
                     </div>
@@ -167,20 +184,20 @@ pub fn LibrarySettingsSection(
                         class="rounded-lg bg-primary px-3 py-2 text-sm font-medium text-primary-ink transition-colors hover:bg-primary-hover"
                         on:click=choose
                     >
-                        "Изменить папку…"
+                        {t_string!(i18n, library_change_folder)}
                     </button>
                     <button
                         class="rounded-lg border border-line px-3 py-2 text-sm font-medium text-ink transition-colors hover:bg-surface-alt"
                         on:click=attach
                     >
-                        "Подключить существующую"
+                        {t_string!(i18n, library_connect_existing)}
                     </button>
                     {(!s.is_default).then(|| view! {
                         <button
                             class="rounded-lg border border-line px-3 py-2 text-sm font-medium text-ink transition-colors hover:bg-surface-alt"
                             on:click=restore
                         >
-                            "Вернуть по умолчанию"
+                            {t_string!(i18n, library_restore_default)}
                         </button>
                     })}
                 </div>
@@ -223,21 +240,26 @@ pub fn LibrarySettingsSection(
                     class="w-full max-w-md rounded-2xl border border-line bg-surface p-5 shadow-panel"
                     on:click=move |e| e.stop_propagation()
                 >
-                    <h3 class="text-base font-semibold text-ink">"Перенос библиотеки"</h3>
+                    <h3 class="text-base font-semibold text-ink">{t_string!(i18n, library_move_title)}</h3>
                     <div class="mt-3 flex flex-col gap-2 text-sm text-ink">
                         {status.get().map(|s| view! {
                             <p class="break-all font-mono text-xs text-ink-muted">
-                                "Из: " {s.current.clone()}
+                                {t_string!(i18n, library_move_from)} {s.current.clone()}
                             </p>
                         })}
-                        <p class="break-all font-mono text-xs text-ink">"В: " {target.clone()}</p>
+                        <p class="break-all font-mono text-xs text-ink">{t_string!(i18n, library_move_to)} {target.clone()}</p>
                         {status.get().map(|s| view! {
                             <p class="text-ink-muted">
-                                "Объём: " {format_bytes(s.total_bytes)} " · треков: " {s.track_count}
+                                {t_string!(
+                                    i18n,
+                                    library_move_size,
+                                    size = format_bytes(s.total_bytes, i18n),
+                                    tracks = s.track_count
+                                )}
                             </p>
                         })}
                         <p class="text-xs text-ink-muted">
-                            "Убедитесь, что на целевом диске достаточно места. Воспроизведение будет остановлено."
+                            {t_string!(i18n, library_move_confirm_hint)}
                         </p>
                         <label class="mt-1 flex items-center gap-2">
                             <input
@@ -246,7 +268,7 @@ pub fn LibrarySettingsSection(
                                 prop:checked=delete_source
                                 on:change=move |e| set_delete_source.set(event_target_checked(&e))
                             />
-                            "Удалить старые файлы после переноса"
+                            {t_string!(i18n, library_delete_source)}
                         </label>
                         <label class="flex items-center gap-2">
                             <input
@@ -256,9 +278,9 @@ pub fn LibrarySettingsSection(
                                 on:change=move |e| set_verify_hashes.set(event_target_checked(&e))
                             />
                             <span>
-                                "Проверять контрольные суммы"
+                                {t_string!(i18n, library_verify_checksums)}
                                 <span class="block text-xs text-ink-muted">
-                                    "Медленнее, но проверит копию по хешу"
+                                    {t_string!(i18n, library_verify_checksums_hint)}
                                 </span>
                             </span>
                         </label>
@@ -268,13 +290,13 @@ pub fn LibrarySettingsSection(
                             class="rounded-lg border border-line px-3 py-2 text-sm font-medium text-ink hover:bg-surface-alt"
                             on:click=move |_| set_move_target.set(None)
                         >
-                            "Отмена"
+                            {t_string!(i18n, common_cancel)}
                         </button>
                         <button
                             class="rounded-lg bg-primary px-3 py-2 text-sm font-medium text-primary-ink transition-colors hover:bg-primary-hover"
                             on:click=move_btn
                         >
-                            "Перенести"
+                            {t_string!(i18n, library_move_start)}
                         </button>
                     </div>
                 </div>
@@ -285,7 +307,7 @@ pub fn LibrarySettingsSection(
 
     view! {
         <div class="rounded-2xl border border-line bg-surface p-5">
-            <h2 class="text-base font-semibold text-ink">"Папка библиотеки"</h2>
+            <h2 class="text-base font-semibold text-ink">{move || t_string!(i18n, library_folder_section).to_string()}</h2>
 
             <div class="mt-3 flex flex-col gap-3">
                 {folder}
@@ -301,6 +323,7 @@ pub fn LibrarySettingsSection(
 
 #[component]
 pub fn LibraryMoveCard(library: Arc<LibraryStore>, toasts: Arc<ToastStore>) -> impl IntoView {
+    let i18n = use_i18n();
     let job = library.move_job();
 
     view! {
@@ -325,19 +348,19 @@ pub fn LibraryMoveCard(library: Arc<LibraryStore>, toasts: Arc<ToastStore>) -> i
                 .into_any()
             };
             let files_meta = if preparing {
-                view! { <span>{format!("Найдено: {} файлов", job.total_files)}</span> }.into_any()
+                view! { <span>{t_string!(i18n, library_files_found, count = job.total_files)}</span> }.into_any()
             } else {
                 view! { <span>{format!("{} / {}", job.copied_files, job.total_files)}</span> }.into_any()
             };
             let bytes_meta = if preparing {
-                view! { <span>{format_bytes(job.total_bytes.max(0) as u64)}</span> }.into_any()
+                view! { <span>{format_bytes(job.total_bytes.max(0) as u64, i18n)}</span> }.into_any()
             } else {
                 view! {
                     <span>
                         {format!(
                             "{} / {}",
-                            format_bytes(job.copied_bytes as u64),
-                            format_bytes(job.total_bytes as u64)
+                            format_bytes(job.copied_bytes as u64, i18n),
+                            format_bytes(job.total_bytes as u64, i18n)
                         )}
                     </span>
                 }
@@ -352,7 +375,7 @@ pub fn LibraryMoveCard(library: Arc<LibraryStore>, toasts: Arc<ToastStore>) -> i
                         if let Err(e) = library.cancel_move(job_id).await {
                             // Задание могло завершиться раньше: синхронизируем
                             // карточку из REST и показываем ошибку.
-                            toasts.error(format!("не удалось отменить перенос: {e}"));
+                            toasts.error(t_string!(i18n, library_move_cancel_failed, error = e));
                             library.refresh();
                         }
                     });
@@ -366,13 +389,13 @@ pub fn LibraryMoveCard(library: Arc<LibraryStore>, toasts: Arc<ToastStore>) -> i
                 // на узких экранах — 92vw).
                 <div class="fade-in fixed bottom-4 right-4 z-50 flex h-[116px] w-[min(92vw,360px)] flex-col overflow-hidden rounded-2xl border border-line bg-surface p-4 shadow-panel">
                     <div class="mb-2 flex shrink-0 items-center gap-2">
-                        <p class="truncate text-sm font-medium text-ink">{phase_label(&job.phase)}</p>
+                        <p class="truncate text-sm font-medium text-ink">{phase_label(&job.phase, i18n)}</p>
                         {cancelable.then(|| view! {
                             <button
                                 class="ml-auto shrink-0 text-sm font-medium text-danger hover:underline"
                                 on:click=move |_| cancel()
                             >
-                                "Отмена"
+                                {t_string!(i18n, common_cancel)}
                             </button>
                         })}
                     </div>
@@ -396,6 +419,7 @@ pub fn LibraryMoveCard(library: Arc<LibraryStore>, toasts: Arc<ToastStore>) -> i
 
 #[component]
 pub fn LibraryBanner(library: Arc<LibraryStore>, toasts: Arc<ToastStore>) -> impl IntoView {
+    let i18n = use_i18n();
     let status = library.status();
 
     let library_for_banner = library.clone();
@@ -411,7 +435,7 @@ pub fn LibraryBanner(library: Arc<LibraryStore>, toasts: Arc<ToastStore>) -> imp
 
         let attach = {
             let (library, toasts) = (library_for_banner.clone(), toasts_for_banner.clone());
-            move |_| attach_existing(library.clone(), toasts.clone())
+            move |_| attach_existing(library.clone(), toasts.clone(), i18n)
         };
         let retry = {
             let library = library_for_banner.clone();
@@ -422,24 +446,24 @@ pub fn LibraryBanner(library: Arc<LibraryStore>, toasts: Arc<ToastStore>) -> imp
             <div class="border-b border-danger/40 bg-danger/10 px-4 py-3">
                 <div class="mx-auto flex max-w-6xl flex-wrap items-center gap-x-4 gap-y-2">
                     <p class="text-sm font-medium text-danger">
-                        "Папка библиотеки недоступна: "
+                        {t_string!(i18n, library_banner_unavailable)}
                         <span class="font-mono">{s.current.clone()}</span>
                     </p>
                     <p class="text-sm text-ink-muted">
-                        {s.problem.clone().unwrap_or_else(|| "Подключите диск или выберите другую папку".to_string())}
+                        {s.problem.clone().unwrap_or_else(|| t_string!(i18n, library_connect_disk_hint).to_string())}
                     </p>
                     <div class="ml-auto flex gap-2">
                         <button
                             class="rounded-lg bg-primary px-3 py-1.5 text-sm font-medium text-primary-ink transition-colors hover:bg-primary-hover"
                             on:click=attach
                         >
-                            "Выбрать другую папку"
+                            {t_string!(i18n, library_pick_other_folder)}
                         </button>
                         <button
                             class="rounded-lg border border-line px-3 py-1.5 text-sm font-medium text-ink hover:bg-surface-alt"
                             on:click=retry
                         >
-                            "Повторить"
+                            {t_string!(i18n, common_retry)}
                         </button>
                     </div>
                 </div>

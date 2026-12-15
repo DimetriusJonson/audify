@@ -9,6 +9,9 @@ use wasm_bindgen::JsCast;
 use crate::api::TrackView;
 use crate::components::icons::{IconPause, IconPlay};
 use crate::components::menu::TrackMenu;
+use leptos_i18n::I18nContext;
+
+use crate::i18n::{t_display, t_string, use_i18n, Locale};
 use crate::state::{PlayerState, QueueSource, RepeatMode, ToastStore};
 
 /// Whether the click happened on (or inside) an `<a>`: such clicks belong to
@@ -33,9 +36,14 @@ pub fn TrackTable(
     tracks: Vec<TrackView>,
     #[prop(optional)] show_album: bool,
 ) -> impl IntoView {
+    let i18n = use_i18n();
     if tracks.is_empty() {
-        return view! { <p class="py-8 text-center text-sm text-ink-muted">"Нет треков"</p> }
-            .into_any();
+        return view! {
+            <p class="py-8 text-center text-sm text-ink-muted">
+                {move || t_display!(i18n, common_no_tracks).to_string()}
+            </p>
+        }
+        .into_any();
     }
 
     let rows: Vec<_> = tracks
@@ -64,12 +72,12 @@ pub fn TrackTable(
                     <thead class="sticky top-0 z-10 bg-surface-alt text-left text-xs uppercase tracking-wide text-ink-muted">
                         <tr>
                             <th class="w-10 px-3 py-2 font-medium">#</th>
-                            <th class="px-3 py-2 font-medium">Название</th>
-                            <th class="hidden px-3 py-2 font-medium md:table-cell">Артист</th>
+                            <th class="px-3 py-2 font-medium">{move || t_display!(i18n, table_title).to_string()}</th>
+                            <th class="hidden px-3 py-2 font-medium md:table-cell">{move || t_display!(i18n, table_artist).to_string()}</th>
                             {show_album.then(|| view! {
-                                <th class="hidden px-3 py-2 font-medium lg:table-cell">Альбом</th>
+                                <th class="hidden px-3 py-2 font-medium lg:table-cell">{move || t_display!(i18n, table_album).to_string()}</th>
                             })}
-                            <th class="px-3 py-2 text-right font-medium">Длительность</th>
+                            <th class="px-3 py-2 text-right font-medium">{move || t_display!(i18n, table_duration).to_string()}</th>
                         </tr>
                     </thead>
                     <tbody>
@@ -91,6 +99,7 @@ fn TrackRow(
     index: usize,
     show_album: bool,
 ) -> impl IntoView {
+    let i18n = use_i18n();
     let current = player.current();
     let is_playing = player.is_playing;
 
@@ -142,7 +151,7 @@ fn TrackRow(
                         .then(|| view! {
                             <span
                                 class="shrink-0 rounded-full border border-line px-1.5 text-xs text-ink-muted"
-                                title="Метаданные не определены"
+                                title=move || t_string!(i18n, metadata_not_defined).to_string()
                             >
                                 "?"
                             </span>
@@ -199,6 +208,7 @@ pub fn PlayShuffleBar(player: Arc<PlayerState>, tracks: Vec<TrackView>) -> impl 
         move || player.play_context(tracks.clone(), 0, true, QueueSource::Plain)
     };
 
+    let i18n = use_i18n();
     let play_shuffled = {
         let player = player.clone();
         let tracks = tracks.clone();
@@ -221,11 +231,11 @@ pub fn PlayShuffleBar(player: Arc<PlayerState>, tracks: Vec<TrackView>) -> impl 
                 on:click=move |_| play_all()
             >
                 <IconPlay class="h-5 w-5"/>
-                "Воспроизвести"
+                {move || t_display!(i18n, common_play_tracks).to_string()}
             </button>
             <button
                 class="inline-flex h-11 w-11 items-center justify-center rounded-full border border-line text-ink-muted transition-colors hover:bg-surface-alt hover:text-ink"
-                title="Перемешать и воспроизвести"
+                title=move || t_string!(i18n, common_shuffle_play).to_string()
                 on:click=move |_| play_shuffled()
             >
                 <svg class="h-5 w-5" viewBox="0 0 24 24" fill="none" stroke="currentColor"
@@ -243,10 +253,10 @@ pub fn PlayShuffleBar(player: Arc<PlayerState>, tracks: Vec<TrackView>) -> impl 
 }
 
 /// Convenience for the player panel's repeat label.
-pub fn repeat_label(mode: RepeatMode) -> &'static str {
+pub fn repeat_label(mode: RepeatMode, i18n: I18nContext<Locale>) -> String {
     match mode {
-        RepeatMode::Off => "Повтор выключен",
-        RepeatMode::All => "Повтор всех",
-        RepeatMode::One => "Повтор одного",
+        RepeatMode::Off => t_string!(i18n, common_repeat_off).to_string(),
+        RepeatMode::All => t_string!(i18n, common_repeat_all).to_string(),
+        RepeatMode::One => t_string!(i18n, common_repeat_one).to_string(),
     }
 }

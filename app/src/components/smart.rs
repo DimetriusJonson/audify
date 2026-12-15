@@ -3,11 +3,83 @@
 use std::sync::Arc;
 
 use leptos::prelude::*;
+use leptos_i18n::I18nContext;
 use leptos_router::components::A;
 
 use crate::api::{SmartRecent, SmartSuggestion};
 use crate::components::icons::{IconPause, IconPlay};
+use crate::i18n::{t_string, Locale, use_i18n};
 use crate::state::{AnalysisStore, PlayerState, QueueSource, ToastStore};
+
+/// Localized title of a preset by its backend key. `t_string!` requires
+/// literal keys, hence the match; `None` for unknown keys — callers fall
+/// back to the server's (Russian) string.
+pub fn preset_title(key: &str, i18n: I18nContext<Locale>) -> Option<String> {
+    let title = match key {
+        "morning" => t_string!(i18n, preset_morning),
+        "focus" => t_string!(i18n, preset_focus),
+        "workout" => t_string!(i18n, preset_workout),
+        "commute" => t_string!(i18n, preset_commute),
+        "evening" => t_string!(i18n, preset_evening),
+        "night" => t_string!(i18n, preset_night),
+        "party" => t_string!(i18n, preset_party),
+        "rainy_day" => t_string!(i18n, preset_rainy_day),
+        "rediscover" => t_string!(i18n, preset_rediscover),
+        "discover" => t_string!(i18n, preset_discover),
+        _ => return None,
+    };
+    Some(title.to_string())
+}
+
+/// Localized description of a preset by its backend key; see [`preset_title`].
+pub fn preset_description(key: &str, i18n: I18nContext<Locale>) -> Option<String> {
+    let description = match key {
+        "morning" => t_string!(i18n, preset_morning_desc),
+        "focus" => t_string!(i18n, preset_focus_desc),
+        "workout" => t_string!(i18n, preset_workout_desc),
+        "commute" => t_string!(i18n, preset_commute_desc),
+        "evening" => t_string!(i18n, preset_evening_desc),
+        "night" => t_string!(i18n, preset_night_desc),
+        "party" => t_string!(i18n, preset_party_desc),
+        "rainy_day" => t_string!(i18n, preset_rainy_day_desc),
+        "rediscover" => t_string!(i18n, preset_rediscover_desc),
+        "discover" => t_string!(i18n, preset_discover_desc),
+        _ => return None,
+    };
+    Some(description.to_string())
+}
+
+/// Localized label of an activity chip value (`focus`, `workout`, …).
+pub fn activity_label(activity: &str, i18n: I18nContext<Locale>) -> String {
+    match activity {
+        "focus" => t_string!(i18n, smart_activity_focus).to_string(),
+        "workout" => t_string!(i18n, smart_activity_workout).to_string(),
+        "commute" => t_string!(i18n, smart_activity_commute).to_string(),
+        "relax" => t_string!(i18n, smart_activity_relax).to_string(),
+        "party" => t_string!(i18n, smart_activity_party).to_string(),
+        _ => t_string!(i18n, smart_activity_sleep).to_string(),
+    }
+}
+
+/// Localizes a suggestion's reason. The backend phrases the three reason
+/// shapes in Russian; the known shapes are rebuilt from locale keys, anything
+/// unknown passes through as-is.
+pub fn suggestion_reason(reason: &str, i18n: I18nContext<Locale>) -> String {
+    // «сценарий «{activity}» и время суток»
+    if let Some(rest) = reason.strip_prefix("сценарий «") {
+        if let Some(activity) = rest.split('»').next() {
+            let activity = activity_label(activity, i18n);
+            return t_string!(i18n, smart_reason_activity, activity = activity).to_string();
+        }
+    }
+    if reason == "время суток и твоя история" {
+        return t_string!(i18n, smart_reason_history).to_string();
+    }
+    if reason == "пока без истории — начни со свежего" {
+        return t_string!(i18n, smart_reason_discover).to_string();
+    }
+    reason.to_string()
+}
 
 /// The activity currently selected on the smart pages (chips store it); rides
 /// along with `smart_generate` so presets are personalized (CODE_REVIEW №23).
@@ -170,6 +242,7 @@ pub fn secondary_button_class(active: bool) -> &'static str {
 /// runs, and the "Переанализировать" / "Остановить" actions.
 #[component]
 pub fn AnalysisProgress(analysis: Arc<AnalysisStore>, toasts: Arc<ToastStore>) -> impl IntoView {
+    let i18n = use_i18n();
     let status = analysis.status();
     let panel = analysis.panel();
 
@@ -192,7 +265,9 @@ pub fn AnalysisProgress(analysis: Arc<AnalysisStore>, toasts: Arc<ToastStore>) -
             let toasts = toasts.clone();
             wasm_bindgen_futures::spawn_local(async move {
                 match analysis.run(&[], true).await {
-                    Ok(job) => toasts.info(format!("Переанализ начат: {} треков", job.total)),
+                    Ok(job) => {
+                        toasts.info(crate::count_tracks(job.total as usize, i18n));
+                    }
                     Err(err) => toasts.error(err),
                 }
             });
@@ -224,16 +299,20 @@ pub fn AnalysisProgress(analysis: Arc<AnalysisStore>, toasts: Arc<ToastStore>) -
                 <p class="text-sm font-medium text-ink">
                     {move || match (job.get(), status.get()) {
                         (Some(job), _) if job.is_active() => {
-                            format!("Анализ: {} / {}", job.processed, job.total)
+                            t_string!(i18n, smart_analysis_progress, done = job.processed, total = job.total)
                         }
                         (_, Some(s)) if s.status == "running" && s.pending > 0 => {
-                            format!("Анализ: {} / {}", s.done, s.total)
+                            t_string!(i18n, smart_analysis_progress, done = s.done, total = s.total)
                         }
-                        (_, Some(s)) => format!(
-                            "Проанализировано: {} из {} · пропущено: {} · ошибок: {}",
-                            s.done, s.total, s.skipped, s.failed
+                        (_, Some(s)) => t_string!(
+                            i18n,
+                            smart_analysis_result,
+                            done = s.done,
+                            total = s.total,
+                            skipped = s.skipped,
+                            failed = s.failed
                         ),
-                        _ => "Анализ аудио".to_string(),
+                        _ => t_string!(i18n, smart_analysis_audio).to_string(),
                     }}
                 </p>
                 {move || match job.get() {
@@ -256,7 +335,7 @@ pub fn AnalysisProgress(analysis: Arc<AnalysisStore>, toasts: Arc<ToastStore>) -
                                     }
                                 }
                             >
-                                "Остановить"
+                                {t_string!(i18n, common_stop)}
                             </button>
                         })
                     }
@@ -271,7 +350,7 @@ pub fn AnalysisProgress(analysis: Arc<AnalysisStore>, toasts: Arc<ToastStore>) -
                             move |_| reanalyze()
                         }
                         >
-                            "Переанализировать"
+                            {t_string!(i18n, smart_reanalyze)}
                         </button>
                     })
                 } else {
@@ -280,7 +359,7 @@ pub fn AnalysisProgress(analysis: Arc<AnalysisStore>, toasts: Arc<ToastStore>) -
             </div>
             {move || status.get().map(|s| {
                 if s.total == 0 {
-                    return view! { <p class="mt-2 text-xs text-ink-muted">"Библиотека пуста — анализировать нечего"</p> }.into_any();
+                    return view! { <p class="mt-2 text-xs text-ink-muted">{t_string!(i18n, smart_empty_library)}</p> }.into_any();
                 }
                 let percent = (s.done as f64 / s.total as f64 * 100.0).round() as i64;
                 view! {
@@ -301,6 +380,7 @@ pub fn play_smart(
     toasts: Arc<ToastStore>,
     key: String,
     activity: Option<String>,
+    i18n: leptos_i18n::I18nContext<crate::i18n::Locale>,
 ) {
     wasm_bindgen_futures::spawn_local(async move {
         match crate::api::smart_generate(&key, activity.as_deref(), None, None).await {
@@ -308,7 +388,7 @@ pub fn play_smart(
                 let tracks: Vec<_> = playlist.tracks.iter().map(|t| t.track.clone()).collect();
                 if tracks.is_empty() {
                     toasts
-                        .info("В подборке пока нет треков — библиотека анализируется".to_string());
+                        .info(t_string!(i18n, smart_no_tracks_yet).to_string());
                     return;
                 }
                 player.play_context(tracks, 0, true, QueueSource::Smart(key.clone()));
@@ -329,11 +409,12 @@ fn smart_preset_card(
     player: Arc<PlayerState>,
     toasts: Arc<ToastStore>,
     key: String,
-    title: String,
-    description: String,
+    title: impl Fn() -> String + Send + Sync + 'static,
+    description: impl Fn() -> String + Send + Sync + 'static,
     icon: String,
-    tip: String,
+    tip: impl Fn() -> String + Send + Sync + 'static,
 ) -> impl IntoView {
+    let i18n = use_i18n();
     let is_playing = player.is_playing();
     let context_source = player.context_source();
 
@@ -359,7 +440,7 @@ fn smart_preset_card(
             }
             // The stored activity personalizes the generated playlist (№23).
             let activity = stored_activity();
-            play_smart(player.clone(), toasts.clone(), play_key.clone(), activity);
+            play_smart(player.clone(), toasts.clone(), play_key.clone(), activity, i18n);
         }
     };
 
@@ -380,9 +461,8 @@ fn smart_preset_card(
                 <A href=href.clone() attr:class="block">
                     <div
                         class="flex aspect-square w-full items-center justify-center rounded-xl text-white shadow-md"
-                        style=format!("background: {}", gradient)
-                        title=tip
-                    >
+                        style=move || format!("background: {}", gradient)
+                        title=move || tip()                    >
                         {preset_icon(&icon, "h-24 w-24")}
                     </div>
                 </A>
@@ -406,9 +486,9 @@ fn smart_preset_card(
                     }
                     aria-label=move || {
                         if decks_for_label() && is_playing.get() {
-                            "Пауза"
+                            t_string!(i18n, common_pause)
                         } else {
-                            "Играть"
+                            t_string!(i18n, common_play)
                         }
                     }
                     on:click=on_click
@@ -426,10 +506,10 @@ fn smart_preset_card(
             // альбомов и плейлистов, чтобы ряды не «плавали».
             <div class="mt-2 h-14 overflow-hidden">
                 <A href=href.clone() attr:class="block truncate text-sm font-medium text-ink hover:text-primary">
-                    {title}
+                    {move || title()}
                 </A>
                 <span class="block truncate text-xs text-ink-muted">
-                    {description}
+                    {move || description()}
                 </span>
             </div>
         </div>
@@ -451,17 +531,28 @@ pub fn PresetCard(
     available: bool,
     provisional: bool,
 ) -> impl IntoView {
-    let tip = if available {
-        let count = format!(
-            "{} {}",
-            track_count,
-            crate::pages::artist::plural(track_count, "трек", "трека", "треков")
-        );
-        if provisional { format!("{count} · предварительно") } else { count }
-    } else {
-        "Мало треков".to_string()
+    let i18n = use_i18n();
+    // Localized via the preset key, falling back to the server's string for
+    // unknown keys; closures keep the labels reactive to locale changes.
+    let title_key = key.clone();
+    let title_fallback = title.clone();
+    let title_fn = move || preset_title(&title_key, i18n).unwrap_or_else(|| title_fallback.clone());
+    let description_key = key.clone();
+    let description_fn =
+        move || preset_description(&description_key, i18n).unwrap_or_else(|| description.clone());
+    let tip = move || {
+        if available {
+            let count = crate::count_tracks(track_count as usize, i18n);
+            if provisional {
+                t_string!(i18n, smart_provisional_count, count = count)
+            } else {
+                count
+            }
+        } else {
+            t_string!(i18n, smart_few_tracks).to_string()
+        }
     };
-    smart_preset_card(player, toasts, key, title, description, icon, tip)
+    smart_preset_card(player, toasts, key, title_fn, description_fn, icon, tip)
 }
 
 /// The "Сейчас уместно" suggestion card on the home shelf: the very same
@@ -474,14 +565,36 @@ pub fn SuggestionCard(
     suggestion: SmartSuggestion,
     icon: String,
 ) -> impl IntoView {
+    let i18n = use_i18n();
+    // The server sends titles/reasons in Russian; rebuild them from locale
+    // keys when the suggestion maps to a known preset, else pass through.
+    let title_key = suggestion.key.clone();
+    let title_fallback = suggestion.title.clone();
+    let title_fn = move || {
+        if let Some(title) = preset_title(&title_key, i18n) {
+            // Time-of-day presets are shown as «Сейчас уместно: <preset>»;
+            // the discover suggestion keeps its plain preset title.
+            if title_key == "discover" {
+                title
+            } else {
+                format!("{}: {}", t_string!(i18n, smart_now_suitable), title)
+            }
+        } else {
+            title_fallback.clone()
+        }
+    };
+    let reason_fn = {
+        let reason = suggestion.reason.clone();
+        move || suggestion_reason(&reason, i18n)
+    };
     smart_preset_card(
         player,
         toasts,
         suggestion.key.clone(),
-        suggestion.title.clone(),
-        suggestion.reason.clone(),
+        title_fn,
+        reason_fn,
         icon,
-        "Сейчас уместно".to_string(),
+        move || t_string!(i18n, smart_now_suitable).to_string(),
     )
 }
 
@@ -494,14 +607,22 @@ pub fn SmartCard(
     player: Arc<PlayerState>,
     toasts: Arc<ToastStore>,
 ) -> impl IntoView {
+    let i18n = use_i18n();
+    let title_key = smart.key.clone();
+    let title_fallback = smart.title.clone();
+    let description_key = smart.key.clone();
+    let description_fallback = smart.description.clone();
     smart_preset_card(
         player,
         toasts,
-        smart.key.clone(),
-        smart.title.clone(),
-        smart.description.clone(),
-        smart.icon.clone(),
-        String::new(),
+        smart.key,
+        move || preset_title(&title_key, i18n).unwrap_or_else(|| title_fallback.clone()),
+        move || {
+            preset_description(&description_key, i18n)
+                .unwrap_or_else(|| description_fallback.clone())
+        },
+        smart.icon,
+        || String::new(),
     )
 }
 

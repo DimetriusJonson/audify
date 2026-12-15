@@ -13,6 +13,7 @@ use wasm_bindgen::JsCast;
 
 use crate::api::{self, PlaylistSummary, TrackView};
 use crate::components::icons::{IconImage, IconTrash};
+use crate::i18n::{t_display, t_string, use_i18n};
 use crate::state::ToastStore;
 
 #[component]
@@ -23,6 +24,7 @@ pub fn ActionsMenu(
     #[prop(optional)]
     on_pick_cover: Option<Arc<dyn Fn() + Send + Sync>>,
 ) -> impl IntoView {
+    let i18n = use_i18n();
     let (open, set_open) = signal(false);
     let (confirming, set_confirming) = signal(false);
 
@@ -30,8 +32,8 @@ pub fn ActionsMenu(
         <div class="relative inline-block">
             <button
                 class="inline-flex h-10 w-10 items-center justify-center rounded-full border border-line text-ink-muted transition-colors hover:bg-surface-alt hover:text-ink"
-                title="Другие действия"
-                aria-label="Другие действия"
+                title=move || t_string!(i18n, menu_other_actions).to_string()
+                aria-label=move || t_string!(i18n, menu_other_actions).to_string()
                 on:click=move |e| {
                     e.stop_propagation();
                     set_open.update(|open| *open = !*open);
@@ -61,7 +63,7 @@ pub fn ActionsMenu(
                                     }
                                 >
                                     <IconImage class="h-4 w-4"/>
-                                    "Выбрать обложку"
+                                    {move || t_display!(i18n, common_pick_cover).to_string()}
                                 </button>
                             })}
                             <button
@@ -72,7 +74,7 @@ pub fn ActionsMenu(
                                 }
                             >
                                 <IconTrash class="h-4 w-4"/>
-                                "Удалить"
+                                {move || t_display!(i18n, menu_delete).to_string()}
                             </button>
                         </div>
                     </>
@@ -93,14 +95,16 @@ pub fn ActionsMenu(
                             class="fade-in w-full max-w-sm rounded-2xl border border-line bg-surface p-5 shadow-panel"
                             on:click=move |e| e.stop_propagation()
                         >
-                            <p class="text-base font-semibold text-ink">"Удалить?"</p>
+                            <p class="text-base font-semibold text-ink">
+                                {move || t_display!(i18n, menu_confirm_delete).to_string()}
+                            </p>
                             <p class="mt-2 text-sm text-ink-muted">{message}</p>
                             <div class="mt-5 flex justify-end gap-2">
                                 <button
                                     class="rounded-lg border border-line px-4 py-2 text-sm text-ink-muted transition-colors hover:bg-surface-alt hover:text-ink"
                                     on:click=move |_| set_confirming.set(false)
                                 >
-                                    "Отмена"
+                                    {move || t_display!(i18n, common_cancel).to_string()}
                                 </button>
                                 <button
                                     class="inline-flex items-center gap-1.5 rounded-lg bg-danger px-4 py-2 text-sm font-medium text-white transition-colors hover:opacity-90"
@@ -110,7 +114,7 @@ pub fn ActionsMenu(
                                     }
                                 >
                                     <IconTrash class="h-4 w-4"/>
-                                    "Удалить"
+                                    {move || t_display!(i18n, menu_delete).to_string()}
                                 </button>
                             </div>
                         </div>
@@ -129,6 +133,7 @@ pub fn ActionsMenu(
 /// key), so a track can never end up twice in one playlist.
 #[component]
 pub fn TrackMenu(toasts: Arc<ToastStore>, track: TrackView) -> impl IntoView {
+    let i18n = use_i18n();
     let (open, set_open) = signal(false);
     // Menu anchor: top/left of the viewport, computed from the button's rect.
     let (pos, set_pos) = signal((0.0f64, 0.0f64));
@@ -206,8 +211,8 @@ pub fn TrackMenu(toasts: Arc<ToastStore>, track: TrackView) -> impl IntoView {
     view! {
         <button
             class="inline-flex h-7 w-7 items-center justify-center rounded-full text-ink-muted transition-colors hover:bg-surface-alt hover:text-ink"
-            title="Другие действия"
-            aria-label="Другие действия"
+            title=move || t_string!(i18n, menu_other_actions).to_string()
+            aria-label=move || t_string!(i18n, menu_other_actions).to_string()
             on:click=toggle
         >
             <svg class="h-4 w-4" viewBox="0 0 24 24" fill="currentColor" aria-hidden="true">
@@ -248,7 +253,7 @@ pub fn TrackMenu(toasts: Arc<ToastStore>, track: TrackView) -> impl IntoView {
                             on:mouseleave=move |_| set_sub_open.set(false)
                         >
                             <div class="flex w-full items-center justify-between gap-2 px-3 py-2 text-left text-sm text-ink">
-                                "Добавить в плейлист"
+                                {move || t_display!(i18n, playlist_add).to_string()}
                                 <svg class="h-4 w-4 shrink-0 text-ink-muted" viewBox="0 0 24 24" fill="none"
                                      stroke="currentColor" stroke-width="2" aria-hidden="true">
                                     <path d="M9 6l6 6-6 6"/>
@@ -283,12 +288,14 @@ pub fn TrackMenu(toasts: Arc<ToastStore>, track: TrackView) -> impl IntoView {
                                                 crate::app::stores().dialog.show(Some(track_seed.clone()), on_created);
                                             }
                                         >
-                                            "Создать плейлист"
+                                            {move || t_display!(i18n, common_create_playlist).to_string()}
                                         </button>
                                         <div class="my-1 border-t border-line"></div>
                                         {if list.is_empty() {
                                             view! {
-                                                <p class="px-3 py-2 text-sm text-ink-muted">"Нет плейлистов"</p>
+                                                <p class="px-3 py-2 text-sm text-ink-muted">
+                                                    {move || t_display!(i18n, playlist_no_playlists).to_string()}
+                                                </p>
                                             }
                                             .into_any()
                                         } else {
@@ -308,7 +315,7 @@ pub fn TrackMenu(toasts: Arc<ToastStore>, track: TrackView) -> impl IntoView {
                                                                 let title = title.clone();
                                                                 wasm_bindgen_futures::spawn_local(async move {
                                                                     match api::add_playlist_track(playlist_id, track_id).await {
-                                                                        Ok(()) => toasts.success(format!("Добавлено в плейлист «{title}»")),
+                                                                        Ok(()) => toasts.success(t_string!(i18n, playlist_added_to, title = title)),
                                                                         Err(err) => toasts.error(err.message()),
                                                                     }
                                                                 });
@@ -342,13 +349,13 @@ pub fn TrackMenu(toasts: Arc<ToastStore>, track: TrackView) -> impl IntoView {
                                         let (metadata, toasts) = (metadata.clone(), toasts.clone());
                                         wasm_bindgen_futures::spawn_local(async move {
                                             match metadata.run(&[track_id], false, false, false).await {
-                                                Ok(_) => toasts.info("Поиск метаданных запущен"),
+                                                Ok(_) => toasts.info(t_string!(i18n, metadata_search_started)),
                                                 Err(err) => toasts.error(err),
                                             }
                                         });
                                     }
                                 >
-                                    "Найти метаданные"
+                                    {move || t_display!(i18n, common_find_metadata).to_string()}
                                 </button>
                             }
                         }
@@ -360,7 +367,7 @@ pub fn TrackMenu(toasts: Arc<ToastStore>, track: TrackView) -> impl IntoView {
                                 set_dialog_open.set(true);
                             }
                         >
-                            "Метаданные"
+                            {move || t_display!(i18n, settings_tab_metadata).to_string()}
                         </button>
                     </div>
                 </>

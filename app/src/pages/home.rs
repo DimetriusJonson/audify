@@ -12,6 +12,7 @@ use crate::components::cards::{
 };
 use crate::components::smart::{PresetCard, SmartCard, SuggestionCard, stored_activity};
 use crate::components::ui::{EmptyState, Spinner};
+use crate::i18n::{t_display, use_i18n};
 use crate::state::{ImportStore, PlayerState, ToastStore};
 
 /// The home-page shelf: the "right now" suggestion plus preset cards filling
@@ -20,6 +21,7 @@ use crate::state::{ImportStore, PlayerState, ToastStore};
 /// Hidden entirely when the smart index cannot be fetched (empty library).
 #[component]
 fn SmartShelf(player: Arc<PlayerState>, toasts: Arc<ToastStore>) -> impl IntoView {
+    let i18n = use_i18n();
     let (index, set_index) = signal(Option::<SmartIndex>::None);
 
     Effect::new(move |_| {
@@ -89,7 +91,7 @@ fn SmartShelf(player: Arc<PlayerState>, toasts: Arc<ToastStore>) -> impl IntoVie
             }.into_any()).collect();
 
             view! {
-                <Section title="Умные плейлисты" title_href="/smart" fit_cards=fit_cards shelf_ref=shelf_ref>
+                <Section title=move || t_display!(i18n, home_shelf_smart).to_string() title_href="/smart" fit_cards=fit_cards shelf_ref=shelf_ref>
                     // Карточка «Сейчас уместно» — первой, в общем cover-стиле.
                     <SuggestionCard
                         player=shelf_player.clone()
@@ -110,6 +112,7 @@ pub fn HomePage(
     toasts: Arc<ToastStore>,
     imports: Arc<ImportStore>,
 ) -> impl IntoView {
+    let i18n = use_i18n();
     let (recent, set_recent) = signal(Option::<RecentPlayed>::None);
     let (artists, set_artists) = signal(Option::<Vec<ArtistWithCounts>>::None);
     let (playlists, set_playlists) = signal(Option::<Vec<PlaylistSummary>>::None);
@@ -176,12 +179,12 @@ pub fn HomePage(
             {move || match recent.get() {
                 None if error.get() => view! {
                     <div class="py-16 text-center text-sm text-ink-soft">
-                        "Не удалось загрузить главную страницу. "
+                        {move || t_display!(i18n, home_load_failed).to_string()}
                         <button
                             class="font-medium text-accent hover:underline"
                             on:click=move |_| set_reload.update(|n| *n += 1)
                         >
-                            "Повторить"
+                            {move || t_display!(i18n, common_retry).to_string()}
                         </button>
                     </div>
                 }
@@ -197,14 +200,14 @@ pub fn HomePage(
                             let open = open_for_recent.clone();
                             view! {
                                 <EmptyState
-                                    title="Библиотека пуста"
-                                    hint="Импортируйте музыкальные файлы, чтобы начать. Поддерживаются mp3, flac, ogg, wav, m4a и aac."
+                                    title=move || t_display!(i18n, library_empty_title).to_string()
+                                    hint=move || t_display!(i18n, home_empty_hint).to_string()
                                 >
                                     <button
                                         class="rounded-lg bg-primary px-4 py-2 font-medium text-primary-ink hover:bg-primary-hover"
                                         on:click=move |_| open()
                                     >
-                                        "Создать первый плейлист"
+                                        {move || t_display!(i18n, home_create_first_playlist).to_string()}
                                     </button>
                                 </EmptyState>
                             }
@@ -250,7 +253,7 @@ pub fn HomePage(
                     );
                     // The arrows line up with the right edge of the last card
                     // in the rendered grid, which depends on the window width.
-                    view! { <PagedShelf title="Недавние" total item card_width=176 storage_key="audify.shelf.page.recent".to_string() /> }.into_any()
+                    view! { <PagedShelf title=Arc::new(move || t_display!(i18n, home_shelf_recent).to_string()) total item card_width=176 storage_key="audify.shelf.page.recent".to_string() /> }.into_any()
                 }
             }}
 
@@ -270,7 +273,7 @@ pub fn HomePage(
                             .into_any()
                         }),
                     );
-                    view! { <PagedShelf title="Артисты" title_href="/artists" total item card_width=176 storage_key="audify.shelf.page.home-artists".to_string() /> }
+                    view! { <PagedShelf title=Arc::new(move || t_display!(i18n, home_artists_title).to_string()) title_href="/artists" total item card_width=176 storage_key="audify.shelf.page.home-artists".to_string() /> }
                 })
             })}
 
@@ -295,7 +298,7 @@ pub fn HomePage(
                                          stroke-width="2" stroke-linecap="round">
                                         <path d="M12 5v14M5 12h14"/>
                                     </svg>
-                                    "Новый плейлист"
+                                    {move || t_display!(i18n, playlist_new_tile).to_string()}
                                 </button>
                             }
                             .into_any()
@@ -305,7 +308,7 @@ pub fn HomePage(
                         }
                     }),
                 );
-                Some(view! { <PagedShelf title="Плейлисты" total item card_width=176 storage_key="audify.shelf.page.playlists".to_string() /> })
+                Some(view! { <PagedShelf title=Arc::new(move || t_display!(i18n, nav_playlists).to_string()) total item card_width=176 storage_key="audify.shelf.page.playlists".to_string() /> })
             }}
         </div>
     }

@@ -6,7 +6,9 @@ use leptos::prelude::*;
 use leptos_router::components::A;
 
 use crate::api::{SearchResults, TrackView};
-use crate::state::{ImportStore, QueueSource, ThemeMode, ThemeStore, ToastStore};
+use crate::components::language_selector::LanguageSelector;
+use crate::i18n::{t_display, t_string, use_i18n};
+use crate::state::{theme_label, ImportStore, QueueSource, ThemeMode, ThemeStore, ToastStore};
 
 use crate::components::icons::{
     IconClose, IconImport, IconMoon, IconSearch, IconSettings, IconTheme,
@@ -29,6 +31,7 @@ pub fn Header(
     theme: Arc<ThemeStore>,
     update: Arc<UpdateStore>,
 ) -> impl IntoView {
+    let i18n = use_i18n();
     view! {
         <header class=HEADER_CLASS>
             <div class=HEADER_INNER_CLASS>
@@ -54,27 +57,27 @@ pub fn Header(
                 {is_desktop().then(|| view! {
                     <button
                         class="inline-flex items-center gap-2 rounded-lg bg-nav-active px-3 py-2 text-sm font-medium text-nav-ink transition-opacity hover:opacity-90"
-                        title="Импорт треков"
-                        on:click=move |_| pick_and_start_import(imports.clone(), toasts.clone())
+                        title=move || t_string!(i18n, nav_import).to_string()
+                        on:click=move |_| pick_and_start_import(imports.clone(), toasts.clone(), i18n)
                     >
                         <IconImport class="h-4 w-4"/>
-                        <span class="hidden sm:inline">"Импорт треков"</span>
+                        <span class="hidden sm:inline">{move || t_display!(i18n, nav_import).to_string()}</span>
                     </button>
                 })}
 
                 // Updates are a desktop capability: the browser build has no update path.
-                {update.is_supported().then(|| view! { <UpdateCheckButton update=update /> })}
+                {update.is_supported().then(|| view! { <UpdateCheckButton update=update.clone() /> })}
 
                 <A
                     href="/settings"
                     attr:class="inline-flex h-9 w-9 items-center justify-center rounded-lg text-nav-ink nav-ink-dark transition-opacity hover:opacity-80"
-                    attr:aria-label="Настройки"
-                    attr:title="Настройки"
+                    attr:aria-label=move || t_string!(i18n, nav_settings).to_string()
                 >
                     <IconSettings class="h-5 w-5"/>
                 </A>
 
                 <ThemeToggle theme=theme />
+                <LanguageSelector />
             </div>
         </header>
     }
@@ -83,13 +86,20 @@ pub fn Header(
 /// «Check for updates»: spins while a check runs, answers with the release notes banner.
 #[component]
 fn UpdateCheckButton(update: Arc<UpdateStore>) -> impl IntoView {
+    let i18n = use_i18n();
     let state = update.signal();
     let busy = move || state.get().phase.is_busy();
     view! {
         <button
             class="inline-flex h-9 w-9 items-center justify-center rounded-lg text-nav-ink nav-ink-dark transition-opacity hover:opacity-80 disabled:opacity-60"
-            title=move || if busy() { "Проверка обновлений…" } else { "Проверить обновления" }
-            aria-label="Проверить обновления"
+            title=move || {
+                if busy() {
+                    t_string!(i18n, update_checking).to_string()
+                } else {
+                    t_string!(i18n, update_check).to_string()
+                }
+            }
+            aria-label=move || t_string!(i18n, update_check).to_string()
             disabled=busy
             on:click=move |_| update.check(true)
         >
@@ -104,14 +114,21 @@ fn UpdateCheckButton(update: Arc<UpdateStore>) -> impl IntoView {
 
 #[component]
 fn ThemeToggle(theme: Arc<ThemeStore>) -> impl IntoView {
+    let i18n = use_i18n();
     let mode = theme.mode();
     let title_theme = theme.clone();
     let toggle_theme = theme.clone();
     view! {
         <button
             class="inline-flex h-9 w-9 items-center justify-center rounded-lg text-nav-ink nav-ink-dark transition-opacity hover:opacity-80"
-            title=move || format!("Тема: {}", title_theme.mode().get().label())
-            aria-label="Переключить тему"
+            title=move || {
+                t_string!(
+                    i18n,
+                    settings_theme_toggle_title,
+                    mode = theme_label(title_theme.mode().get(), i18n)
+                )
+            }
+            aria-label=move || t_string!(i18n, settings_theme_toggle).to_string()
             on:click=move |_| toggle_theme.toggle()
         >
             {move || match mode.get() {
@@ -136,6 +153,7 @@ fn ThemeToggle(theme: Arc<ThemeStore>) -> impl IntoView {
 
 #[component]
 fn SearchBar() -> impl IntoView {
+    let i18n = use_i18n();
     let navigate = leptos_router::hooks::use_navigate();
     let (query, set_query) = signal(String::new());
     let (results, set_results) = signal(Option::<SearchResults>::None);
@@ -226,7 +244,7 @@ fn SearchBar() -> impl IntoView {
                 <input
                     type="search"
                     class="w-full rounded-lg border-0 bg-nav-active/40 py-2 pl-9 pr-8 text-sm text-nav-ink placeholder:text-nav-ink/60 focus:outline-2 focus:outline-white/40"
-                    placeholder="Поиск треков, артистов, альбомов…"
+                    placeholder=move || t_string!(i18n, nav_search_placeholder).to_string()
                     prop:value=move || query.get()
                     on:input=move |e| set_query.set(event_target_value(&e))
                     on:keydown=move |e: web_sys::KeyboardEvent| {
@@ -241,7 +259,7 @@ fn SearchBar() -> impl IntoView {
                 />
                 <button
                     class="absolute right-2 top-1/2 -translate-y-1/2 text-nav-ink/70 hover:text-nav-ink"
-                    aria-label="Очистить"
+                    aria-label=move || t_string!(i18n, common_clear).to_string()
                     on:click=move |_| close()
                 >
                     <IconClose class="h-4 w-4"/>
@@ -262,9 +280,11 @@ fn go_to_track(navigate: &impl Fn(&str, leptos_router::NavigateOptions), track: 
 
 #[component]
 fn SearchDropdown(results: SearchResults, on_select: impl Fn() + Copy + 'static) -> impl IntoView {
+    let i18n = use_i18n();
     let navigate = leptos_router::hooks::use_navigate();
 
-    let group = |title: &'static str| view! { <p class="px-3 pb-1 pt-2 text-xs font-semibold uppercase tracking-wide text-ink-faint">{title}</p> };
+    // Group headers take a ready view so the label can be a reactive closure.
+    let group = move |title: AnyView| view! { <p class="px-3 pb-1 pt-2 text-xs font-semibold uppercase tracking-wide text-ink-faint">{title}</p> };
 
     let track_row = |t: TrackView| {
         let navigate = navigate.clone();
@@ -287,7 +307,7 @@ fn SearchDropdown(results: SearchResults, on_select: impl Fn() + Copy + 'static)
                 on:click=move |_| { navigate(&format!("/artists/{}", a.id), Default::default()); on_select(); }
             >
                 <span class="truncate">{a.name.clone()}</span>
-                <span class="ml-auto shrink-0 text-xs text-ink-muted">"Артист"</span>
+                <span class="ml-auto shrink-0 text-xs text-ink-muted">{move || t_display!(i18n, nav_search_artist).to_string()}</span>
             </button>
         }
     };
@@ -300,7 +320,7 @@ fn SearchDropdown(results: SearchResults, on_select: impl Fn() + Copy + 'static)
                 on:click=move |_| { navigate(&format!("/albums/{}", a.id), Default::default()); on_select(); }
             >
                 <span class="truncate">{a.title.clone()}</span>
-                <span class="ml-auto shrink-0 text-xs text-ink-muted">"Альбом"</span>
+                <span class="ml-auto shrink-0 text-xs text-ink-muted">{move || t_display!(i18n, nav_search_album).to_string()}</span>
             </button>
         }
     };
@@ -313,19 +333,19 @@ fn SearchDropdown(results: SearchResults, on_select: impl Fn() + Copy + 'static)
                 on:click=move |_| { navigate(&format!("/playlists/{}", p.id), Default::default()); on_select(); }
             >
                 <span class="truncate">{p.title.clone()}</span>
-                <span class="ml-auto shrink-0 text-xs text-ink-muted">"Плейлист"</span>
+                <span class="ml-auto shrink-0 text-xs text-ink-muted">{move || t_display!(i18n, nav_search_playlist).to_string()}</span>
             </button>
         }
     };
 
     view! {
         <div class="fade-in absolute left-0 right-0 top-full z-50 mt-2 max-h-96 overflow-y-auto rounded-xl border border-line bg-surface py-1 shadow-panel">
-            {(!results.tracks.is_empty()).then(|| view! { <>{group("Треки")}{results.tracks.iter().cloned().map(track_row).collect_view()}</> })}
-            {(!results.artists.is_empty()).then(|| view! { <>{group("Артисты")}{results.artists.iter().cloned().map(artist_row).collect_view()}</> })}
-            {(!results.albums.is_empty()).then(|| view! { <>{group("Альбомы")}{results.albums.iter().cloned().map(album_row).collect_view()}</> })}
-            {(!results.playlists.is_empty()).then(|| view! { <>{group("Плейлисты")}{results.playlists.iter().cloned().map(playlist_row).collect_view()}</> })}
+            {(!results.tracks.is_empty()).then(|| view! { <>{group(view! { <p class="px-3 pb-1 pt-2 text-xs font-semibold uppercase tracking-wide text-ink-faint">{move || t_display!(i18n, nav_search_tracks).to_string()}</p> }.into_any())}{results.tracks.iter().cloned().map(track_row).collect_view()}</> })}
+            {(!results.artists.is_empty()).then(|| view! { <>{group(view! { <p class="px-3 pb-1 pt-2 text-xs font-semibold uppercase tracking-wide text-ink-faint">{move || t_display!(i18n, nav_search_artists).to_string()}</p> }.into_any())}{results.artists.iter().cloned().map(artist_row).collect_view()}</> })}
+            {(!results.albums.is_empty()).then(|| view! { <>{group(view! { <p class="px-3 pb-1 pt-2 text-xs font-semibold uppercase tracking-wide text-ink-faint">{move || t_display!(i18n, nav_search_albums).to_string()}</p> }.into_any())}{results.albums.iter().cloned().map(album_row).collect_view()}</> })}
+            {(!results.playlists.is_empty()).then(|| view! { <>{group(view! { <p class="px-3 pb-1 pt-2 text-xs font-semibold uppercase tracking-wide text-ink-faint">{move || t_display!(i18n, nav_search_playlists).to_string()}</p> }.into_any())}{results.playlists.iter().cloned().map(playlist_row).collect_view()}</> })}
             {(results.tracks.is_empty() && results.artists.is_empty() && results.albums.is_empty() && results.playlists.is_empty())
-                .then(|| view! { <p class="px-3 py-3 text-sm text-ink-muted">"Ничего не найдено"</p> })}
+                .then(|| view! { <p class="px-3 py-3 text-sm text-ink-muted">{move || t_display!(i18n, common_nothing_found).to_string()}</p> })}
         </div>
     }
 }

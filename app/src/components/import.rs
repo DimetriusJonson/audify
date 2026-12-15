@@ -9,6 +9,9 @@ use std::sync::Arc;
 use leptos::prelude::*;
 use leptos_router::components::A;
 
+use leptos_i18n::I18nContext;
+
+use crate::i18n::{t_display, t_string, use_i18n, Locale};
 use crate::state::{ImportStore, ToastStore};
 
 /// True when the app runs inside the Tauri desktop shell.
@@ -20,7 +23,11 @@ pub fn is_desktop() -> bool {
 }
 
 /// Opens the native folder dialog and starts the import job.
-pub fn pick_and_start_import(imports: Arc<ImportStore>, toasts: Arc<ToastStore>) {
+pub fn pick_and_start_import(
+    imports: Arc<ImportStore>,
+    toasts: Arc<ToastStore>,
+    i18n: I18nContext<Locale>,
+) {
     wasm_bindgen_futures::spawn_local(async move {
         // Cancelled dialog resolves to null — nothing to import.
         let Some(path) = tauri_pick_folder().await else {
@@ -28,9 +35,10 @@ pub fn pick_and_start_import(imports: Arc<ImportStore>, toasts: Arc<ToastStore>)
         };
         match imports.start(&path).await {
             Ok(job) => {
-                toasts.info(format!(
-                    "Импорт начат: {}",
-                    job.source_path.unwrap_or_else(|| path.clone())
+                toasts.info(t_string!(
+                    i18n,
+                    import_started,
+                    path = job.source_path.clone().unwrap_or_else(|| path.clone())
                 ));
             }
             Err(err) => toasts.error(err),
@@ -80,6 +88,7 @@ pub async fn pick_image() -> Option<String> {
 /// visible until the import finishes (then hides a few seconds later).
 #[component]
 pub fn ImportProgress(imports: Arc<ImportStore>) -> impl IntoView {
+    let i18n = use_i18n();
     let panel = imports.panel();
     // Identification state, shown under the finished-import line (plan §11.5).
     let metadata = crate::app::stores().metadata;
@@ -114,10 +123,14 @@ pub fn ImportProgress(imports: Arc<ImportStore>) -> impl IntoView {
                             </svg>
                         })}
                         <p class="truncate text-sm font-medium text-ink">
-                            {if active {
-                                job.source_path.clone().unwrap_or_else(|| "Импорт".to_string())
-                            } else {
-                                "Импорт завершён".to_string()
+                            {move || {
+                                if active {
+                                    job.source_path.clone().unwrap_or_else(|| {
+                                        t_string!(i18n, import_title).to_string()
+                                    })
+                                } else {
+                                    t_string!(i18n, import_done).to_string()
+                                }
                             }}
                         </p>
                         {active.then(|| view! {
@@ -125,7 +138,7 @@ pub fn ImportProgress(imports: Arc<ImportStore>) -> impl IntoView {
                                 class="ml-auto shrink-0 text-sm font-medium text-danger hover:underline"
                                 on:click=move |_| cancel()
                             >
-                                "Отмена"
+                                {move || t_display!(i18n, common_cancel).to_string()}
                             </button>
                         })}
                     </div>
@@ -135,7 +148,13 @@ pub fn ImportProgress(imports: Arc<ImportStore>) -> impl IntoView {
                     <div class="mt-2 flex justify-between text-xs text-ink-muted">
                         <span>{format!("{} / {}", job.processed, job.total)}</span>
                         <span>
-                            {format!("{} добавлено · {} пропущено · {} ошибок", job.imported, job.skipped, job.failed)}
+                            {t_string!(
+                                i18n,
+                                import_stats,
+                                imported = job.imported,
+                                skipped = job.skipped,
+                                failed = job.failed
+                            )}
                         </span>
                     </div>
                     {job.current_file.as_ref().map(|file| view! {
@@ -146,13 +165,15 @@ pub fn ImportProgress(imports: Arc<ImportStore>) -> impl IntoView {
                         // whether identification will run or needs to be enabled.
                         {move || match metadata_status.get() {
                             Some(s) if s.enabled && s.disabled_reason.is_none() => view! {
-                                <p class="mt-1 text-xs text-ink-muted">"Определяем метаданные…"</p>
+                                <p class="mt-1 text-xs text-ink-muted">{move || t_display!(i18n, import_detecting_metadata).to_string()}</p>
                             }
                             .into_any(),
                             _ => view! {
                                 <p class="mt-1 text-xs text-ink-muted">
-                                    "Включите определение метаданных в "
-                                    <A href="/settings" attr:class="text-accent hover:underline">"настройках"</A>
+                                    {move || t_display!(i18n, import_enable_metadata_prefix).to_string()}
+                                    <A href="/settings" attr:class="text-accent hover:underline">
+                                        {move || t_display!(i18n, import_settings_link).to_string()}
+                                    </A>
                                 </p>
                             }
                             .into_any(),

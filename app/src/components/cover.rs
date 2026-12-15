@@ -6,6 +6,7 @@ use leptos::prelude::*;
 
 use crate::api::{cover_full_url, cover_url};
 use crate::components::lightbox::Lightbox;
+use crate::i18n::{t_string, use_i18n};
 
 /// Deterministic hue from a name, so the same placeholder colour comes back every
 /// time without storing anything.
@@ -47,6 +48,7 @@ pub fn Cover(
     #[prop(optional)] cover_key: Option<String>,
     #[prop(optional)] zoomable: bool,
 ) -> impl IntoView {
+    let i18n = use_i18n();
     let hue = hue_of(&name);
     let initials = initials_of(&name);
     let wrapper_class = format!(
@@ -106,7 +108,7 @@ pub fn Cover(
             <div class="cover-overlay">
                 <button
                     class="flex h-12 w-12 items-center justify-center rounded-full bg-primary text-primary-ink shadow-panel transition-transform hover:scale-105"
-                    aria-label="Играть"
+                    aria-label=move || t_string!(i18n, common_play).to_string()
                     on:click=move |e| {
                         e.stop_propagation();
                         on_play();

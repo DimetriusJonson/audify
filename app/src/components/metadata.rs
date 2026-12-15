@@ -9,6 +9,7 @@ use std::sync::Arc;
 use leptos::prelude::*;
 
 use crate::api::{self, MetadataCandidate, MetadataStatus, TrackIdentification};
+use crate::i18n::{t_string, use_i18n};
 use crate::state::{MetadataStore, ToastStore};
 
 /// The "?" badge shown next to a track title when identification is still
@@ -18,31 +19,31 @@ pub fn needs_attention(status: Option<&str>) -> bool {
 }
 
 /// Human label for an identification status.
-pub fn status_label(status: &str) -> &str {
+pub fn status_label(status: &str, i18n: leptos_i18n::I18nContext<crate::i18n::Locale>) -> String {
     match status {
-        "pending" => "В очереди",
-        "running" => "Определяется",
-        "done" => "Определено",
-        "review" => "На проверку",
-        "no_match" => "Не найдено",
-        "failed" => "Ошибка",
-        "skipped" => "Пропущено",
-        _ => status,
+        "pending" => t_string!(i18n, metadata_status_pending).to_string(),
+        "running" => t_string!(i18n, metadata_status_running).to_string(),
+        "done" => t_string!(i18n, metadata_status_done).to_string(),
+        "review" => t_string!(i18n, metadata_status_review).to_string(),
+        "no_match" => t_string!(i18n, metadata_status_no_match).to_string(),
+        "failed" => t_string!(i18n, metadata_status_failed).to_string(),
+        "skipped" => t_string!(i18n, metadata_status_skipped).to_string(),
+        _ => status.to_string(),
     }
 }
 
-fn field_label(field: &str) -> &str {
+fn field_label(field: &str, i18n: leptos_i18n::I18nContext<crate::i18n::Locale>) -> String {
     match field {
-        "title" => "Название",
-        "artist" => "Артист",
-        "album" => "Альбом",
-        "album_artist" => "Артист альбома",
-        "year" => "Год",
-        "genre" => "Жанр",
-        "track_no" => "Номер трека",
-        "disc_no" => "Номер диска",
-        "cover" => "Обложка",
-        other => other,
+        "title" => t_string!(i18n, metadata_field_title).to_string(),
+        "artist" => t_string!(i18n, metadata_field_artist).to_string(),
+        "album" => t_string!(i18n, metadata_field_album).to_string(),
+        "album_artist" => t_string!(i18n, metadata_field_album_artist).to_string(),
+        "year" => t_string!(i18n, metadata_field_year).to_string(),
+        "genre" => t_string!(i18n, metadata_field_genre).to_string(),
+        "track_no" => t_string!(i18n, metadata_field_track_no).to_string(),
+        "disc_no" => t_string!(i18n, metadata_field_disc_no).to_string(),
+        "cover" => t_string!(i18n, metadata_field_cover).to_string(),
+        other => other.to_string(),
     }
 }
 
@@ -54,6 +55,7 @@ fn field_label(field: &str) -> &str {
 /// score sliders, run buttons and the progress bar with counters.
 #[component]
 pub fn MetadataSection(metadata: Arc<MetadataStore>, toasts: Arc<ToastStore>) -> impl IntoView {
+    let i18n = use_i18n();
     // Local mirror of the raw settings map (the status DTO only carries the
     // derived booleans).
     let (settings, set_settings) =
@@ -131,7 +133,7 @@ pub fn MetadataSection(metadata: Arc<MetadataStore>, toasts: Arc<ToastStore>) ->
                 values.insert("metadata.acoustid_key".to_string(), key);
                 match api::put_settings(&values).await {
                     Ok(()) => {
-                        toasts.success("Ключ AcoustID сохранён");
+                        toasts.success(t_string!(i18n, metadata_key_saved));
                         metadata.refresh_status();
                         // Reload the settings map: without it the placeholder
                         // keeps «не задан» and «Очистить» stays disabled, so
@@ -159,7 +161,7 @@ pub fn MetadataSection(metadata: Arc<MetadataStore>, toasts: Arc<ToastStore>) ->
                 values.insert("metadata.acoustid_key".to_string(), String::new());
                 match api::put_settings(&values).await {
                     Ok(()) => {
-                        toasts.success("Ключ AcoustID удалён");
+                        toasts.success(t_string!(i18n, metadata_key_deleted));
                         metadata.refresh_status();
                         load();
                     }
@@ -178,7 +180,7 @@ pub fn MetadataSection(metadata: Arc<MetadataStore>, toasts: Arc<ToastStore>) ->
             let (metadata, toasts) = (metadata.clone(), toasts.clone());
             wasm_bindgen_futures::spawn_local(async move {
                 match metadata.cancel(job_id).await {
-                    Ok(()) => toasts.info("Определение метаданных отменено"),
+                    Ok(()) => toasts.info(t_string!(i18n, metadata_identify_canceled)),
                     Err(e) => toasts.error(e),
                 }
             });
@@ -191,7 +193,7 @@ pub fn MetadataSection(metadata: Arc<MetadataStore>, toasts: Arc<ToastStore>) ->
             let toasts = toasts.clone();
             wasm_bindgen_futures::spawn_local(async move {
                 match api::clear_metadata_cache().await {
-                    Ok(()) => toasts.success("Кэш провайдеров очищен"),
+                    Ok(()) => toasts.success(t_string!(i18n, metadata_cache_cleared)),
                     Err(e) => toasts.error(e.message()),
                 }
             });
@@ -210,7 +212,7 @@ pub fn MetadataSection(metadata: Arc<MetadataStore>, toasts: Arc<ToastStore>) ->
                 wasm_bindgen_futures::spawn_local(async move {
                     match metadata.run(&[], force, retry_no_match, retry_failed).await {
                         Ok(_) => {
-                            toasts.info("Определение метаданных запущено");
+                            toasts.info(t_string!(i18n, metadata_identify_started));
                             set_key_draft.set(String::new());
                         }
                         Err(e) => toasts.error(e),
@@ -224,20 +226,18 @@ pub fn MetadataSection(metadata: Arc<MetadataStore>, toasts: Arc<ToastStore>) ->
     view! {
         <section id="metadata" class="rounded-2xl border border-line bg-surface p-5">
             <p class="text-sm text-ink-muted">
-                "Audify определяет треки по аудиоотпечатку через AcoustID; обложки — из Cover Art Archive "
-                "(открытые базы данных). Отправляется только отпечаток и длительность — "
-                "имена файлов и путь на диск не покидают компьютер."
+                {move || t_string!(i18n, metadata_privacy)}
             </p>
 
             {move || match status.get() {
-                None => view! { <p class="mt-4 text-sm text-ink-muted">"Загрузка…"</p> }.into_any(),
+                None => view! { <p class="mt-4 text-sm text-ink-muted">{move || t_string!(i18n, common_loading)}</p> }.into_any(),
                 Some(s) => view! {
                     <div class="mt-4 flex flex-col gap-4">
                         // Without a key every option except the key field
                         // itself stays unavailable.
                         <ToggleRow
-                            label="Определять метаданные по отпечатку"
-                            hint="Согласие на запросы к AcoustID и Cover Art Archive"
+                            label={move || t_string!(i18n, metadata_consent_label).to_string()}
+                            hint={move || t_string!(i18n, metadata_consent_hint).to_string()}
                             checked=s.enabled
                             disabled=!s.key_set
                             on_toggle={
@@ -246,8 +246,8 @@ pub fn MetadataSection(metadata: Arc<MetadataStore>, toasts: Arc<ToastStore>) ->
                             }
                         />
                         <ToggleRow
-                            label="Записывать найденные теги в файлы"
-                            hint="Иначе метаданные хранятся только в библиотеке"
+                            label={move || t_string!(i18n, metadata_write_tags_label).to_string()}
+                            hint={move || t_string!(i18n, metadata_write_tags_hint).to_string()}
                             checked=s.write_tags
                             disabled=!s.key_set
                             on_toggle={
@@ -256,8 +256,8 @@ pub fn MetadataSection(metadata: Arc<MetadataStore>, toasts: Arc<ToastStore>) ->
                             }
                         />
                         <ToggleRow
-                            label="Скачивать обложки"
-                            hint="Cover Art Archive; только если обложки нет"
+                            label={move || t_string!(i18n, metadata_download_covers_label).to_string()}
+                            hint={move || t_string!(i18n, metadata_download_covers_hint).to_string()}
                             checked=settings.get().and_then(|m| m.get("metadata.download_covers").cloned()).map(|v| v == "true").unwrap_or(true)
                             disabled=!s.key_set
                             on_toggle={
@@ -267,9 +267,9 @@ pub fn MetadataSection(metadata: Arc<MetadataStore>, toasts: Arc<ToastStore>) ->
                         />
 
                         <div>
-                            <label class="block text-sm font-medium text-ink">"Ключ AcoustID"</label>
+                            <label class="block text-sm font-medium text-ink">{move || t_string!(i18n, metadata_acoustid_key)}</label>
                             <p class="text-xs text-ink-muted">
-                                "Бесплатный ключ на "+
+                                {move || t_string!(i18n, metadata_free_key_prefix)}
                                 <a
                                     href="https://acoustid.org/api-key"
                                     target="_blank"
@@ -282,7 +282,7 @@ pub fn MetadataSection(metadata: Arc<MetadataStore>, toasts: Arc<ToastStore>) ->
                                     class="w-64 rounded-lg border border-line bg-surface px-3 py-2 text-sm text-ink focus:outline-2 focus:outline-primary"
                                     placeholder=settings.get()
                                         .and_then(|m| m.get("metadata.acoustid_key").cloned())
-                                        .unwrap_or_else(|| "не задан".to_string())
+                                                                            .unwrap_or_else(|| t_string!(i18n, metadata_key_not_set).to_string())
                                     prop:value=move || key_draft.get()
                                     on:input=move |e| set_key_draft.set(event_target_value(&e))
                                 />
@@ -300,7 +300,7 @@ pub fn MetadataSection(metadata: Arc<MetadataStore>, toasts: Arc<ToastStore>) ->
                                         }
                                     }
                                 >
-                                    "Сохранить"
+                                    {move || t_string!(i18n, common_save)}
                                 </button>
                                 <button
                                     class="rounded-lg border border-line px-3 py-2 text-sm font-medium text-ink transition-colors hover:bg-surface-alt disabled:opacity-50"
@@ -315,13 +315,13 @@ pub fn MetadataSection(metadata: Arc<MetadataStore>, toasts: Arc<ToastStore>) ->
                                         move |_| clear_key()
                                     }
                                 >
-                                    "Очистить"
+                                    {move || t_string!(i18n, common_clear)}
                                 </button>
                             </div>
                         </div>
 
                         <SliderRow
-                            label="Автоприменение от"
+                            label={move || t_string!(i18n, metadata_auto_apply_from).to_string()}
                             value=s.auto_apply_score
                             min=0.5
                             max=0.95
@@ -332,7 +332,7 @@ pub fn MetadataSection(metadata: Arc<MetadataStore>, toasts: Arc<ToastStore>) ->
                             }
                         />
                         <SliderRow
-                            label="Показывать на проверку от"
+                            label={move || t_string!(i18n, metadata_review_from).to_string()}
                             value=s.review_score
                             min=0.4
                             max=0.85
@@ -343,14 +343,14 @@ pub fn MetadataSection(metadata: Arc<MetadataStore>, toasts: Arc<ToastStore>) ->
                             }
                         />
 
-                        {s.disabled_reason.as_ref().map(|reason| view! {
+                        {s.disabled_reason.clone().map(|reason| view! {
                             <p class="rounded-lg bg-surface-alt px-3 py-2 text-sm text-ink-muted">
-                                {match reason.as_str() {
-                                    "no_key" => "Нужен ключ AcoustID — получите бесплатный на acoustid.org.",
-                                    "disabled" => "Определение метаданных выключено.",
-                                    "no_consent" => "Нужно ваше согласие: включите определение метаданных.",
-                                    _ => reason,
-                                }}
+                                    {move || match reason.as_str() {
+                                        "no_key" => t_string!(i18n, metadata_need_key).to_string(),
+                                        "disabled" => t_string!(i18n, metadata_disabled).to_string(),
+                                        "no_consent" => t_string!(i18n, metadata_need_consent).to_string(),
+                                        _ => reason.to_string(),
+                                    }}
                             </p>
                         })}
 
@@ -375,7 +375,7 @@ pub fn MetadataSection(metadata: Arc<MetadataStore>, toasts: Arc<ToastStore>) ->
                                             move |_| make_run(false, false, false)(())
                                         }
                                     >
-                                        "Запустить"
+                                        {move || t_string!(i18n, common_start)}
                                     </button>
                                     <button
                                         class="rounded-lg border border-line px-4 py-2 text-sm font-medium text-ink transition-colors hover:bg-surface-alt disabled:opacity-50"
@@ -388,7 +388,7 @@ pub fn MetadataSection(metadata: Arc<MetadataStore>, toasts: Arc<ToastStore>) ->
                                             move |_| stop_run()
                                         }
                                     >
-                                        "Остановить"
+                                        {move || t_string!(i18n, common_stop)}
                                     </button>
                                     <button
                                         class="rounded-lg border border-line px-4 py-2 text-sm font-medium text-ink transition-colors hover:bg-surface-alt disabled:opacity-50"
@@ -401,7 +401,7 @@ pub fn MetadataSection(metadata: Arc<MetadataStore>, toasts: Arc<ToastStore>) ->
                                             move |_| make_run(false, false, true)(())
                                         }
                                     >
-                                        "Повторить неудачные"
+                                        {move || t_string!(i18n, metadata_retry_failed)}
                                     </button>
                                     <button
                                         class="rounded-lg border border-line px-4 py-2 text-sm font-medium text-ink-muted transition-colors hover:bg-surface-alt hover:text-ink"
@@ -410,18 +410,18 @@ pub fn MetadataSection(metadata: Arc<MetadataStore>, toasts: Arc<ToastStore>) ->
                                             move |_| clear_cache_run()
                                         }
                                     >
-                                        "Очистить кэш"
+                                        {move || t_string!(i18n, metadata_clear_cache)}
                                     </button>
                                 </div>
                             }.into_any()
                         }
 
                         <p class="text-xs text-ink-faint">
-                            "Источники: "+
+                            {move || t_string!(i18n, metadata_sources_prefix)}
                             <a href="https://acoustid.org" target="_blank" class="text-accent hover:underline">"AcoustID"</a>
-                            +" и "+
+                            {move || t_string!(i18n, metadata_sources_and)}
                             <a href="https://coverartarchive.org" target="_blank" class="text-accent hover:underline">"Cover Art Archive"</a>
-                            ". Ответы кэшируются на 30 дней."
+                            {move || t_string!(i18n, metadata_sources_suffix)}
                         </p>
                     </div>
                 }
@@ -433,8 +433,8 @@ pub fn MetadataSection(metadata: Arc<MetadataStore>, toasts: Arc<ToastStore>) ->
 
 #[component]
 fn ToggleRow(
-    label: &'static str,
-    hint: &'static str,
+    label: impl Fn() -> String + Copy + Send + Sync + 'static,
+    hint: impl Fn() -> String + Copy + Send + Sync + 'static,
     checked: bool,
     disabled: bool,
     on_toggle: impl Fn(bool) + Send + Sync + 'static,
@@ -453,8 +453,8 @@ fn ToggleRow(
                 on:change=move |e| on_toggle(event_target_checked(&e))
             />
             <span>
-                <span class="block text-sm font-medium text-ink">{label}</span>
-                <span class="block text-xs text-ink-muted">{hint}</span>
+                <span class="block text-sm font-medium text-ink">{(label)()}</span>
+                <span class="block text-xs text-ink-muted">{(hint)()}</span>
             </span>
         </label>
     }
@@ -462,7 +462,7 @@ fn ToggleRow(
 
 #[component]
 fn SliderRow(
-    label: &'static str,
+    label: impl Fn() -> String + Copy + Send + Sync + 'static,
     value: f64,
     min: f64,
     max: f64,
@@ -472,7 +472,7 @@ fn SliderRow(
     view! {
         <div class=if disabled { "opacity-50" } else { "" }>
             <div class="flex items-center justify-between">
-                <label class="text-sm font-medium text-ink">{label}</label>
+                    <label class="text-sm font-medium text-ink">{(label)()}</label>
                 <span class="text-sm tabular-nums text-ink-muted">{format!("{value:.2}")}</span>
             </div>
             <input
@@ -496,6 +496,7 @@ fn SliderRow(
 /// Progress bar + counters for the library-wide identification state.
 #[component]
 pub fn MetadataProgress(status: MetadataStatus) -> impl IntoView {
+    let i18n = use_i18n();
     let total = status.total.max(1);
     let processed = status.done + status.no_match + status.skipped + status.failed;
     // Counters can briefly overshoot `total` (tracks re-queued into an active
@@ -510,7 +511,7 @@ pub fn MetadataProgress(status: MetadataStatus) -> impl IntoView {
                     <div class="h-4 w-4 shrink-0 animate-spin rounded-full border-2 border-line border-t-primary"></div>
                 })}
                 <p class="text-sm font-medium text-ink">
-                    {format!("Метаданные: {processed} из {}", status.total)}
+                    {move || t_string!(i18n, metadata_progress, done = processed, total = status.total)}
                 </p>
             </div>
             <div class="mt-2 h-2 overflow-hidden rounded-full bg-surface-alt">
@@ -520,9 +521,14 @@ pub fn MetadataProgress(status: MetadataStatus) -> impl IntoView {
                 ></div>
             </div>
             <p class="mt-1 text-xs text-ink-muted">
-                {format!(
-                    "{} определено · {} на проверку · {} не найдено · {} ошибок · {} в очереди",
-                    status.done, status.review, status.no_match, status.failed, status.pending
+                {move || t_string!(
+                    i18n,
+                    metadata_counters,
+                    done = status.done,
+                    review = status.review,
+                    not_found = status.no_match,
+                    failed = status.failed,
+                    queued = status.pending
                 )}
             </p>
         </div>
@@ -536,6 +542,7 @@ pub fn MetadataProgress(status: MetadataStatus) -> impl IntoView {
 /// The compact `/tracks` banner: counters + "Проверить" opening the review modal.
 #[component]
 pub fn MetadataBanner(metadata: Arc<MetadataStore>, toasts: Arc<ToastStore>) -> impl IntoView {
+    let i18n = use_i18n();
     let (review_open, set_review_open) = signal(false);
     let status = metadata.status();
     // Resync the banner whenever a job settles or an identification changes.
@@ -553,11 +560,12 @@ pub fn MetadataBanner(metadata: Arc<MetadataStore>, toasts: Arc<ToastStore>) -> 
                     Some(s) => Some(view! {
                         <div class="flex flex-wrap items-center gap-3">
                             <p class="text-sm text-ink">
-                                {format!(
-                                    "Метаданные: {} из {} · {} на проверку",
-                                    s.done + s.no_match + s.skipped + s.failed,
-                                    s.total,
-                                    s.review
+                                {t_string!(
+                                    i18n,
+                                    metadata_banner,
+                                    done = s.done + s.no_match + s.skipped + s.failed,
+                                    total = s.total,
+                                    review = s.review
                                 )}
                             </p>
                             {last_error_line(metadata_for_closure.clone())}
@@ -565,7 +573,7 @@ pub fn MetadataBanner(metadata: Arc<MetadataStore>, toasts: Arc<ToastStore>) -> 
                                 class="ml-auto rounded-lg border border-line px-3 py-1.5 text-sm font-medium text-ink transition-colors hover:bg-surface-alt"
                                 on:click=move |_| set_review_open.set(true)
                             >
-                                "Проверить"
+                                {t_string!(i18n, common_review)}
                             </button>
                         </div>
                     }
@@ -601,6 +609,7 @@ pub fn ReviewModal(
     open: ReadSignal<bool>,
     on_close: Arc<dyn Fn() + Send + Sync>,
 ) -> impl IntoView {
+    let i18n = use_i18n();
     let (rows, set_rows) = signal(Option::<Vec<TrackIdentification>>::None);
     let changed = metadata.changed();
 
@@ -621,6 +630,8 @@ pub fn ReviewModal(
         {move || {
             // Per-call clones so the inner `move` closures never consume the
             // outer environment (the reactive closure must stay `FnMut`).
+            // Reading the locale re-renders the modal on locale switch.
+            let _ = i18n.get_locale();
             let (metadata, toasts, on_close) = (metadata.clone(), toasts.clone(), on_close.clone());
             open.get().then(move || view! {
             <div
@@ -635,7 +646,7 @@ pub fn ReviewModal(
                     on:click=move |e| e.stop_propagation()
                 >
                     <div class="flex items-center justify-between border-b border-line px-5 py-3">
-                        <h3 class="text-base font-semibold text-ink">"Метаданные на проверку"</h3>
+                        <h3 class="text-base font-semibold text-ink">{t_string!(i18n, metadata_review_title)}</h3>
                         <button
                             class="text-sm font-medium text-ink-muted hover:text-ink"
                             on:click={
@@ -643,14 +654,14 @@ pub fn ReviewModal(
                                 move |_| { on_close(); set_rows.set(None); }
                             }
                         >
-                            "Закрыть"
+                            {t_string!(i18n, common_close)}
                         </button>
                     </div>
                     <div class="min-h-0 flex-1 overflow-y-auto px-5 py-3">
                         {move || match rows.get() {
-                            None => view! { <p class="py-8 text-center text-sm text-ink-muted">"Загрузка…"</p> }.into_any(),
+                            None => view! { <p class="py-8 text-center text-sm text-ink-muted">{t_string!(i18n, common_loading)}</p> }.into_any(),
                             Some(list) if list.is_empty() => view! {
-                                <p class="py-8 text-center text-sm text-ink-muted">"Нет треков на проверку"</p>
+                                <p class="py-8 text-center text-sm text-ink-muted">{t_string!(i18n, metadata_no_review_tracks)}</p>
                             }
                             .into_any(),
                             Some(list) => view! {
@@ -695,6 +706,7 @@ fn ReviewCard(
     toasts: Arc<ToastStore>,
     on_done: Arc<dyn Fn()>,
 ) -> impl IntoView {
+    let i18n = use_i18n();
     let track_id = row.track_id;
     let candidate = row.candidate.clone().unwrap_or_default();
     let score = row.score.unwrap_or_default();
@@ -707,7 +719,7 @@ fn ReviewCard(
             wasm_bindgen_futures::spawn_local(async move {
                 match api::apply_identification(track_id, &[]).await {
                     Ok(()) => {
-                        toasts.success("Метаданные применены");
+                        toasts.success(t_string!(i18n, metadata_applied));
                         metadata.changed().update(|g| *g += 1);
                         on_done();
                     }
@@ -724,7 +736,7 @@ fn ReviewCard(
             wasm_bindgen_futures::spawn_local(async move {
                 match api::reject_identification(track_id).await {
                     Ok(()) => {
-                        toasts.success("Кандидат отклонён");
+                        toasts.success(t_string!(i18n, metadata_candidate_rejected));
                         metadata.changed().update(|g| *g += 1);
                         on_done();
                     }
@@ -741,7 +753,7 @@ fn ReviewCard(
             wasm_bindgen_futures::spawn_local(async move {
                 match api::lock_identification(track_id, true).await {
                     Ok(()) => {
-                        toasts.success("Трек заблокирован от автоматики");
+                        toasts.success(t_string!(i18n, metadata_track_locked));
                         metadata.changed().update(|g| *g += 1);
                         on_done();
                     }
@@ -755,26 +767,34 @@ fn ReviewCard(
         <div class="mb-3 rounded-xl border border-line p-4">
             <div class="flex flex-wrap items-baseline gap-2">
                 <p class="font-medium text-ink">
-                    {row.title.clone().unwrap_or_else(|| format!("Трек #{track_id}"))}
+                    {
+                        let row_title = row.title.clone();
+                        move || row_title.clone().unwrap_or_else(|| t_string!(i18n, metadata_track_no, id = track_id).to_string())
+                    }
                 </p>
                 {row.artist_name.clone().map(|a| view! {
                     <span class="text-sm text-ink-muted">{a}</span>
                 })}
                 <span class="ml-auto text-xs tabular-nums text-ink-muted">
-                    {format!("совпадение {:.0}%", score * 100.0)}
+                    {move || t_string!(i18n, metadata_match_pct, score = (score * 100.0).round() as i64).to_string()}
                 </span>
             </div>
 
             <div class="mt-2 grid gap-x-6 gap-y-1 text-sm sm:grid-cols-2">
-                {pair("Название", row.title.clone().unwrap_or_default(), candidate.title.clone())}
-                {pair("Артист", row.artist_name.clone().unwrap_or_default(), candidate.artist.clone())}
-                {pair("Год", String::new(), candidate.year.map(|y| y.to_string()))}
-                {pair("Жанр", String::new(), candidate.genre.clone())}
-                {pair("Номер", String::new(), candidate.track_no.map(|n| n.to_string()))}
+                {pair(move || t_string!(i18n, metadata_field_title).to_string(), row.title.clone().unwrap_or_default(), candidate.title.clone())}
+                {pair(move || t_string!(i18n, metadata_field_artist).to_string(), row.artist_name.clone().unwrap_or_default(), candidate.artist.clone())}
+                {pair(move || t_string!(i18n, metadata_field_year).to_string(), String::new(), candidate.year.map(|y| y.to_string()))}
+                {pair(move || t_string!(i18n, metadata_field_genre).to_string(), String::new(), candidate.genre.clone())}
+                {pair(move || t_string!(i18n, metadata_field_track_no).to_string(), String::new(), candidate.track_no.map(|n| n.to_string()))}
             </div>
 
-            {row.tag_error.as_ref().map(|e| view! {
-                <p class="mt-2 text-xs text-danger" title=e.clone()>{format!("Теги не записаны: {e}")}</p>
+            {row.tag_error.clone().map(|e| {
+                // Clone the title up front: the view macro evaluates children
+                // (which move `e` into the closure) before attributes.
+                let title = e.clone();
+                view! {
+                    <p class="mt-2 text-xs text-danger" title=title>{move || t_string!(i18n, metadata_tags_not_written, error = e.clone()).to_string()}</p>
+                }
             })}
 
             <div class="mt-3 flex gap-2">
@@ -782,34 +802,35 @@ fn ReviewCard(
                     class="rounded-lg bg-primary px-3 py-1.5 text-sm font-medium text-primary-ink transition-colors hover:bg-primary-hover"
                     on:click=apply
                 >
-                    "Применить"
+                    {move || t_string!(i18n, common_apply).to_string()}
                 </button>
                 <button
                     class="rounded-lg border border-line px-3 py-1.5 text-sm font-medium text-ink transition-colors hover:bg-surface-alt"
                     on:click=reject
                 >
-                    "Отклонить"
+                    {move || t_string!(i18n, common_reject).to_string()}
                 </button>
                 <button
                     class="rounded-lg border border-line px-3 py-1.5 text-sm font-medium text-ink-muted transition-colors hover:bg-surface-alt hover:text-ink"
                     on:click=lock
                 >
-                    "Не трогать"
+                    {move || t_string!(i18n, common_leave).to_string()}
                 </button>
             </div>
         </div>
     }
 }
 
-/// Current (left) ↔ found (right) pair; empty current values are placeholders.
-fn pair(label: &'static str, current: String, found: Option<String>) -> AnyView {
+/// Current ↔ found pair; empty current values are placeholders. The label is
+/// lazy so it re-renders on locale switch.
+fn pair(label: impl Fn() -> String + Send + Sync + 'static, current: String, found: Option<String>) -> AnyView {
     let found = found.unwrap_or_default();
     if found.is_empty() && current.is_empty() {
         return view! { <span></span> }.into_any();
     }
     view! {
         <div class="flex gap-2">
-            <span class="w-24 shrink-0 text-ink-muted">{label}</span>
+            <span class="w-24 shrink-0 text-ink-muted">{move || label()}</span>
             <span class="truncate text-ink-faint line-through decoration-1">{current}</span>
             <span class="text-ink">{"→ "}{found}</span>
         </div>
@@ -830,6 +851,7 @@ pub fn IdentificationDialog(
     toasts: Arc<ToastStore>,
     on_close: Arc<dyn Fn() + Send + Sync>,
 ) -> impl IntoView {
+    let i18n = use_i18n();
     let (row, set_row) = signal(Option::<TrackIdentification>::None);
 
     Effect::new(move |_| {
@@ -849,7 +871,7 @@ pub fn IdentificationDialog(
             wasm_bindgen_futures::spawn_local(async move {
                 match api::apply_identification(track_id, &[]).await {
                     Ok(()) => {
-                        toasts.success("Метаданные применены");
+                        toasts.success(t_string!(i18n, metadata_applied));
                         metadata.changed().update(|g| *g += 1);
                         if let Ok(row) = api::get_identification(track_id).await {
                             set_row.set(Some(row));
@@ -868,7 +890,7 @@ pub fn IdentificationDialog(
             wasm_bindgen_futures::spawn_local(async move {
                 match api::reject_identification(track_id).await {
                     Ok(()) => {
-                        toasts.success("Кандидат отклонён");
+                        toasts.success(t_string!(i18n, metadata_candidate_rejected));
                         metadata.changed().update(|g| *g += 1);
                         if let Ok(row) = api::get_identification(track_id).await {
                             set_row.set(Some(row));
@@ -887,7 +909,7 @@ pub fn IdentificationDialog(
             wasm_bindgen_futures::spawn_local(async move {
                 match api::lock_identification(track_id, true).await {
                     Ok(()) => {
-                        toasts.success("Трек заблокирован от автоматики");
+                        toasts.success(t_string!(i18n, metadata_track_locked));
                         metadata.changed().update(|g| *g += 1);
                         if let Ok(row) = api::get_identification(track_id).await {
                             set_row.set(Some(row));
@@ -906,7 +928,7 @@ pub fn IdentificationDialog(
             let toasts = toasts.clone();
             wasm_bindgen_futures::spawn_local(async move {
                 match metadata.run(&[track_id], false, false, false).await {
-                    Ok(_) => toasts.info("Поиск метаданных запущен"),
+                    Ok(_) => toasts.info(t_string!(i18n, metadata_search_started)),
                     Err(e) => toasts.error(e),
                 }
             });
@@ -926,7 +948,7 @@ pub fn IdentificationDialog(
                 on:click=move |e| e.stop_propagation()
             >
                 <div class="flex items-center justify-between">
-                    <h3 class="text-base font-semibold text-ink">"Метаданные"</h3>
+                    <h3 class="text-base font-semibold text-ink">{move || t_string!(i18n, metadata_heading).to_string()}</h3>
                     <button
                         class="text-sm font-medium text-ink-muted hover:text-ink"
                         on:click={
@@ -934,37 +956,40 @@ pub fn IdentificationDialog(
                             move |_| on_close()
                         }
                     >
-                        "Закрыть"
+                        {move || t_string!(i18n, common_close).to_string()}
                     </button>
                 </div>
 
-                {move || match row.get() {
-                    None => view! { <p class="mt-4 text-sm text-ink-muted">"Загрузка…"</p> }.into_any(),
+                {move || {
+                    // Re-render on locale switch so all labels below re-translate.
+                    let _ = i18n.get_locale();
+                    match row.get() {
+                    None => view! { <p class="mt-4 text-sm text-ink-muted">{t_string!(i18n, common_loading)}</p> }.into_any(),
                     Some(row) => view! {
                         <div class="mt-3 flex flex-col gap-3">
                             <p class="text-sm">
-                                <span class="text-ink-muted">"Статус: "</span>
-                                <span class="font-medium text-ink">{status_label(&row.status)}</span>
+                                <span class="text-ink-muted">{t_string!(i18n, metadata_status_prefix)}</span>
+                                <span class="font-medium text-ink">{status_label(&row.status, i18n)}</span>
                                 {row.score.map(|s| view! {
                                     <span class="text-ink-muted">
-                                        {format!(" · совпадение {:.0}%", s * 100.0)}
+                                        {t_string!(i18n, metadata_match_pct, score = (s * 100.0).round() as i64)}
                                     </span>
                                 })}
                                 {row.locked.then(|| view! {
-                                    <span class="text-ink-muted">" · заблокирован"</span>
+                                    <span class="text-ink-muted">{t_string!(i18n, metadata_locked_note)}</span>
                                 })}
                             </p>
-                            {row.candidate.as_ref().map(candidate_block)}
+                            {row.candidate.as_ref().map(|c| candidate_block(c, i18n))}
                             {(!row.missing_fields.is_empty()).then(|| view! {
                                 <p class="text-xs text-ink-muted">
-                                    {format!("Не хватает: {}", row.missing_fields.iter().map(|f| field_label(f)).collect::<Vec<_>>().join(", "))}
+                                    {t_string!(i18n, metadata_missing_fields, fields = row.missing_fields.iter().map(|f| field_label(f, i18n)).collect::<Vec<_>>().join(", "))}
                                 </p>
                             })}
                             {row.error.as_ref().map(|e| view! {
                                 <p class="text-xs text-danger">{e.clone()}</p>
                             })}
                             {row.tag_error.as_ref().map(|e| view! {
-                                <p class="text-xs text-danger" title=e.clone()>{format!("Теги не записаны: {e}")}</p>
+                                <p class="text-xs text-danger" title=e.clone()>{t_string!(i18n, metadata_tags_not_written, error = e)}</p>
                             })}
                             <div class="flex flex-wrap gap-2">
                                 {(!matches!(row.status.as_str(), "done") && !row.locked).then(|| view! {
@@ -975,7 +1000,7 @@ pub fn IdentificationDialog(
                                             move |_| run_now(())
                                         }
                                     >
-                                        "Найти метаданные"
+                                        {t_string!(i18n, common_find_metadata)}
                                     </button>
                                 })}
                                 {(row.candidate.is_some() && !row.locked && row.status != "running").then(|| view! {
@@ -987,7 +1012,7 @@ pub fn IdentificationDialog(
                                                 move |_| apply(())
                                             }
                                         >
-                                            "Применить"
+                                            {t_string!(i18n, common_apply)}
                                         </button>
                                         <button
                                             class="rounded-lg border border-line px-3 py-1.5 text-sm font-medium text-ink transition-colors hover:bg-surface-alt"
@@ -996,7 +1021,7 @@ pub fn IdentificationDialog(
                                                 move |_| reject(())
                                             }
                                         >
-                                            "Отклонить"
+                                            {t_string!(i18n, common_reject)}
                                         </button>
                                     </>
                                 })}
@@ -1007,27 +1032,28 @@ pub fn IdentificationDialog(
                                         move |_| lock(())
                                     }
                                 >
-                                    {if row.locked { "Разблокировать" } else { "Не трогать" }}
+                                    {if row.locked { t_string!(i18n, metadata_unlock) } else { t_string!(i18n, common_leave) }}
                                 </button>
                             </div>
                         </div>
                     }
                     .into_any(),
+                    }
                 }}
             </div>
         </div>
     }
 }
 
-fn candidate_block(c: &MetadataCandidate) -> AnyView {
+fn candidate_block(c: &MetadataCandidate, i18n: leptos_i18n::I18nContext<crate::i18n::Locale>) -> AnyView {
     let rows = [
-        ("Название", c.title.clone()),
-        ("Артист", c.artist.clone()),
-        ("Альбом", c.album.clone()),
-        ("Год", c.year.map(|y| y.to_string())),
-        ("Жанр", c.genre.clone()),
-        ("Номер трека", c.track_no.map(|n| n.to_string())),
-        ("Номер диска", c.disc_no.map(|n| n.to_string())),
+        (t_string!(i18n, metadata_field_title), c.title.clone()),
+        (t_string!(i18n, metadata_field_artist), c.artist.clone()),
+        (t_string!(i18n, metadata_field_album), c.album.clone()),
+        (t_string!(i18n, metadata_field_year), c.year.map(|y| y.to_string())),
+        (t_string!(i18n, metadata_field_genre), c.genre.clone()),
+        (t_string!(i18n, metadata_field_track_no), c.track_no.map(|n| n.to_string())),
+        (t_string!(i18n, metadata_field_disc_no), c.disc_no.map(|n| n.to_string())),
     ];
     view! {
         <div class="rounded-xl bg-surface-alt p-3 text-sm">

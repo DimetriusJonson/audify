@@ -12,11 +12,13 @@ use crate::components::cover::Cover;
 use crate::components::icons::{IconPencil, IconTrash};
 use crate::components::menu::ActionsMenu;
 use crate::components::ui::Spinner;
+use crate::i18n::{t_string, use_i18n};
 use crate::pages::{PageError, PlayPauseButton, ShuffleButton, id_param};
 use crate::state::{PlayerState, QueueSource, ToastStore};
 
 #[component]
 pub fn PlaylistPage(player: Arc<PlayerState>, toasts: Arc<ToastStore>) -> impl IntoView {
+    let i18n = use_i18n();
     let id = id_param();
 
     let (data, set_data) = signal(Option::<PlaylistDetail>::None);
@@ -95,7 +97,7 @@ pub fn PlaylistPage(player: Arc<PlayerState>, toasts: Arc<ToastStore>) -> impl I
                                     wasm_bindgen_futures::spawn_local(async move {
                                         match api::delete_playlist(playlist_id).await {
                                             Ok(()) => {
-                                                toasts.success("Плейлист удалён");
+                                                toasts.success(t_string!(i18n, playlist_deleted).to_string());
                                                 set_deleted.set(true);
                                             }
                                             Err(err) => toasts.error(err.message()),
@@ -111,7 +113,7 @@ pub fn PlaylistPage(player: Arc<PlayerState>, toasts: Arc<ToastStore>) -> impl I
                                     let reload = reload.clone();
                                     let title = web_sys::window()
                                         .and_then(|w| {
-                                            w.prompt_with_message("Новое название плейлиста").ok()
+                                            w.prompt_with_message(&t_string!(i18n, playlist_new_name_prompt).to_string()).ok()
                                         })
                                         .flatten()
                                         .unwrap_or_default();
@@ -122,7 +124,7 @@ pub fn PlaylistPage(player: Arc<PlayerState>, toasts: Arc<ToastStore>) -> impl I
                                     wasm_bindgen_futures::spawn_local(async move {
                                         match api::update_playlist(playlist_id, Some(&title), None, None).await {
                                             Ok(_) => {
-                                                toasts.success("Плейлист обновлён");
+                                                toasts.success(t_string!(i18n, playlist_updated).to_string());
                                                 reload();
                                             }
                                             Err(err) => toasts.error(err.message()),
@@ -137,6 +139,7 @@ pub fn PlaylistPage(player: Arc<PlayerState>, toasts: Arc<ToastStore>) -> impl I
                             playlist_id: playlist.id,
                             reload: reload.clone(),
                             toasts: toasts.clone(),
+                            i18n,
                         };
 
                         view! {
@@ -149,22 +152,13 @@ pub fn PlaylistPage(player: Arc<PlayerState>, toasts: Arc<ToastStore>) -> impl I
                                 />
                                 <div class="min-w-0">
                                     <p class="text-xs font-semibold uppercase tracking-wide text-ink-muted">
-                                        "Плейлист"
+                                        {t_string!(i18n, nav_playlists)}
                                     </p>
                                     <h1 class="mt-1 text-3xl font-bold text-ink sm:text-4xl">
                                         {playlist.title.clone()}
                                     </h1>
                                     <p class="mt-1 text-sm text-ink-muted">
-                                        {format!(
-                                            "{} {}",
-                                            playlist.track_count,
-                                            crate::pages::artist::plural(
-                                                playlist.track_count,
-                                                "трек",
-                                                "трека",
-                                                "треков"
-                                            )
-                                        )}
+                                        {crate::count_tracks(playlist.track_count as usize, i18n)}
                                     </p>
                                     {playlist.description.as_ref().map(|text| view! {
                                         <div class="mt-3"><DescriptionClamp text=text.clone() /></div>
@@ -182,16 +176,17 @@ pub fn PlaylistPage(player: Arc<PlayerState>, toasts: Arc<ToastStore>) -> impl I
                                         })}
                                         <button
                                             class="inline-flex items-center gap-1.5 rounded-lg border border-line px-3 py-2 text-sm text-ink-muted transition-colors hover:bg-surface-alt hover:text-ink"
-                                            title="Переименовать"
+                                            title=move || t_string!(i18n, playlist_rename).to_string()
                                             on:click=move |_| rename()
                                         >
                                             <IconPencil class="h-4 w-4"/>
-                                            "Изменить"
+                                            {t_string!(i18n, playlist_edit)}
                                         </button>
                                         <ActionsMenu
-                                            confirm_message=format!(
-                                                "Плейлист «{}» будет удалён безвозвратно.",
-                                                playlist.title
+                                            confirm_message=t_string!(
+                                                i18n,
+                                                playlist_delete_msg,
+                                                name = playlist.title.clone()
                                             )
                                             on_delete=Arc::new(remove_playlist)
                                         />
@@ -204,7 +199,7 @@ pub fn PlaylistPage(player: Arc<PlayerState>, toasts: Arc<ToastStore>) -> impl I
                             {if detail.tracks.is_empty() {
                                 view! {
                                     <p class="py-16 text-center text-sm text-ink-muted">
-                                        "Плейлист пуст — добавьте треки через поиск выше."
+                                        {t_string!(i18n, playlist_empty)}
                                     </p>
                                 }
                                     .into_any()
@@ -237,6 +232,7 @@ struct AddTracksForm {
     playlist_id: i64,
     reload: Arc<dyn Fn() + Send + Sync>,
     toasts: Arc<ToastStore>,
+    i18n: leptos_i18n::I18nContext<crate::i18n::Locale>,
 }
 
 impl AddTracksForm {
@@ -265,6 +261,7 @@ impl AddTracksForm {
         let playlist_id = self.playlist_id;
         let reload = self.reload.clone();
         let toasts = self.toasts.clone();
+        let i18n = self.i18n;
 
         view! {
             <div class="mb-6 max-w-xl">
@@ -272,7 +269,7 @@ impl AddTracksForm {
                     <input
                         type="search"
                         class="w-full rounded-lg border border-line bg-surface px-3 py-2 text-sm text-ink placeholder:text-ink-faint focus:outline-2 focus:outline-focus"
-                        placeholder="Найти трек и добавить в плейлист…"
+                        placeholder=move || t_string!(i18n, playlist_search_placeholder).to_string()
                         prop:value=move || query.get()
                         on:input=move |e| set_query.set(event_target_value(&e))
                     />
@@ -280,7 +277,7 @@ impl AddTracksForm {
                 {move || results.get().map(|tracks| {
                     if tracks.is_empty() {
                         return view! {
-                            <p class="mt-2 text-sm text-ink-muted">"Ничего не найдено"</p>
+                            <p class="mt-2 text-sm text-ink-muted">{t_string!(i18n, common_nothing_found)}</p>
                         }
                         .into_any();
                     }
@@ -288,7 +285,7 @@ impl AddTracksForm {
                         <div class="fade-in mt-2 max-h-64 overflow-y-auto rounded-xl border border-line bg-surface py-1 shadow-panel">
                             {tracks
                                 .into_iter()
-                                .map(|t| add_row(playlist_id, reload.clone(), toasts.clone(), t))
+                                .map(|t| add_row(playlist_id, reload.clone(), toasts.clone(), i18n, t))
                                 .collect_view()}
                         </div>
                     }
@@ -303,6 +300,7 @@ fn add_row(
     playlist_id: i64,
     reload: Arc<dyn Fn() + Send + Sync>,
     toasts: Arc<ToastStore>,
+    i18n: leptos_i18n::I18nContext<crate::i18n::Locale>,
     track: TrackView,
 ) -> impl IntoView {
     view! {
@@ -316,7 +314,7 @@ fn add_row(
                 wasm_bindgen_futures::spawn_local(async move {
                     match api::add_playlist_track(playlist_id, track_id).await {
                         Ok(()) => {
-                            toasts.success(format!("«{title}» добавлен в плейлист"));
+                            toasts.success(t_string!(i18n, playlist_track_added, title = title.clone()));
                             reload();
                         }
                         Err(err) => toasts.error(err.message()),
@@ -342,6 +340,7 @@ fn PlaylistTracks(
     reload: Arc<dyn Fn() + Send + Sync>,
     toasts: Arc<ToastStore>,
 ) -> impl IntoView {
+    let i18n = use_i18n();
     let current = player.current();
 
     // Reorder operates on the current order snapshot.
@@ -389,7 +388,7 @@ fn PlaylistTracks(
                     wasm_bindgen_futures::spawn_local(async move {
                         match api::remove_playlist_track(playlist_id, track.id).await {
                             Ok(()) => {
-                                toasts.success("Трек удалён из плейлиста");
+                                toasts.success(t_string!(i18n, playlist_track_removed).to_string());
                                 reload();
                             }
                             Err(err) => toasts.error(err.message()),
@@ -451,7 +450,7 @@ fn PlaylistTracks(
                         <div class="flex items-center justify-end gap-0.5">
                             <button
                                 class="rounded p-1 text-ink-faint hover:bg-surface-alt hover:text-ink disabled:opacity-30"
-                                title="Выше"
+                                title=move || t_string!(i18n, playlist_move_up).to_string()
                                 disabled=index == 0
                                 on:click=move |e| { e.stop_propagation(); up(e); }
                             >
@@ -462,7 +461,7 @@ fn PlaylistTracks(
                             </button>
                             <button
                                 class="rounded p-1 text-ink-faint hover:bg-surface-alt hover:text-ink disabled:opacity-30"
-                                title="Ниже"
+                                title=move || t_string!(i18n, playlist_move_down).to_string()
                                 disabled=index + 1 == tracks.len()
                                 on:click=move |e| { e.stop_propagation(); down(e); }
                             >
@@ -473,7 +472,7 @@ fn PlaylistTracks(
                             </button>
                             <button
                                 class="rounded p-1 text-ink-faint hover:bg-danger-bg hover:text-danger"
-                                title="Убрать из плейлиста"
+                                title=move || t_string!(i18n, playlist_remove).to_string()
                                 on:click=move |e| { e.stop_propagation(); remove(e); }
                             >
                                 <IconTrash class="h-3.5 w-3.5"/>
@@ -493,9 +492,9 @@ fn PlaylistTracks(
                     <thead class="sticky top-0 z-10 bg-surface-alt text-left text-xs uppercase tracking-wide text-ink-muted">
                         <tr>
                             <th class="w-10 px-3 py-2 font-medium">#</th>
-                            <th class="px-3 py-2 font-medium">Название</th>
-                            <th class="hidden px-3 py-2 font-medium md:table-cell">Артист</th>
-                            <th class="px-3 py-2 text-right font-medium">Длительность</th>
+                            <th class="px-3 py-2 font-medium">{move || t_string!(i18n, table_title).to_string()}</th>
+                            <th class="hidden px-3 py-2 font-medium md:table-cell">{move || t_string!(i18n, table_artist).to_string()}</th>
+                            <th class="px-3 py-2 text-right font-medium">{move || t_string!(i18n, table_duration).to_string()}</th>
                             <th class="px-2 py-2"></th>
                         </tr>
                     </thead>

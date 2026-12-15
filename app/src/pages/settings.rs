@@ -11,8 +11,10 @@ use leptos::prelude::*;
 use crate::components::library_settings::LibrarySettingsSection;
 use crate::components::metadata::MetadataSection;
 use crate::components::playback_settings::NormalizationSection;
+use crate::i18n::{t_display, t_string, use_i18n};
 use crate::state::{
-    AnalysisStore, LibraryStore, MetadataStore, PlayerState, StyleStore, ToastStore, UiStyle,
+    style_label, AnalysisStore, LibraryStore, MetadataStore, PlayerState, StyleStore, ToastStore,
+    UiStyle,
 };
 
 /// Вкладки страницы настроек.
@@ -23,12 +25,8 @@ enum SettingsTab {
     Metadata,
 }
 
-/// Подписи вкладок в порядке отображения.
-const TABS: [(SettingsTab, &str); 3] = [
-    (SettingsTab::General, "Общая"),
-    (SettingsTab::Audio, "Звук"),
-    (SettingsTab::Metadata, "Метаданные"),
-];
+/// Вкладки в порядке отображения.
+const TABS: [SettingsTab; 3] = [SettingsTab::General, SettingsTab::Audio, SettingsTab::Metadata];
 
 #[component]
 pub fn SettingsPage(
@@ -39,30 +37,40 @@ pub fn SettingsPage(
     player: Arc<PlayerState>,
     #[allow(unused_variables)] analysis: Arc<AnalysisStore>,
 ) -> impl IntoView {
+    let i18n = use_i18n();
     let (tab, set_tab) = signal(SettingsTab::General);
 
     view! {
         <div class="mx-auto max-w-3xl">
-            <h1 class="mb-6 text-3xl font-bold text-ink">"Настройки"</h1>
+            <h1 class="mb-6 text-3xl font-bold text-ink">
+                {move || t_display!(i18n, settings_title).to_string()}
+            </h1>
 
             <div class="mb-6 flex gap-5 border-b border-line" role="tablist">
                 {TABS
                     .into_iter()
-                    .map(|(value, label)| view! {
-                        <button
-                            class=move || {
-                                if tab.get() == value {
-                                    "-mb-px border-b-2 border-primary pb-3 text-sm font-medium text-ink"
-                                } else {
-                                    "-mb-px border-b-2 border-transparent pb-3 text-sm font-medium text-ink-muted transition-colors hover:text-ink"
+                    .map(|value| {
+                        let label = move || match value {
+                            SettingsTab::General => t_string!(i18n, settings_tab_general),
+                            SettingsTab::Audio => t_string!(i18n, settings_tab_audio),
+                            SettingsTab::Metadata => t_string!(i18n, settings_tab_metadata),
+                        };
+                        view! {
+                            <button
+                                class=move || {
+                                    if tab.get() == value {
+                                        "-mb-px border-b-2 border-primary pb-3 text-sm font-medium text-ink"
+                                    } else {
+                                        "-mb-px border-b-2 border-transparent pb-3 text-sm font-medium text-ink-muted transition-colors hover:text-ink"
+                                    }
                                 }
-                            }
-                            role="tab"
-                            aria-selected=move || tab.get() == value
-                            on:click=move |_| set_tab.set(value)
-                        >
-                            {label}
-                        </button>
+                                role="tab"
+                                aria-selected=move || tab.get() == value
+                                on:click=move |_| set_tab.set(value)
+                            >
+                                {label}
+                            </button>
+                        }
                     })
                     .collect_view()}
             </div>
@@ -96,19 +104,21 @@ pub fn SettingsPage(
 // Секция «Стиль интерфейса»
 // ---------------------------------------------------------------------------
 
-/// Описание варианта стиля: заголовок и подпись под ним.
-const STYLE_OPTIONS: [(UiStyle, &str); 2] = [
-    (UiStyle::Standard, "Янтарные акценты, привычная палитра"),
-    (UiStyle::Neutral, "Спокойный синий вместо янтарного"),
-];
+/// Варианты стиля в порядке отображения; описания берутся из локалей.
+const STYLE_OPTIONS: [UiStyle; 2] = [UiStyle::Standard, UiStyle::Neutral];
 
 #[component]
 fn StyleSection(style: Arc<StyleStore>) -> impl IntoView {
+    let i18n = use_i18n();
     let current = style.style();
 
-    let option = move |value: UiStyle, description: &'static str| {
+    let option = move |value: UiStyle| {
         let style = style.clone();
         let selected = move || current.get() == value;
+        let description = move || match value {
+            UiStyle::Standard => t_string!(i18n, settings_style_standard_hint).to_string(),
+            UiStyle::Neutral => t_string!(i18n, settings_style_neutral_hint).to_string(),
+        };
         view! {
             <button
                 class=move || {
@@ -122,7 +132,7 @@ fn StyleSection(style: Arc<StyleStore>) -> impl IntoView {
                 on:click=move |_| style.set(value)
             >
                 <span class="flex items-center gap-2 text-sm font-medium text-ink">
-                    {value.label()}
+                    {move || style_label(value, i18n)}
                     {move || selected().then(|| view! {
                         <svg class="h-4 w-4 text-primary" viewBox="0 0 24 24" fill="none"
                              stroke="currentColor" stroke-width="2.5" aria-hidden="true">
@@ -137,15 +147,14 @@ fn StyleSection(style: Arc<StyleStore>) -> impl IntoView {
 
     view! {
         <div class="rounded-2xl border border-line bg-surface p-5">
-            <h2 class="text-base font-semibold text-ink">"Стиль интерфейса"</h2>
+            <h2 class="text-base font-semibold text-ink">
+                {move || t_display!(i18n, settings_ui_style).to_string()}
+            </h2>
             <p class="mt-1 text-sm text-ink-muted">
-                "Действует и в светлой, и в тёмной теме."
+                {move || t_display!(i18n, settings_ui_style_hint).to_string()}
             </p>
             <div class="mt-3 grid gap-2 sm:grid-cols-2">
-                {STYLE_OPTIONS
-                    .into_iter()
-                    .map(|(value, description)| option(value, description))
-                    .collect_view()}
+                {STYLE_OPTIONS.into_iter().map(|value| option(value)).collect_view()}
             </div>
         </div>
     }

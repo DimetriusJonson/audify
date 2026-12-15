@@ -10,7 +10,8 @@ use std::sync::Arc;
 use leptos::prelude::*;
 use wasm_bindgen::JsCast;
 
-use crate::state::{PlayerState, NORMALIZE_PREAMP_MAX, NORMALIZE_PREAMP_MIN,
+use crate::i18n::{t_display, t_string, use_i18n};
+use crate::state::{normalize_label, PlayerState, NORMALIZE_PREAMP_MAX, NORMALIZE_PREAMP_MIN,
                     NORMALIZE_TARGET_MAX, NORMALIZE_TARGET_MIN};
 
 /// Reads a numeric value out of a range-input event.
@@ -22,6 +23,7 @@ fn input_value(e: web_sys::Event) -> Option<f64> {
 
 #[component]
 pub fn NormalizationSection(player: Arc<PlayerState>) -> impl IntoView {
+    let i18n = use_i18n();
     let enabled = player.normalize_enabled;
     let target = player.normalize_target_lufs;
     let preamp = player.normalize_preamp_db;
@@ -47,9 +49,9 @@ pub fn NormalizationSection(player: Arc<PlayerState>) -> impl IntoView {
         <div class="rounded-2xl border border-line bg-surface p-5">
             <div class="flex items-center justify-between gap-4">
                 <div>
-                    <h2 class="text-base font-semibold text-ink">"Нормализация громкости"</h2>
+                    <h2 class="text-base font-semibold text-ink">{move || t_display!(i18n, settings_normalize_title).to_string()}</h2>
                     <p class="mt-1 text-sm text-ink-muted">
-                        "Выравнивает громкость треков до целевого уровня — как ReplayGain в VLC. Для треков без анализа громкости усиление не применяется."
+                        {move || t_display!(i18n, settings_normalize_hint).to_string()}
                     </p>
                 </div>
                 <label class="flex shrink-0 cursor-pointer items-center gap-2">
@@ -59,18 +61,18 @@ pub fn NormalizationSection(player: Arc<PlayerState>) -> impl IntoView {
                         prop:checked=move || enabled.get()
                         on:change=move |_| toggle_player.toggle_normalize_enabled()
                     />
-                    <span class="text-sm font-medium text-ink">"Включено"</span>
+                    <span class="text-sm font-medium text-ink">{move || t_display!(i18n, settings_enabled).to_string()}</span>
                 </label>
             </div>
 
             <div class="mt-4 flex flex-col gap-5">
                 <p class="text-xs text-ink-muted">
-                    "Режим выбирается автоматически: по альбому, по плейлисту (включая умные подборки) или по треку — в зависимости от того, что запущено."
+                    {move || t_display!(i18n, settings_normalize_auto_hint).to_string()}
                 </p>
 
                 <div class="flex flex-col gap-1">
                     <div class="flex items-center justify-between">
-                        <span class="text-sm text-ink">"Целевой уровень"</span>
+                        <span class="text-sm text-ink">{move || t_display!(i18n, settings_target_level).to_string()}</span>
                         <span class="text-xs tabular-nums text-ink-muted">
                             {move || format!("{:.1} LUFS", target.get())}
                         </span>
@@ -81,7 +83,7 @@ pub fn NormalizationSection(player: Arc<PlayerState>) -> impl IntoView {
                         min=NORMALIZE_TARGET_MIN
                         max=NORMALIZE_TARGET_MAX
                         step=0.5
-                        aria-label="Целевой уровень громкости"
+                        aria-label=move || t_string!(i18n, settings_target_level_aria).to_string()
                         prop:value=move || target.get()
                         on:input=on_target
                     />
@@ -93,9 +95,9 @@ pub fn NormalizationSection(player: Arc<PlayerState>) -> impl IntoView {
 
                 <div class="flex flex-col gap-1">
                     <div class="flex items-center justify-between">
-                        <span class="text-sm text-ink">"Добавочное усиление"</span>
+                        <span class="text-sm text-ink">{move || t_display!(i18n, settings_preamp).to_string()}</span>
                         <span class="text-xs tabular-nums text-ink-muted">
-                            {move || format!("{:+.1} дБ", preamp.get())}
+                            {move || t_string!(i18n, settings_preamp_value, value = format!("{:+.1}", preamp.get()))}
                         </span>
                     </div>
                     <input
@@ -104,7 +106,7 @@ pub fn NormalizationSection(player: Arc<PlayerState>) -> impl IntoView {
                         min=NORMALIZE_PREAMP_MIN
                         max=NORMALIZE_PREAMP_MAX
                         step=0.5
-                        aria-label="Добавочное усиление нормализации"
+                        aria-label=move || t_string!(i18n, settings_preamp_aria).to_string()
                         prop:value=move || preamp.get()
                         on:input=on_preamp
                     />
@@ -122,9 +124,9 @@ pub fn NormalizationSection(player: Arc<PlayerState>) -> impl IntoView {
                         on:change=move |_| clipping_player.toggle_normalize_avoid_clipping()
                     />
                     <span class="text-sm text-ink">
-                        "Защита от клиппинга"
+                        {move || t_display!(i18n, settings_limiter).to_string()}
                         <span class="block text-xs text-ink-muted">
-                            "Лимитер не даст усиленному треку превысить −1 дБFS."
+                            {move || t_display!(i18n, settings_limiter_hint).to_string()}
                         </span>
                     </span>
                 </label>
@@ -140,6 +142,7 @@ pub fn NormalizationSection(player: Arc<PlayerState>) -> impl IntoView {
 /// towards, and the gain being applied right now.
 #[component]
 fn NormalizationStatus(player: Arc<PlayerState>) -> impl IntoView {
+    let i18n = use_i18n();
     let gain = player.norm_gain_db;
 
     view! {
@@ -151,20 +154,16 @@ fn NormalizationStatus(player: Arc<PlayerState>) -> impl IntoView {
                 let reference = player.normalize_reference_lufs();
                 match gain.get() {
                     Some(db) => match reference {
-                        Some(lufs) => format!(
-                            "{}: опорный уровень {:.1} LUFS — коррекция {:+.1} дБ",
-                            mode.label(),
-                            lufs,
-                            db,
+                        Some(lufs) => t_string!(
+                            i18n,
+                            settings_normalize_status,
+                            mode = normalize_label(mode, i18n),
+                            lufs = format!("{:.1}", lufs),
+                            gain = format!("{:+.1}", db),
                         ),
-                        None => {
-                            "Текущий трек: нет данных анализа громкости — без коррекции".to_string()
-                        }
+                        None => t_string!(i18n, settings_no_loudness_data).to_string(),
                     },
-                    None => {
-                        "Нормализация применится к следующему треку с анализом громкости."
-                            .to_string()
-                    }
+                    None => t_string!(i18n, settings_normalize_next_track).to_string(),
                 }
             }}
         </p>
