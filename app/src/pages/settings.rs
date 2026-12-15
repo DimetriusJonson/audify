@@ -154,7 +154,7 @@ fn StyleSection(style: Arc<StyleStore>) -> impl IntoView {
                 {move || t_display!(i18n, settings_ui_style_hint).to_string()}
             </p>
             <div class="mt-3 grid gap-2 sm:grid-cols-2">
-                {STYLE_OPTIONS.into_iter().map(|value| option(value)).collect_view()}
+                {STYLE_OPTIONS.into_iter().map(option).collect_view()}
             </div>
         </div>
     }

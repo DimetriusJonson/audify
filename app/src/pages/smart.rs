@@ -11,8 +11,9 @@ use crate::api::{self, SmartIndex, SmartPlaylist, SmartTrack, TrackView};
 use crate::components::icons::{IconPause, IconPlay};
 use crate::components::menu::TrackMenu;
 use crate::components::smart::{
-    AnalysisProgress, PresetCard, play_shuffled_smart, play_smart, preset_description,
-    preset_icon, preset_title, secondary_button_class, stored_activity, suggestion_reason,
+    AnalysisProgress, PresetCard, activity_label, play_shuffled_smart, play_smart,
+    preset_description, preset_icon, preset_title, secondary_button_class, stored_activity,
+    suggestion_reason,
 };
 use crate::components::ui::{EmptyState, Spinner};
 use crate::i18n::{t_string, use_i18n};
@@ -21,27 +22,14 @@ use crate::state::{AnalysisStore, PlayerState, QueueSource, ToastStore};
 
 const ACTIVITY_KEY: &str = "audify.smart.activity";
 
-/// Resolves an activity chip's locale key to its label (t_string! requires a
-/// literal key, hence the match).
-fn chip_label(key: &str, i18n: leptos_i18n::I18nContext<crate::i18n::Locale>) -> String {
-    match key {
-        "smart_activity_focus" => t_string!(i18n, smart_activity_focus).to_string(),
-        "smart_activity_workout" => t_string!(i18n, smart_activity_workout).to_string(),
-        "smart_activity_commute" => t_string!(i18n, smart_activity_commute).to_string(),
-        "smart_activity_relax" => t_string!(i18n, smart_activity_relax).to_string(),
-        "smart_activity_party" => t_string!(i18n, smart_activity_party).to_string(),
-        _ => t_string!(i18n, smart_activity_sleep).to_string(),
-    }
-}
-
-/// The activity chips on the index page: label + the preset key it jumps to.
-const ACTIVITY_CHIPS: &[(&str, &str, &str)] = &[
-    ("focus", "smart_activity_focus", "target"),
-    ("workout", "smart_activity_workout", "dumbbell"),
-    ("commute", "smart_activity_commute", "car"),
-    ("relax", "smart_activity_relax", "moon"),
-    ("party", "smart_activity_party", "sparkles"),
-    ("sleep", "smart_activity_sleep", "stars"),
+/// The activity chips on the index page: the backend activity value and its icon.
+const ACTIVITY_CHIPS: &[(&str, &str)] = &[
+    ("focus", "target"),
+    ("workout", "dumbbell"),
+    ("commute", "car"),
+    ("relax", "moon"),
+    ("party", "sparkles"),
+    ("sleep", "stars"),
 ];
 
 fn store_activity(activity: &str) {
@@ -112,8 +100,8 @@ pub fn SmartIndexPage(
                         // Chips занятий: сохраняют выбор и ведут на пресет.
                         let chips: Vec<_> = ACTIVITY_CHIPS
                             .iter()
-                            .map(|(activity, label_key, icon)| {
-                                let (activity, label_key, icon) = (*activity, *label_key, *icon);
+                            .map(|(activity, icon)| {
+                                let (activity, icon) = (*activity, *icon);
                                 let href = format!("/smart/{}", preset_for_activity(activity));
                                 view! {
                                     <A
@@ -122,7 +110,7 @@ pub fn SmartIndexPage(
                                         on:click=move |_| store_activity(activity)
                                     >
                                         <span class="text-primary">{preset_icon(icon, "h-4 w-4")}</span>
-                                        {move || chip_label(label_key, i18n)}
+                                        {move || activity_label(activity, i18n)}
                                     </A>
                                 }
                             })
@@ -371,15 +359,7 @@ pub fn SmartPlaylistPage(
                     "evening" => t_string!(i18n, smart_time_evening).to_string(),
                     _ => t_string!(i18n, smart_time_night).to_string(),
                 };
-                let activity_badge = context.activity.as_ref().map(|a| match a.as_str() {
-                    "focus" => t_string!(i18n, smart_activity_focus).to_string(),
-                    "workout" => t_string!(i18n, smart_activity_workout).to_string(),
-                    "commute" => t_string!(i18n, smart_activity_commute).to_string(),
-                    "relax" => t_string!(i18n, smart_activity_relax).to_string(),
-                    "party" => t_string!(i18n, smart_activity_party).to_string(),
-                    "sleep" => t_string!(i18n, smart_activity_sleep).to_string(),
-                    other => other.to_string(),
-                });
+                let activity_badge = context.activity.as_deref().map(|a| activity_label(a, i18n));
 
                 let rows: Vec<_> = playlist
                     .tracks

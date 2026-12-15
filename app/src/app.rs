@@ -42,10 +42,10 @@ fn LocaleBootstrap() -> impl IntoView {
     let i18n = use_i18n();
     Effect::new(move |_| {
         let saved: String = LocalStorage::get("lang").unwrap_or_default();
-        if let Ok(locale) = saved.parse::<Locale>() {
-            if locale != i18n.get_locale() {
-                i18n.set_locale(locale);
-            }
+        if let Ok(locale) = saved.parse::<Locale>()
+            && locale != i18n.get_locale()
+        {
+            i18n.set_locale(locale);
         }
     });
 }

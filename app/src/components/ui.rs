@@ -79,8 +79,8 @@ pub fn EmptyState(
                     <circle cx="18" cy="16" r="3"/>
                 </svg>
             </div>
-            <p class="text-lg font-medium text-ink">{(title)()}</p>
-            {hint.map(|h| view! { <p class="max-w-md text-sm text-ink-muted">{(h)()}</p> })}
+            <p class="text-lg font-medium text-ink">{move || title()}</p>
+            {hint.map(|h| view! { <p class="max-w-md text-sm text-ink-muted">{move || h()}</p> })}
             {children.map(|c| view! { <div class="mt-2">{c()}</div> })}
         </div>
     }

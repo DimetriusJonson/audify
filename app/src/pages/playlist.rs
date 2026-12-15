@@ -61,6 +61,9 @@ pub fn PlaylistPage(player: Arc<PlayerState>, toasts: Arc<ToastStore>) -> impl I
     view! {
         <div class="fade-in">
             {move || {
+                // Re-render the page body on locale switch: reading the locale
+                // here registers it as a dependency of this dynamic child.
+                let _ = i18n.get_locale();
                 if let Some(err) = error.get() {
                     return view! { <PageError text=err /> }.into_any();
                 }
@@ -113,7 +116,7 @@ pub fn PlaylistPage(player: Arc<PlayerState>, toasts: Arc<ToastStore>) -> impl I
                                     let reload = reload.clone();
                                     let title = web_sys::window()
                                         .and_then(|w| {
-                                            w.prompt_with_message(&t_string!(i18n, playlist_new_name_prompt).to_string()).ok()
+                                            w.prompt_with_message(t_string!(i18n, playlist_new_name_prompt)).ok()
                                         })
                                         .flatten()
                                         .unwrap_or_default();

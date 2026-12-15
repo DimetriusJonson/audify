@@ -49,15 +49,18 @@ pub fn preset_description(key: &str, i18n: I18nContext<Locale>) -> Option<String
     Some(description.to_string())
 }
 
-/// Localized label of an activity chip value (`focus`, `workout`, …).
+/// Localized label of an activity value (`focus`, `workout`, …); unknown
+/// values pass through as-is instead of being mislabeled as «sleep».
 pub fn activity_label(activity: &str, i18n: I18nContext<Locale>) -> String {
     match activity {
+        "wake_up" => t_string!(i18n, smart_activity_wake_up).to_string(),
         "focus" => t_string!(i18n, smart_activity_focus).to_string(),
         "workout" => t_string!(i18n, smart_activity_workout).to_string(),
         "commute" => t_string!(i18n, smart_activity_commute).to_string(),
         "relax" => t_string!(i18n, smart_activity_relax).to_string(),
         "party" => t_string!(i18n, smart_activity_party).to_string(),
-        _ => t_string!(i18n, smart_activity_sleep).to_string(),
+        "sleep" => t_string!(i18n, smart_activity_sleep).to_string(),
+        other => other.to_string(),
     }
 }
 
@@ -66,11 +69,11 @@ pub fn activity_label(activity: &str, i18n: I18nContext<Locale>) -> String {
 /// unknown passes through as-is.
 pub fn suggestion_reason(reason: &str, i18n: I18nContext<Locale>) -> String {
     // «сценарий «{activity}» и время суток»
-    if let Some(rest) = reason.strip_prefix("сценарий «") {
-        if let Some(activity) = rest.split('»').next() {
-            let activity = activity_label(activity, i18n);
-            return t_string!(i18n, smart_reason_activity, activity = activity).to_string();
-        }
+    if let Some(rest) = reason.strip_prefix("сценарий «")
+        && let Some(activity) = rest.split('»').next()
+    {
+        let activity = activity_label(activity, i18n);
+        return t_string!(i18n, smart_reason_activity, activity = activity).to_string();
     }
     if reason == "время суток и твоя история" {
         return t_string!(i18n, smart_reason_history).to_string();
@@ -462,7 +465,8 @@ fn smart_preset_card(
                     <div
                         class="flex aspect-square w-full items-center justify-center rounded-xl text-white shadow-md"
                         style=move || format!("background: {}", gradient)
-                        title=move || tip()                    >
+                        title=tip
+                    >
                         {preset_icon(&icon, "h-24 w-24")}
                     </div>
                 </A>
@@ -622,7 +626,7 @@ pub fn SmartCard(
                 .unwrap_or_else(|| description_fallback.clone())
         },
         smart.icon,
-        || String::new(),
+        String::new,
     )
 }
 

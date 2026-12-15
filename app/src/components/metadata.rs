@@ -453,8 +453,8 @@ fn ToggleRow(
                 on:change=move |e| on_toggle(event_target_checked(&e))
             />
             <span>
-                <span class="block text-sm font-medium text-ink">{(label)()}</span>
-                <span class="block text-xs text-ink-muted">{(hint)()}</span>
+                <span class="block text-sm font-medium text-ink">{move || label()}</span>
+                <span class="block text-xs text-ink-muted">{move || hint()}</span>
             </span>
         </label>
     }
@@ -472,7 +472,7 @@ fn SliderRow(
     view! {
         <div class=if disabled { "opacity-50" } else { "" }>
             <div class="flex items-center justify-between">
-                    <label class="text-sm font-medium text-ink">{(label)()}</label>
+                    <label class="text-sm font-medium text-ink">{move || label()}</label>
                 <span class="text-sm tabular-nums text-ink-muted">{format!("{value:.2}")}</span>
             </div>
             <input

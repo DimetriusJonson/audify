@@ -6,8 +6,17 @@ use std::str::FromStr;
 use gloo_storage::{LocalStorage, Storage};
 use leptos::prelude::*;
 
-use crate::i18n::{Locale, use_i18n};
+use crate::i18n::{t_string, Locale, use_i18n};
 use leptos_i18n::Locale as LocaleTrait;
+
+/// Endonym of a locale: language names are shown in their own language, so
+/// they are not translated.
+fn locale_name(locale: Locale) -> &'static str {
+    match locale {
+        Locale::ru => "Русский",
+        Locale::en => "English",
+    }
+}
 
 #[component]
 pub fn LanguageSelector() -> impl IntoView {
@@ -16,7 +25,7 @@ pub fn LanguageSelector() -> impl IntoView {
     view! {
         <select
             class="h-9 cursor-pointer rounded-lg border border-nav-active bg-transparent px-2 text-sm text-nav-ink nav-ink-dark"
-            aria-label="Language"
+            aria-label=move || t_string!(i18n, common_language).to_string()
             prop:value=move || i18n.get_locale().to_string()
             on:change=move |e| {
                 let lang = event_target_value(&e);
@@ -31,9 +40,9 @@ pub fn LanguageSelector() -> impl IntoView {
             {Locale::get_all()
                 .iter()
                 .map(|locale| {
-                    let code = locale.to_string();
-                    let value = code.clone();
-                    view! { <option value=value>{code}</option> }.into_any()
+                    let locale = *locale;
+                    let value = locale.to_string();
+                    view! { <option value=value>{locale_name(locale)}</option> }.into_any()
                 })
                 .collect_view()}
         </select>
