@@ -19,4 +19,6 @@ pub use manager::AnalysisManager;
 
 /// Bumping this re-queues the whole library for background analysis —
 /// increment whenever feature formulas or thresholds change (plan §6.3).
-pub const ANALYSIS_VERSION: i64 = 2;
+/// v3: whole-track BS.1770 measurement (`integrated_lufs`/`true_peak_dbtp`)
+/// for Spotify-style normalization (doc/spotify-normalization-plan.md).
+pub const ANALYSIS_VERSION: i64 = 3;

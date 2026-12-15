@@ -272,5 +272,9 @@ fn track_view(c: &Candidate) -> TrackView {
         loudness_lufs: c.loudness_lufs,
         sample_peak_dbfs: c.sample_peak_dbfs,
         album_loudness_lufs: c.album_loudness_lufs,
+        integrated_lufs: c.integrated_lufs,
+        true_peak_dbtp: c.true_peak_dbtp,
+        album_integrated_lufs: c.album_integrated_lufs,
+        album_true_peak_dbtp: c.album_true_peak_dbtp,
     }
 }

@@ -105,6 +105,11 @@ pub async fn save_result(
     instrumentalness: f64,
     loudness_lufs: Option<f64>,
     sample_peak_dbfs: Option<f64>,
+    // Whole-track LUFS-I (ITU-R BS.1770) for normalization; `None` when the
+    // signal was silent or the analyzer could not run.
+    integrated_lufs: Option<f64>,
+    // Whole-track true peak in dBTP; `None` for silence or unsupported layouts.
+    true_peak_dbtp: Option<f64>,
     dynamic_range_db: Option<f64>,
     spectral_centroid_hz: f64,
     spectral_flatness: f64,
@@ -122,6 +127,7 @@ pub async fn save_result(
             energy = ?, valence = ?, danceability = ?, acousticness = ?, instrumentalness = ?,
             loudness_lufs = ?, sample_peak_dbfs = ?, dynamic_range_db = ?, spectral_centroid_hz = ?,
             spectral_flatness = ?, onset_rate = ?, duration_analyzed_ms = ?,
+            integrated_lufs = ?, true_peak_dbtp = ?,
             genre_family = ?, mood_tags = ?, activity_tags = ?,
             analyzed_at = ?, updated_at = ?
         WHERE track_id = ? AND locked = 0 AND status = 'running' AND attempts = ?
@@ -145,6 +151,8 @@ pub async fn save_result(
     .bind(spectral_flatness)
     .bind(onset_rate)
     .bind(duration_ms)
+    .bind(integrated_lufs)
+    .bind(true_peak_dbtp)
     .bind(genre_family)
     .bind(mood_tags)
     .bind(activity_tags)
@@ -326,7 +334,8 @@ pub async fn get_features(pool: &DbPool, track_id: i64) -> Result<Option<TrackFe
         SELECT track_id, status, locked, version, bpm, bpm_confidence,
                musical_key, musical_mode, key_confidence, energy, valence,
                danceability, acousticness, instrumentalness, loudness_lufs,
-               sample_peak_dbfs, dynamic_range_db, spectral_centroid_hz, spectral_flatness,
+               sample_peak_dbfs, integrated_lufs, true_peak_dbtp,
+               dynamic_range_db, spectral_centroid_hz, spectral_flatness,
                onset_rate, duration_analyzed_ms, genre_family, mood_tags,
                activity_tags, analyzed_at
         FROM track_analysis

@@ -1,9 +1,9 @@
-//! The «Звук» settings section: volume normalization (ReplayGain-style, plan
-//! `doc/volume-normalization-plan.md`). On/off toggle, target level and preamp
-//! sliders, clipping protection, a live status line for the current track and
-//! a note on how the mode is chosen (plan §10 — it follows what the user
-//! launched, so there is no mode select here). All state lives in
-//! [`PlayerState`]; this component only renders it.
+//! The «Звук» settings section: Spotify-style loudness normalization (ITU-R
+//! BS.1770 / EBU R128, plan `doc/spotify-normalization-plan.md`). On/off
+//! toggle, target level and preamp sliders, true-peak clip protection, a live
+//! status line for the current track, and a note on how the mode is chosen
+//! (plan §5.2 — it follows what the user launched, so there is no mode select
+//! here). All state lives in [`PlayerState`]; this component only renders it.
 
 use std::sync::Arc;
 
@@ -148,10 +148,11 @@ fn NormalizationStatus(player: Arc<PlayerState>) -> impl IntoView {
     view! {
         <p class="text-xs text-ink-muted">
             {move || {
-                // The reads below are what keeps the line in sync with the
-                // current track and the launch context (plan §10).
+                // The reads below keep the line in sync with the current
+                // track and the launch context (plan §5.2).
                 let mode = player.normalize_effective_mode();
                 let reference = player.normalize_reference_lufs();
+                let peak = player.normalize_true_peak_dbtp();
                 match gain.get() {
                     Some(db) => match reference {
                         Some(lufs) => t_string!(
@@ -159,6 +160,7 @@ fn NormalizationStatus(player: Arc<PlayerState>) -> impl IntoView {
                             settings_normalize_status,
                             mode = normalize_label(mode, i18n),
                             lufs = format!("{:.1}", lufs),
+                            tp = peak.map(|v| format!("{:.1}", v)).unwrap_or_else(|| "—".into()),
                             gain = format!("{:+.1}", db),
                         ),
                         None => t_string!(i18n, settings_no_loudness_data).to_string(),

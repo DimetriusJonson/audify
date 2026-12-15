@@ -498,8 +498,33 @@ fn db_to_linear(db: f64) -> f64 {
     10f64.powf(db / 20.0)
 }
 
+/// Sets the normalization gain node's gain, crossfading over
+/// [`NORM_GAIN_RAMP_S`] so changes made during playback (settings, track
+/// switches) do not click. Without an `AudioContext`, or when `smooth` is
+/// false (first samples of a track), the value is set immediately.
+fn set_norm_gain(
+    gain: &web_sys::GainNode,
+    target: f32,
+    smooth: bool,
+    ctx: Option<&web_sys::AudioContext>,
+) {
+    let Some(ctx) = ctx.filter(|_| smooth) else {
+        gain.gain().set_value(target);
+        return;
+    };
+    let param = gain.gain();
+    let now = ctx.current_time();
+    let ramped = param.cancel_scheduled_values(now).is_ok()
+        && param.set_value_at_time(param.value(), now).is_ok()
+        && param.linear_ramp_to_value_at_time(target, now + NORM_GAIN_RAMP_S as f64).is_ok();
+    if !ramped {
+        param.set_value(target);
+    }
+}
+
 // ---------------------------------------------------------------------------
-// Volume normalization (ReplayGain-style, plan `doc/volume-normalization-plan.md`)
+// Volume normalization (Spotify-style, ITU-R BS.1770 / EBU R128, plan
+// `doc/spotify-normalization-plan.md`)
 // ---------------------------------------------------------------------------
 
 const NORMALIZE_ENABLED_KEY: &str = "audify.player.normalize.enabled";
@@ -507,23 +532,28 @@ const NORMALIZE_TARGET_KEY: &str = "audify.player.normalize.target";
 const NORMALIZE_PREAMP_KEY: &str = "audify.player.normalize.preamp";
 const NORMALIZE_AVOID_CLIPPING_KEY: &str = "audify.player.normalize.avoidClipping";
 
-/// The normalization reference level (the ReplayGain «89 dB SPL» analogue).
-pub const NORMALIZE_TARGET_LUFS: f64 = -18.0;
+/// The normalization reference level: Spotify «Normal» (plan §5.3). Users who
+/// persisted an older target keep their value — this only seeds new installs.
+pub const NORMALIZE_TARGET_LUFS: f64 = -14.0;
 /// Slider range for the target level, in LUFS.
 pub const NORMALIZE_TARGET_MIN: f64 = -23.0;
 pub const NORMALIZE_TARGET_MAX: f64 = -14.0;
 /// Slider range for the preamp («коэффициент»), in dB.
 pub const NORMALIZE_PREAMP_MIN: f64 = -12.0;
 pub const NORMALIZE_PREAMP_MAX: f64 = 12.0;
-/// Fuse against extreme computed gains, in dB (plan §"Как это работает").
+/// True-peak ceiling the boost may not cross, in dBTP (plan «Цель»).
+pub const TRUE_PEAK_CEILING_DBTP: f64 = -1.0;
+/// Fuse against extreme computed gains, in dB.
 pub const GAIN_MAX_DB: f64 = 24.0;
 pub const GAIN_MIN_DB: f64 = -24.0;
+/// Crossfade for normalization-gain changes made during playback (plan §6).
+const NORM_GAIN_RAMP_S: f32 = 0.02;
 
 /// Which loudness the correction is computed from. The mode is not a setting:
 /// it follows what the user launched (plan §10).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub enum NormalizeMode {
-    /// The track's own `loudness_lufs`.
+    /// The track's own `integrated_lufs`.
     #[default]
     Track,
     /// The album's mean — the same correction for every track of an album.
@@ -552,14 +582,14 @@ pub fn effective_mode(source: &QueueSource) -> NormalizeMode {
     }
 }
 
-/// The mean measured loudness of a queue (plan §10.2) — the reference for
-/// playlist and smart-playlist normalization. Only measured tracks count; an
-/// empty or fully unmeasured queue is `None`, and the caller falls back to the
-/// track's own level.
+/// The mean measured loudness of a queue (plan §5.2). Only tracks with a
+/// whole-track measurement (`integrated_lufs`) count; an empty or fully
+/// unmeasured queue is `None`, and the caller falls back to the track's own
+/// level. The old windowed `loudness_lufs` deliberately does not mix in.
 pub fn queue_loudness_lufs(tracks: &[TrackView]) -> Option<f64> {
     let values: Vec<f64> = tracks
         .iter()
-        .filter_map(|t| t.loudness_lufs)
+        .filter_map(|t| t.integrated_lufs)
         .filter(|v| v.is_finite())
         .collect();
     if values.is_empty() {
@@ -594,17 +624,10 @@ fn parse_normalize_preamp(raw: &str) -> Option<f64> {
     v.is_finite().then(|| clamp_normalize_preamp(v))
 }
 
-/// The normalization gain (in dB) for one track, or `None` when the track has
-/// no measured loudness — the player then leaves it untouched.
-///
-/// `gain = target − track + preamp`, fused to ±`GAIN_MAX_DB`. When a measured
-/// sample peak is supplied (phase 2), the boost is additionally capped so the
-/// peak stays at or below −1 dBFS; the limiter in the audio graph remains the
-/// final safety net. Pure so it can be unit-tested without a browser.
-/// The loudness the normalization corrects *towards* (plan §10): the album
+/// The loudness the normalization corrects *towards* (plan §5.2): the album
 /// mean, the queue mean (playlists and smart playlists), or the track itself —
-/// each falling back to the next measured level when it is missing. Pure and
-/// unit-testable.
+/// each falling back to the next measured level when it is missing. All inputs
+/// are whole-track `integrated_lufs` values. Pure and unit-testable.
 pub fn reference_lufs(
     mode: NormalizeMode,
     track_lufs: Option<f64>,
@@ -618,19 +641,44 @@ pub fn reference_lufs(
     }
 }
 
-pub fn normalize_gain_db(
+/// The linear normalization gain (in dB) for one track, or `None` when the
+/// track has no measured loudness — the player then leaves it untouched.
+///
+/// Spotify «Normal» maths (plan §5.1): `raw = target − reference + preamp`;
+/// a loud track (`raw ≤ 0`) is attenuated in full, while a quiet track's boost
+/// is capped at the headroom to [`TRUE_PEAK_CEILING_DBTP`] when clip
+/// protection is on (`min(raw, −1 − true_peak_dbtp)`). An unknown true peak
+/// blocks the boost entirely rather than risking clipping; the result is fused
+/// to ±`GAIN_MAX_DB`. Pure so it can be unit-tested without a browser.
+pub fn spotify_gain_db(
     target_lufs: f64,
-    track_lufs: Option<f64>,
+    reference_lufs: Option<f64>,
     preamp_db: f64,
-    peak_dbfs: Option<f64>,
+    true_peak_dbtp: Option<f64>,
+    avoid_clipping: bool,
 ) -> Option<f64> {
-    let track_lufs = track_lufs.filter(|v| v.is_finite())?;
-    let target = if target_lufs.is_finite() { target_lufs } else { 0.0 };
+    let reference = reference_lufs.filter(|v| v.is_finite())?;
+    let target = if target_lufs.is_finite() { target_lufs } else { NORMALIZE_TARGET_LUFS };
     let preamp = if preamp_db.is_finite() { preamp_db } else { 0.0 };
-    let gain = target - track_lufs + preamp;
-    let gain = match peak_dbfs.filter(|v| v.is_finite()) {
-        Some(peak) => gain.min(-1.0 - peak),
-        None => gain,
+
+    let raw = target - reference + preamp;
+    let gain = if raw > 0.0 {
+        if avoid_clipping {
+            let headroom = true_peak_dbtp
+                .filter(|v| v.is_finite())
+                .map(|tp| TRUE_PEAK_CEILING_DBTP - tp);
+            match headroom {
+                // No measured true peak — do not risk the boost (plan §5.1).
+                None => 0.0,
+                // Already above the ceiling: no boost, but never attenuate here.
+                Some(h) => raw.min(h.max(0.0)),
+            }
+        } else {
+            raw
+        }
+    } else {
+        // Louder than the target: attenuate in full, the ceiling is irrelevant.
+        raw
     };
     Some(gain.clamp(GAIN_MIN_DB, GAIN_MAX_DB))
 }
@@ -659,9 +707,9 @@ pub struct PlayerState {
     pub eq_preset: RwSignal<String>,
     pub eq_preamp_db: RwSignal<f64>,
     pub eq_gains_db: RwSignal<[f64; 10]>,
-    /// Volume normalization (plan `doc/volume-normalization-plan.md`): off by
-    /// default; when on, every track is corrected towards the target level
-    /// using its measured `loudness_lufs`.
+    /// Volume normalization (plan `doc/spotify-normalization-plan.md`): off
+    /// by default; when on, every track is corrected towards the target level
+    /// using its whole-track `integrated_lufs` measurement.
     pub normalize_enabled: RwSignal<bool>,
     pub normalize_target_lufs: RwSignal<f64>,
     pub normalize_preamp_db: RwSignal<f64>,
@@ -1359,13 +1407,13 @@ impl PlayerState {
         effective_mode(&self.context_source.get())
     }
 
-    /// The loudness the current track is corrected towards (plan §10.4): the
+    /// The loudness the current track is corrected towards (plan §5.2): the
     /// album mean, the queue mean, or the track's own level. For the settings
     /// status line; `None` when nothing has been measured yet.
     pub fn normalize_reference_lufs(&self) -> Option<f64> {
         let track = self.current().get();
         let (track_lufs, album_lufs) = match &track {
-            Some(t) => (t.loudness_lufs, t.album_loudness_lufs),
+            Some(t) => (t.integrated_lufs, t.album_integrated_lufs),
             None => (None, None),
         };
         reference_lufs(
@@ -1374,6 +1422,19 @@ impl PlayerState {
             album_lufs,
             queue_loudness_lufs(&self.original_queue.get()),
         )
+    }
+
+    /// The true-peak ceiling the current track is bounded by, in dBTP (plan
+    /// §5.2): the album maximum in album mode so one correction never clips a
+    /// louder track. `None` when the peak is unknown — the boost is then
+    /// withheld entirely.
+    pub fn normalize_true_peak_dbtp(&self) -> Option<f64> {
+        let track = self.current().get();
+        let t = track.as_ref()?;
+        match self.normalize_effective_mode() {
+            NormalizeMode::Album => t.album_true_peak_dbtp.or(t.true_peak_dbtp),
+            NormalizeMode::Track | NormalizeMode::Playlist => t.true_peak_dbtp,
+        }
     }
 
     /// Builds the Web Audio graph on a playback gesture / setting change when
@@ -1415,7 +1476,8 @@ impl PlayerState {
         let Ok(limiter) = ctx.create_dynamics_compressor() else {
             return;
         };
-        // Start with a neutral limiter; `apply_normalization` arms it.
+        // Neutral limiter: normalization here is a bounded linear gain in
+        // dBTP (plan §6); the node is kept for the future Loud profile.
         limiter.threshold().set_value(0.0);
         limiter.knee().set_value(0.0);
         limiter.ratio().set_value(1.0);
@@ -1499,15 +1561,29 @@ impl PlayerState {
         }
     }
 
-    /// Pushes the normalization state into the graph. Off, without analysis,
-    /// or without a graph means neutral: gain 1.0 and a neutral limiter.
-    ///
-    /// The mode follows the launch context (plan §10): the album mean, the
-    /// queue mean (playlists and smart playlists), or the track itself, each
-    /// falling back to the next measured level. The measured sample peak caps
-    /// the boost while clip protection is on (plan §6); the limiter stays armed
-    /// as the final backstop.
+    /// Pushes the normalization state into the graph, crossfading the gain so
+    /// live changes (settings, track switches) do not click.
     fn apply_normalization(&self) {
+        self.push_normalization(true);
+    }
+
+    /// Same, but hard: the gain must be exact before the first samples of a
+    /// track reach the speakers (`load_and_play`).
+    fn apply_normalization_immediate(&self) {
+        self.push_normalization(false);
+    }
+
+    /// Pushes the normalization state into the graph. Off, without analysis,
+    /// or without a graph means neutral: gain 1.0.
+    ///
+    /// The mode follows the launch context (plan §5.2): the album mean, the
+    /// queue mean (playlists and smart playlists), or the track itself, each
+    /// falling back to the next measured level. While clip protection is on,
+    /// the measured true peak caps the boost (album mode uses the album
+    /// maximum so one correction never clips a single loud track). The
+    /// limiter node stays neutral in this mode — the boost is already bounded
+    /// in dBTP; it is reserved for the future Loud profile (plan §8.2).
+    fn push_normalization(&self, smooth: bool) {
         let Some(gain_node) = self.norm_gain.get() else {
             self.norm_gain_db.set(None);
             return;
@@ -1522,27 +1598,29 @@ impl PlayerState {
             .and_then(|track| {
                 let lufs = reference_lufs(
                     mode,
-                    track.loudness_lufs,
-                    track.album_loudness_lufs,
+                    track.integrated_lufs,
+                    track.album_integrated_lufs,
                     queue_lufs,
                 );
-                normalize_gain_db(
+                // Album mode shares the loudest track's peak as the ceiling so
+                // one correction cannot clip any track of the album (plan §5.2).
+                let peak = match mode {
+                    NormalizeMode::Album => {
+                        track.album_true_peak_dbtp.or(track.true_peak_dbtp)
+                    }
+                    NormalizeMode::Track | NormalizeMode::Playlist => track.true_peak_dbtp,
+                };
+                spotify_gain_db(
                     self.normalize_target_lufs.get_untracked(),
                     lufs,
                     self.normalize_preamp_db.get_untracked(),
-                    if avoid_clipping { track.sample_peak_dbfs } else { None },
+                    if avoid_clipping { peak } else { None },
+                    avoid_clipping,
                 )
             });
-        gain_node.gain().set_value(gain_db.map_or(1.0, db_to_linear) as f32);
-
-        if let Some(limiter) = self.norm_limiter.get() {
-            let armed = enabled && self.normalize_avoid_clipping.get_untracked();
-            limiter.threshold().set_value(if armed { -1.0 } else { 0.0 });
-            limiter.knee().set_value(0.0);
-            limiter.ratio().set_value(if armed { 20.0 } else { 1.0 });
-            limiter.attack().set_value(0.003);
-            limiter.release().set_value(0.25);
-        }
+        let target = gain_db.map_or(1.0, db_to_linear) as f32;
+        let ctx: Option<&web_sys::AudioContext> = self.audio_ctx.get().map(|w| &**w);
+        set_norm_gain(gain_node, target, smooth, ctx);
         self.norm_gain_db.set(gain_db);
     }
 
@@ -1579,7 +1657,7 @@ impl PlayerState {
         self.ensure_graph_if_enabled();
         // The gain must be correct before the first samples play: the
         // deferred effect on `current()` may not have run yet.
-        self.apply_normalization();
+        self.apply_normalization_immediate();
         self.resume_audio_ctx();
         self.play_promise_with(audio.play(), move || {
             // Every start of playback is reported — including a replay of a
@@ -2592,48 +2670,85 @@ mod normalize_tests {
 
     #[test]
     fn quiet_track_is_boosted_loud_track_is_cut() {
-        // Quiet track: -25 LUFS → target -18 needs +7 dB.
-        assert_eq!(normalize_gain_db(-18.0, Some(-25.0), 0.0, None), Some(7.0));
-        // Loud track: -10 LUFS → target -18 needs -8 dB.
-        assert_eq!(normalize_gain_db(-18.0, Some(-10.0), 0.0, None), Some(-8.0));
+        // Quiet track: -25 LUFS → -14 target needs +11 dB (TP has headroom).
+        assert_eq!(
+            spotify_gain_db(-14.0, Some(-25.0), 0.0, Some(-20.0), true),
+            Some(11.0)
+        );
+        // Loud track: -10 LUFS → -8 dB, applied in full.
+        assert_eq!(spotify_gain_db(-14.0, Some(-10.0), 0.0, Some(-6.0), true), Some(-4.0));
         // Already on target: untouched.
-        assert_eq!(normalize_gain_db(-18.0, Some(-18.0), 0.0, None), Some(0.0));
+        assert_eq!(spotify_gain_db(-14.0, Some(-14.0), 0.0, None, true), Some(0.0));
     }
 
     #[test]
-    fn preamp_shifts_the_gain() {
-        assert_eq!(normalize_gain_db(-18.0, Some(-25.0), 3.0, None), Some(10.0));
-        assert_eq!(normalize_gain_db(-18.0, Some(-25.0), -3.0, None), Some(4.0));
+    fn loud_track_ignores_the_ceiling() {
+        // A negative correction is never capped by the true peak: TP above
+        // the ceiling only blocks *boosts* (plan §5.1).
+        assert_eq!(spotify_gain_db(-14.0, Some(-2.0), 0.0, Some(3.0), true), Some(-12.0));
+        assert_eq!(spotify_gain_db(-14.0, Some(-30.0), 0.0, Some(3.0), true), Some(0.0));
+    }
+
+    #[test]
+    fn true_peak_caps_the_boost() {
+        // -25 LUFS wants +11, but TP -6 leaves only +5 dB of headroom.
+        assert_eq!(
+            spotify_gain_db(-14.0, Some(-25.0), 0.0, Some(-6.0), true),
+            Some(TRUE_PEAK_CEILING_DBTP - -6.0)
+        );
+        // TP already above the ceiling: no boost at all — and no negative gain.
+        assert_eq!(spotify_gain_db(-14.0, Some(-25.0), 0.0, Some(0.5), true), Some(0.0));
+    }
+
+    #[test]
+    fn unknown_true_peak_blocks_the_boost_but_not_the_cut() {
+        assert_eq!(spotify_gain_db(-14.0, Some(-25.0), 0.0, None, true), Some(0.0));
+        assert_eq!(spotify_gain_db(-14.0, Some(-5.0), 0.0, None, true), Some(-9.0));
+    }
+
+    #[test]
+    fn preamp_shifts_the_gain_and_is_capped_after_itself() {
+        // Positive preamp is part of `raw`, so it also eats into the ceiling.
+        assert_eq!(
+            spotify_gain_db(-14.0, Some(-25.0), 3.0, Some(-6.0), true),
+            Some(TRUE_PEAK_CEILING_DBTP - -6.0)
+        );
+        assert_eq!(spotify_gain_db(-14.0, Some(-25.0), 3.0, Some(-1.0), true), Some(0.0));
+        // Negative preamp shifts a cut down as well.
+        assert_eq!(spotify_gain_db(-14.0, Some(-10.0), -3.0, None, true), Some(-7.0));
+    }
+
+    #[test]
+    fn clip_protection_off_boosts_freely() {
+        assert_eq!(spotify_gain_db(-14.0, Some(-25.0), 0.0, Some(-20.0), false), Some(11.0));
+        assert_eq!(spotify_gain_db(-14.0, Some(-25.0), 0.0, None, false), Some(11.0));
     }
 
     #[test]
     fn missing_or_non_finite_analysis_is_neutral() {
-        assert_eq!(normalize_gain_db(-18.0, None, 0.0, None), None);
-        assert_eq!(normalize_gain_db(-18.0, Some(f64::NAN), 0.0, None), None);
-        assert_eq!(normalize_gain_db(-18.0, Some(f64::INFINITY), 0.0, None), None);
+        assert_eq!(spotify_gain_db(-14.0, None, 0.0, None, true), None);
+        assert_eq!(spotify_gain_db(-14.0, Some(f64::NAN), 0.0, None, true), None);
+        assert_eq!(spotify_gain_db(-14.0, Some(f64::INFINITY), 0.0, None, true), None);
     }
 
     #[test]
     fn gain_is_fused_to_plus_minus_24_db() {
         // A 100 LU below target would ask for +86 dB — the fuse caps it.
-        assert_eq!(normalize_gain_db(-18.0, Some(-100.0), 0.0, None), Some(GAIN_MAX_DB));
-        assert_eq!(normalize_gain_db(-18.0, Some(100.0), 0.0, None), Some(GAIN_MIN_DB));
+        assert_eq!(
+            spotify_gain_db(-14.0, Some(-100.0), 0.0, Some(20.0), false),
+            Some(GAIN_MAX_DB)
+        );
+        assert_eq!(spotify_gain_db(-14.0, Some(100.0), 0.0, None, true), Some(GAIN_MIN_DB));
     }
 
     #[test]
-    fn peak_caps_only_the_boost() {
-        // Peak -3 dBFS: the boost is capped at -1 - (-3) = +2 dB…
-        assert_eq!(normalize_gain_db(-18.0, Some(-30.0), 0.0, Some(-3.0)), Some(2.0));
-        // …while cuts stay untouched: -18 - (-5) = -13, below the +2 cap.
-        assert_eq!(normalize_gain_db(-18.0, Some(-5.0), 0.0, Some(-3.0)), Some(-13.0));
-        // A peak at 0 dBFS caps the gain at -1 dBFS.
-        assert_eq!(normalize_gain_db(-18.0, Some(-30.0), 0.0, Some(0.0)), Some(-1.0));
-    }
-
-    #[test]
-    fn non_finite_target_and_preamp_are_treated_as_neutral() {
-        // NaN target/preamp fall back to 0: 0 - (-25) = +25, fused to +24.
-        assert_eq!(normalize_gain_db(f64::NAN, Some(-25.0), f64::NAN, None), Some(GAIN_MAX_DB));
+    fn non_finite_target_and_preamp_fall_back_to_defaults() {
+        // NaN target → -14; NaN preamp → 0; unknown TP blocks the boost.
+        assert_eq!(spotify_gain_db(f64::NAN, Some(-25.0), f64::NAN, None, true), Some(0.0));
+        assert_eq!(
+            spotify_gain_db(f64::NAN, Some(-25.0), f64::NAN, Some(-2.0), true),
+            Some(TRUE_PEAK_CEILING_DBTP - -2.0)
+        );
     }
 
     #[test]
@@ -2650,7 +2765,7 @@ mod normalize_tests {
         assert_eq!(parse_normalize_target("-16.5"), Some(-16.5));
     }
 
-    /// A minimal `TrackView` with only the measured loudness set.
+    /// A minimal `TrackView` with only the whole-track measurement set.
     fn view(loudness: Option<f64>) -> TrackView {
         TrackView {
             id: 1,
@@ -2668,12 +2783,16 @@ mod normalize_tests {
             loudness_lufs: loudness,
             sample_peak_dbfs: None,
             album_loudness_lufs: None,
+            integrated_lufs: loudness,
+            true_peak_dbtp: None,
+            album_integrated_lufs: None,
+            album_true_peak_dbtp: None,
         }
     }
 
     #[test]
     fn effective_mode_follows_the_launch_context() {
-        // Plan §10: the mode is derived from what the user launched.
+        // Plan §5.2: the mode is derived from what the user launched.
         assert_eq!(effective_mode(&QueueSource::Album(7)), NormalizeMode::Album);
         assert_eq!(effective_mode(&QueueSource::Playlist(7)), NormalizeMode::Playlist);
         assert_eq!(effective_mode(&QueueSource::Smart("recent".into())), NormalizeMode::Playlist);
@@ -2709,7 +2828,7 @@ mod normalize_tests {
             reference_lufs(NormalizeMode::Album, Some(-12.0), Some(-9.5), None),
             Some(-9.5)
         );
-        // …then the queue mean when the album is unanalyzed, then the track.
+        // …then the queue mean when the album is unmeasured, then the track.
         assert_eq!(
             reference_lufs(NormalizeMode::Album, None, None, Some(-17.0)),
             Some(-17.0)
@@ -2740,9 +2859,9 @@ mod normalize_tests {
         // Track at -20 LUFS inside a -25 LUFS album: album mode corrects the
         // album's offset, not the track's own deviation.
         let lufs = reference_lufs(NormalizeMode::Album, Some(-20.0), Some(-25.0), None);
-        assert_eq!(normalize_gain_db(-18.0, lufs, 0.0, None), Some(7.0));
+        assert_eq!(spotify_gain_db(-14.0, lufs, 0.0, Some(-20.0), true), Some(11.0));
         // Playlist mode drives the same formula from the queue mean.
         let lufs = reference_lufs(NormalizeMode::Playlist, Some(-20.0), None, Some(-25.0));
-        assert_eq!(normalize_gain_db(-18.0, lufs, 0.0, None), Some(7.0));
+        assert_eq!(spotify_gain_db(-14.0, lufs, 0.0, Some(-20.0), true), Some(11.0));
     }
 }

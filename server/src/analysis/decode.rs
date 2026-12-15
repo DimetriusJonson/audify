@@ -1,14 +1,16 @@
-//! Decoding an audio file into a mono float fragment for the DSP features.
+//! Decoding an audio file: one streaming pass over the whole file feeds both
+//! the ITU-R BS.1770 / EBU R128 normalization measurement (`doc/spotify-
+//! normalization-plan.md` §3) and the existing mono 22.05 kHz DSP fragment.
 //!
-//! Only the codecs the importer itself accepts are decoded (symphonia, no
-//! ffmpeg). A fragment — not the whole file — is analysed: for tracks longer
-//! than [`ANALYZE_WINDOW_S`] the decoder drops the first ~17.5% of packets
-//! (lead-in silence, intros) and stops after the window, which keeps CPU and
-//! memory bounded.
+//! The normalization measurement sees the *whole* track on the original
+//! channels and sample rate — no lead-in skip, no downmix, no resampling.
+//! The DSP fragment keeps the old bounded behaviour (120 s window after a
+//! ~17.5% lead-in skip), so PCM never accumulates in RAM beyond one window.
 
 use std::fs::File;
 use std::path::Path;
 
+use ebur128::{EbuR128, Mode};
 use symphonia::core::audio::{Audio, GenericAudioBufferRef};
 use symphonia::core::codecs::audio::AudioDecoderOptions;
 use symphonia::core::errors::Error as SymError;
@@ -20,7 +22,7 @@ use symphonia::core::meta::MetadataOptions;
 
 use crate::error::AppError;
 
-/// Longest stretch of audio analysed per track.
+/// Longest stretch of audio analysed per track (DSP fragment only).
 pub const ANALYZE_WINDOW_S: u64 = 120;
 /// The plan asks for a 15–20% lead-in skip; 17.5% is the middle of that band.
 const SKIP_PERMILLE: u64 = 175;
@@ -28,15 +30,34 @@ const SKIP_PERMILLE: u64 = 175;
 /// Target sample rate after resampling; all downstream DSP assumes it.
 pub const DSP_RATE: u32 = 22050;
 
-/// Decoded audio ready for feature extraction.
+/// Whole-track loudness measurement per ITU-R BS.1770 / EBU R128. Both
+/// fields stay `None` when the analyzer could not run (unsupported layout
+/// or rate) or the signal was silent — the player then leaves the track
+/// untouched instead of guessing.
+#[derive(Debug, Clone, Copy, Default)]
+pub struct NormalizationMeasurement {
+    /// Integrated loudness (LUFS-I) of the whole track.
+    pub integrated_lufs: Option<f64>,
+    /// Maximum true peak of the whole track in dBTP (4x oversampled).
+    pub true_peak_dbtp: Option<f64>,
+}
+
+/// Mono float fragment for the DSP features.
 pub struct DecodedAudio {
     /// Mono samples at [`DSP_RATE`].
     pub samples: Vec<f32>,
     pub channels: u16,
-    /// Sample rate of `samples` (always [`DSP_RATE`]).
     pub sample_rate: u32,
     /// Length of the analysed window in milliseconds.
     pub duration_ms: i64,
+}
+
+/// The two products of one streaming decode pass.
+pub struct DecodedAnalysis {
+    /// Bounded window for `features::extract` (old semantics, unchanged).
+    pub fragment: DecodedAudio,
+    /// Whole-track BS.1770 measurement.
+    pub normalization: NormalizationMeasurement,
 }
 
 /// Containers symphonia 0.6 (with the workspace feature set) cannot decode —
@@ -48,9 +69,11 @@ pub fn codec_is_unsupported(path: &Path) -> bool {
     )
 }
 
-/// Opens `path`, decodes up to one analysis window and returns mono 22.05 kHz
-/// samples. `Ok(None)` means the file produced no audible samples at all.
-pub fn decode_fragment(path: &Path) -> Result<Option<DecodedAudio>, AppError> {
+/// Opens `path` and decodes the *whole* file in one pass: every packet goes
+/// into the BS.1770 analyzer on its original channels/rate, while the mono
+/// DSP fragment is assembled as before (lead-in skip + 120 s window).
+/// `Ok(None)` means the file produced no samples at all.
+pub fn decode_analysis(path: &Path) -> Result<Option<DecodedAnalysis>, AppError> {
     let file =
         File::open(path).map_err(|e| AppError::Analysis(format!("{}: {e}", path.display())))?;
     let mss = MediaSourceStream::new(Box::new(file), Default::default());
@@ -87,6 +110,22 @@ pub fn decode_fragment(path: &Path) -> Result<Option<DecodedAudio>, AppError> {
         .make_audio_decoder(&audio_params, &AudioDecoderOptions::default())
         .map_err(|e| AppError::Analysis(format!("decoder: {e}")))?;
 
+    // BS.1770 analyzer on the original layout. Only mono/stereo layouts are
+    // measured for now (plan §3.1: exotic layouts stay NULL rather than risk
+    // a wrong channel order); analyzer/rate failures degrade the same way —
+    // the DSP fragment is still built, normalization fields stay `None`.
+    let mut ebu = if (1..=2).contains(&channels) {
+        match EbuR128::new(u32::from(channels), sample_rate, Mode::I | Mode::TRUE_PEAK) {
+            Ok(ebu) => Some(ebu),
+            Err(err) => {
+                tracing::debug!("ebur128 init failed ({err}), normalization unavailable");
+                None
+            }
+        }
+    } else {
+        None
+    };
+
     let window_frames = (ANALYZE_WINDOW_S * u64::from(sample_rate)) as usize;
     // Container duration (when known) → total sample count at the source rate.
     let total_samples = track.duration.zip(track.time_base).map(|(d, tb)| {
@@ -96,6 +135,7 @@ pub fn decode_fragment(path: &Path) -> Result<Option<DecodedAudio>, AppError> {
     let mut raw: Vec<f32> = Vec::new();
     let mut skipped = 0usize;
     let mut interleaved: Vec<f32> = Vec::new();
+    let mut saw_audio = false;
 
     'demux: loop {
         let packet = match format.next_packet() {
@@ -158,9 +198,23 @@ pub fn decode_fragment(path: &Path) -> Result<Option<DecodedAudio>, AppError> {
             }
         }
         let frames = interleaved.len() / usize::from(channels.max(1));
+        if frames == 0 {
+            continue 'demux;
+        }
+        saw_audio = true;
+
+        // The measurement happens BEFORE any skip/downmix/resampling: BS.1770
+        // is defined on the raw signal. A measurement error never fails the
+        // analysis — the normalization fields just stay `None`.
+        // Analyzer broke mid-stream (rate/channel mismatch, allocation) —
+        // drop the measurement; the DSP fragment keeps working.
+        if ebu.as_mut().is_some_and(|e| e.add_frames_f32(&interleaved).is_err()) {
+            ebu = None;
+        }
+
         let mut mono = downmix(&interleaved, usize::from(channels.max(1)), frames);
 
-        // Drop the lead-in before the window starts.
+        // Drop the lead-in before the DSP window starts.
         if skipped < skip_frames {
             let take = (skip_frames - skipped).min(mono.len());
             mono.drain(..take);
@@ -169,24 +223,48 @@ pub fn decode_fragment(path: &Path) -> Result<Option<DecodedAudio>, AppError> {
                 continue 'demux;
             }
         }
+        // Keep feeding until the window is full, then stop accumulating —
+        // but the demux loop runs to the end of the file either way.
         let room = window_frames.saturating_sub(raw.len());
         raw.extend_from_slice(&mono[..room.min(mono.len())]);
-
-        if raw.len() >= window_frames {
-            break;
-        }
     }
 
-    if raw.is_empty() {
+    if !saw_audio || raw.is_empty() {
         return Ok(None);
     }
 
+    let normalization = finish_measurement(ebu.as_ref());
+
     // Resample to DSP_RATE when needed (rubato, polynomial interpolation).
     let samples =
-        if sample_rate == DSP_RATE { raw } else { resample_mono(&raw, sample_rate, DSP_RATE)? };
+        if sample_rate == DSP_RATE { raw } else { resample_mono(&raw, sample_rate)? };
 
     let duration_ms = (samples.len() as i64 * 1000) / i64::from(DSP_RATE);
-    Ok(Some(DecodedAudio { samples, channels, sample_rate: DSP_RATE, duration_ms }))
+    Ok(Some(DecodedAnalysis {
+        fragment: DecodedAudio { samples, channels, sample_rate: DSP_RATE, duration_ms },
+        normalization,
+    }))
+}
+
+/// Turns the finished analyzer state into stored values. Silence (or a track
+/// below the BS.1770 gating threshold) yields `None`s: the player leaves such
+/// tracks untouched instead of normalizing them into the floor.
+fn finish_measurement(ebu: Option<&EbuR128>) -> NormalizationMeasurement {
+    let Some(ebu) = ebu else {
+        return NormalizationMeasurement::default();
+    };
+    let integrated_lufs = ebu
+        .loudness_global()
+        .ok()
+        .filter(|v| v.is_finite() && *v > -69.5);
+    // true_peak() returns a linear amplitude; convert to dBTP and treat
+    // digital silence as `None` rather than −120 dB (plan §1).
+    let max_tp = (0..ebu.channels())
+        .filter_map(|ch| ebu.true_peak(ch).ok())
+        .fold(0.0_f64, f64::max);
+    let true_peak_dbtp =
+        if max_tp > 1e-12 { Some(20.0 * max_tp.log10()) } else { None };
+    NormalizationMeasurement { integrated_lufs, true_peak_dbtp }
 }
 
 /// How many source-rate frames to drop before analysing: ~17.5% of the track,
@@ -204,12 +282,16 @@ fn skip_frame_count(sample_rate: u32, total_samples: Option<u64>) -> usize {
     skip.min(total.saturating_sub(window / 2)) as usize
 }
 
-/// Averages channels down to mono. `buf` is interleaved.
-fn downmix(buf: &[f32], channels: usize, frames: usize) -> Vec<f32> {
-    crate::audio::pcm::downmix(buf, channels, frames)
+/// A resample of the raw mono window down to [`DSP_RATE`].
+fn resample_mono(samples: &[f32], from: u32) -> Result<Vec<f32>, AppError> {
+    if from == DSP_RATE {
+        return Ok(samples.to_vec());
+    }
+    crate::audio::pcm::resample_mono(samples, from, DSP_RATE).map_err(AppError::Analysis)
 }
 
-/// Mono resample through rubato's polynomial `Async` resampler.
-fn resample_mono(samples: &[f32], from: u32, to: u32) -> Result<Vec<f32>, AppError> {
-    crate::audio::pcm::resample_mono(samples, from, to).map_err(AppError::Analysis)
+/// Downmix to mono for the DSP fragment (the ebur128 measurement already saw
+/// the untouched interleaved signal).
+fn downmix(buf: &[f32], channels: usize, frames: usize) -> Vec<f32> {
+    crate::audio::pcm::downmix(buf, channels, frames)
 }

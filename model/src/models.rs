@@ -188,6 +188,27 @@ pub struct TrackView {
     /// without a finished analysis, or single-track rows.
     #[serde(default)]
     pub album_loudness_lufs: Option<f64>,
+    /// Integrated loudness (LUFS-I) of the *whole* track, measured per
+    /// ITU-R BS.1770 / EBU R128 on the original channels and sample rate
+    /// (`doc/spotify-normalization-plan.md` §3). The player normalizes
+    /// towards it; `None` while the track has no finished analysis of the
+    /// new version (the player leaves it untouched).
+    #[serde(default)]
+    pub integrated_lufs: Option<f64>,
+    /// Maximum true peak of the track in dBTP (BS.1770, 4x oversampled).
+    /// The player caps the normalization boost so the peak stays at or
+    /// below −1 dBTP; `None` for silence or unsupported layouts.
+    #[serde(default)]
+    pub true_peak_dbtp: Option<f64>,
+    /// Mean integrated loudness of the track's album (whole-track LUFS-I),
+    /// in LUFS — the album-mode reference level. Null for orphaned tracks
+    /// or albums without finished analyses.
+    #[serde(default)]
+    pub album_integrated_lufs: Option<f64>,
+    /// Maximum true peak (dBTP) across the track's album — the album-mode
+    /// ceiling, so one shared correction never clips a louder track.
+    #[serde(default)]
+    pub album_true_peak_dbtp: Option<f64>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -426,6 +447,16 @@ pub struct TrackFeatures {
     /// rows analyzed before the peak column existed.
     #[serde(default)]
     pub sample_peak_dbfs: Option<f64>,
+    /// Whole-track integrated loudness (LUFS-I) per ITU-R BS.1770 / EBU R128
+    /// on the original channels and sample rate
+    /// (`doc/spotify-normalization-plan.md` §3). Null on rows analyzed
+    /// before the normalization version bump or on silence/unsupported input.
+    #[serde(default)]
+    pub integrated_lufs: Option<f64>,
+    /// Maximum true peak of the whole track in dBTP (BS.1770, 4x
+    /// oversampled). Null for silence or unsupported layouts.
+    #[serde(default)]
+    pub true_peak_dbtp: Option<f64>,
     pub dynamic_range_db: Option<f64>,
     pub spectral_centroid_hz: Option<f64>,
     pub spectral_flatness: Option<f64>,

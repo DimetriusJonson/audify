@@ -711,6 +711,8 @@ async fn save_result_ok(pool: &db::DbPool, track_id: i64, attempts: i64, version
         0.3,
         Some(-9.0),
         Some(-1.0),
+        Some(-14.5),
+        Some(-1.2),
         Some(6.0),
         800.0,
         0.2,

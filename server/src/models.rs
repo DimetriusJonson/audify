@@ -20,7 +20,15 @@ pub const TRACK_VIEW_COLUMNS: &str = "t.id AS id, t.title AS title, t.artist_id 
      (SELECT ta3.sample_peak_dbfs FROM track_analysis ta3 WHERE ta3.track_id = t.id) AS sample_peak_dbfs, \
      (SELECT AVG(ta2.loudness_lufs) FROM track_analysis ta2
          JOIN tracks t2 ON t2.id = ta2.track_id
-         WHERE t2.album_id = t.album_id AND ta2.loudness_lufs IS NOT NULL) AS album_loudness_lufs";
+         WHERE t2.album_id = t.album_id AND ta2.loudness_lufs IS NOT NULL) AS album_loudness_lufs, \
+     (SELECT ta4.integrated_lufs FROM track_analysis ta4 WHERE ta4.track_id = t.id) AS integrated_lufs, \
+     (SELECT ta5.true_peak_dbtp FROM track_analysis ta5 WHERE ta5.track_id = t.id) AS true_peak_dbtp, \
+     (SELECT AVG(ta6.integrated_lufs) FROM track_analysis ta6
+         JOIN tracks t3 ON t3.id = ta6.track_id
+         WHERE t3.album_id = t.album_id AND ta6.integrated_lufs IS NOT NULL) AS album_integrated_lufs, \
+     (SELECT MAX(ta7.true_peak_dbtp) FROM track_analysis ta7
+         JOIN tracks t4 ON t4.id = ta7.track_id
+         WHERE t4.album_id = t.album_id AND ta7.true_peak_dbtp IS NOT NULL) AS album_true_peak_dbtp";
 
 pub const TRACK_VIEW_FROM: &str = "FROM tracks t \
      JOIN artists ar ON ar.id = t.artist_id \

@@ -222,13 +222,14 @@ impl AnalysisManager {
                             format!("codec not supported {:?}", path),
                         ));
                     }
-                    match decode::decode_fragment(&path) {
+                    match decode::decode_analysis(&path) {
                         Ok(None) => {
                             Err(AnalyzeError::Failed(format!("пустой файл {:?}", path)))
                         }
-                        Ok(Some(audio)) => {
-                            let features = features::extract(&audio, genre_hint.as_deref());
-                            Ok((features, audio.duration_ms))
+                        Ok(Some(analysis)) => {
+                            let features =
+                                features::extract(&analysis.fragment, genre_hint.as_deref());
+                            Ok((features, analysis.fragment.duration_ms, analysis.normalization))
                         }
                         Err(e) => Err(AnalyzeError::Failed(e.to_string())),
                     }
@@ -238,7 +239,7 @@ impl AnalysisManager {
         };
 
         match result {
-            Ok(Ok((features, duration_ms))) => {
+            Ok(Ok((features, duration_ms, normalization))) => {
                 let mood =
                     serde_json::to_string(&features.mood_tags).unwrap_or_else(|_| "[]".into());
                 let activity =
@@ -261,6 +262,8 @@ impl AnalysisManager {
                     features.instrumentalness,
                     features.loudness_lufs,
                     features.sample_peak_dbfs,
+                    normalization.integrated_lufs,
+                    normalization.true_peak_dbtp,
                     features.dynamic_range_db,
                     features.spectral_centroid_hz,
                     features.spectral_flatness,
