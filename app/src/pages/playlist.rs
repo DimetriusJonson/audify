@@ -6,7 +6,7 @@ use std::sync::Arc;
 use leptos::prelude::*;
 use leptos_router::components::A;
 
-use crate::api::{self, PlaylistDetail, TrackView};
+use crate::api::{self, ApiError, PlaylistDetail, TrackView};
 use crate::components::clamp::DescriptionClamp;
 use crate::components::cover::Cover;
 use crate::components::icons::{IconPencil, IconTrash};
@@ -22,7 +22,7 @@ pub fn PlaylistPage(player: Arc<PlayerState>, toasts: Arc<ToastStore>) -> impl I
     let id = id_param();
 
     let (data, set_data) = signal(Option::<PlaylistDetail>::None);
-    let (error, set_error) = signal(Option::<String>::None);
+    let (error, set_error) = signal(Option::<ApiError>::None);
 
     // After a successful delete the playlist is gone: leave the page.
     let navigate = leptos_router::hooks::use_navigate();
@@ -45,7 +45,7 @@ pub fn PlaylistPage(player: Arc<PlayerState>, toasts: Arc<ToastStore>) -> impl I
                 }
                 Err(err) => {
                     set_data.set(None);
-                    set_error.set(Some(err.message()));
+                    set_error.set(Some(err));
                 }
             }
         });
@@ -65,7 +65,7 @@ pub fn PlaylistPage(player: Arc<PlayerState>, toasts: Arc<ToastStore>) -> impl I
                 // here registers it as a dependency of this dynamic child.
                 let _ = i18n.get_locale();
                 if let Some(err) = error.get() {
-                    return view! { <PageError text=err /> }.into_any();
+                    return view! { <PageError text=move || err.localize(i18n) /> }.into_any();
                 }
                 match data.get() {
                     None => view! { <Spinner /> }.into_any(),
@@ -103,7 +103,7 @@ pub fn PlaylistPage(player: Arc<PlayerState>, toasts: Arc<ToastStore>) -> impl I
                                                 toasts.success(t_string!(i18n, playlist_deleted).to_string());
                                                 set_deleted.set(true);
                                             }
-                                            Err(err) => toasts.error(err.message()),
+                                            Err(err) => toasts.error(err.localize(i18n)),
                                         }
                                     });
                                 }
@@ -130,7 +130,7 @@ pub fn PlaylistPage(player: Arc<PlayerState>, toasts: Arc<ToastStore>) -> impl I
                                                 toasts.success(t_string!(i18n, playlist_updated).to_string());
                                                 reload();
                                             }
-                                            Err(err) => toasts.error(err.message()),
+                                            Err(err) => toasts.error(err.localize(i18n)),
                                         }
                                     });
                                 }
@@ -320,7 +320,7 @@ fn add_row(
                             toasts.success(t_string!(i18n, playlist_track_added, title = title.clone()));
                             reload();
                         }
-                        Err(err) => toasts.error(err.message()),
+                        Err(err) => toasts.error(err.localize(i18n)),
                     }
                 });
             }
@@ -363,7 +363,7 @@ fn PlaylistTracks(
             let toasts = toasts.clone();
             wasm_bindgen_futures::spawn_local(async move {
                 if let Err(err) = api::reorder_playlist(playlist_id, &ids).await {
-                    toasts.error(err.message());
+                    toasts.error(err.localize(i18n));
                 }
                 reload();
             });
@@ -394,7 +394,7 @@ fn PlaylistTracks(
                                 toasts.success(t_string!(i18n, playlist_track_removed).to_string());
                                 reload();
                             }
-                            Err(err) => toasts.error(err.message()),
+                            Err(err) => toasts.error(err.localize(i18n)),
                         }
                     });
                 }

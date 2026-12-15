@@ -4,7 +4,7 @@ use std::sync::Arc;
 
 use leptos::prelude::*;
 
-use crate::api::{self, ArtistDetail};
+use crate::api::{self, ApiError, ArtistDetail};
 use crate::components::cards::{AlbumCard, Section};
 use crate::components::table::TrackTable;
 use crate::components::ui::Spinner;
@@ -18,7 +18,7 @@ pub fn ArtistPage(player: Arc<PlayerState>, toasts: Arc<ToastStore>) -> impl Int
     let id = id_param();
 
     let (data, set_data) = signal(Option::<ArtistDetail>::None);
-    let (error, set_error) = signal(Option::<String>::None);
+    let (error, set_error) = signal(Option::<ApiError>::None);
 
     // Cover URL nonce. Starts at the current time (ms) and is refreshed to a
     // fresh timestamp after every upload, so the `?v=` value can never collide
@@ -37,7 +37,11 @@ pub fn ArtistPage(player: Arc<PlayerState>, toasts: Arc<ToastStore>) -> impl Int
 
     Effect::new(move |_| {
         let Some(id) = id.get() else {
-            set_error.set(Some(t_string!(i18n, artist_not_found).to_string()));
+            set_error.set(Some(ApiError::Server(
+                404,
+                Some("artist_not_found".to_string()),
+                String::new(),
+            )));
             return;
         };
         let (set_data, set_error) = (set_data, set_error);
@@ -49,7 +53,7 @@ pub fn ArtistPage(player: Arc<PlayerState>, toasts: Arc<ToastStore>) -> impl Int
                 }
                 Err(err) => {
                     set_data.set(None);
-                    set_error.set(Some(err.message()));
+                    set_error.set(Some(err));
                 }
             }
         });
@@ -61,7 +65,7 @@ pub fn ArtistPage(player: Arc<PlayerState>, toasts: Arc<ToastStore>) -> impl Int
                 // Re-render the page body on locale switch (see album page).
                 let _ = i18n.get_locale();
                 if let Some(err) = error.get() {
-                    return view! { <PageError text=err /> }.into_any();
+                    return view! { <PageError text=move || err.localize(i18n) /> }.into_any();
                 }
                 match data.get() {
                     None => view! { <Spinner /> }.into_any(),
@@ -121,7 +125,7 @@ pub fn ArtistPage(player: Arc<PlayerState>, toasts: Arc<ToastStore>) -> impl Int
                                             toasts.success(t_string!(i18n, artist_deleted).to_string());
                                             set_deleted.set(true);
                                         }
-                                        Err(err) => toasts.error(err.message()),
+                                        Err(err) => toasts.error(err.localize(i18n)),
                                     }
                                 });
                             })
@@ -152,7 +156,7 @@ pub fn ArtistPage(player: Arc<PlayerState>, toasts: Arc<ToastStore>) -> impl Int
                                                 set_data.set(Some(fresh));
                                             }
                                         }
-                                        Err(err) => toasts.error(err.message()),
+                                        Err(err) => toasts.error(err.localize(i18n)),
                                     }
                                 });
                             })

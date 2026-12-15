@@ -210,7 +210,7 @@ pub fn CreatePlaylistDialog(
                         on_created(playlist);
                         on_close();
                     }
-                    Err(err) => toasts.error(err.message()),
+                    Err(err) => toasts.error(err.localize(i18n)),
                 }
             });
         }

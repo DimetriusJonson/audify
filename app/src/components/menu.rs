@@ -316,7 +316,7 @@ pub fn TrackMenu(toasts: Arc<ToastStore>, track: TrackView) -> impl IntoView {
                                                                 wasm_bindgen_futures::spawn_local(async move {
                                                                     match api::add_playlist_track(playlist_id, track_id).await {
                                                                         Ok(()) => toasts.success(t_string!(i18n, playlist_added_to, title = title)),
-                                                                        Err(err) => toasts.error(err.message()),
+                                                                        Err(err) => toasts.error(err.localize(i18n)),
                                                                     }
                                                                 });
                                                             }
@@ -350,7 +350,7 @@ pub fn TrackMenu(toasts: Arc<ToastStore>, track: TrackView) -> impl IntoView {
                                         wasm_bindgen_futures::spawn_local(async move {
                                             match metadata.run(&[track_id], false, false, false).await {
                                                 Ok(_) => toasts.info(t_string!(i18n, metadata_search_started)),
-                                                Err(err) => toasts.error(err),
+                                                Err(err) => toasts.error(err.localize(i18n)),
                                             }
                                         });
                                     }

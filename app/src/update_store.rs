@@ -41,7 +41,9 @@ impl UpdateState {
 /// then the other one, then the manifest fallback.
 pub fn state_notes(state: &UpdateState, i18n: I18nContext<Locale>) -> Option<String> {
     let trimmed = |text: &str| (!text.trim().is_empty()).then_some(text.trim().to_owned());
-    let current = i18n.get_locale_untracked().to_string();
+    // Tracked read: the caller renders this inside a reactive closure, so a
+    // locale switch must re-pick the notes language (i18n-review §6).
+    let current = i18n.get_locale().to_string();
     let other = if current == "ru" { "en" } else { "ru" };
     if let Some(notes) = &state.notes_i18n {
         for lang in [current.as_str(), other] {

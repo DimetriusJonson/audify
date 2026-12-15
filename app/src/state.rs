@@ -17,8 +17,9 @@ use wasm_bindgen::closure::Closure;
 use web_sys::{EventSource, HtmlAudioElement};
 
 use crate::api::{
-    self, AnalysisEvent, AnalysisJob, AnalysisStatus, IdentificationJob, ImportEvent, ImportJob,
-    LibraryMoveEvent, LibraryMoveJob, LibraryStatus, MetadataEvent, MetadataStatus, TrackView,
+    self, AnalysisEvent, AnalysisJob, AnalysisStatus, ApiError, IdentificationJob, ImportEvent,
+    ImportJob, LibraryMoveEvent, LibraryMoveJob, LibraryStatus, MetadataEvent, MetadataStatus,
+    TrackView,
 };
 use crate::i18n::{Locale, t_string};
 use leptos_i18n::I18nContext;
@@ -1933,8 +1934,8 @@ impl ImportStore {
         });
     }
 
-    pub async fn start(&self, path: &str) -> Result<ImportJob, String> {
-        let job = api::start_import(path).await.map_err(|e| e.message())?;
+    pub async fn start(&self, path: &str) -> Result<ImportJob, ApiError> {
+        let job = api::start_import(path).await?;
         // Pin the panel to the fresh job right away: the SSE stream may take a
         // moment to deliver the first frame, and the card must not hide.
         let id = job.id;
@@ -1946,8 +1947,8 @@ impl ImportStore {
         Ok(job)
     }
 
-    pub async fn cancel(&self, job_id: i64) -> Result<(), String> {
-        api::cancel_import(job_id).await.map_err(|e| e.message())
+    pub async fn cancel(&self, job_id: i64) -> Result<(), ApiError> {
+        api::cancel_import(job_id).await
     }
 }
 
@@ -2060,10 +2061,8 @@ impl LibraryStore {
         target: &str,
         delete_source: bool,
         verify_hashes: bool,
-    ) -> Result<LibraryMoveJob, String> {
-        let job = api::start_library_move(target, delete_source, verify_hashes)
-            .await
-            .map_err(|e| e.message())?;
+    ) -> Result<LibraryMoveJob, ApiError> {
+        let job = api::start_library_move(target, delete_source, verify_hashes).await?;
         self.move_job.set(Some(job.clone()));
         Ok(job)
     }
@@ -2073,20 +2072,18 @@ impl LibraryStore {
         &self,
         delete_source: bool,
         verify_hashes: bool,
-    ) -> Result<LibraryMoveJob, String> {
-        let job = api::move_library_default(delete_source, verify_hashes)
-            .await
-            .map_err(|e| e.message())?;
+    ) -> Result<LibraryMoveJob, ApiError> {
+        let job = api::move_library_default(delete_source, verify_hashes).await?;
         self.move_job.set(Some(job.clone()));
         Ok(job)
     }
 
-    pub async fn cancel_move(&self, job_id: i64) -> Result<(), String> {
-        api::cancel_library_move(job_id).await.map_err(|e| e.message())
+    pub async fn cancel_move(&self, job_id: i64) -> Result<(), ApiError> {
+        api::cancel_library_move(job_id).await
     }
 
-    pub async fn attach(&self, target: &str, force: bool) -> Result<LibraryStatus, String> {
-        let status = api::attach_library(target, force).await.map_err(|e| e.message())?;
+    pub async fn attach(&self, target: &str, force: bool) -> Result<LibraryStatus, ApiError> {
+        let status = api::attach_library(target, force).await?;
         self.status.set(Some(status.clone()));
         Ok(status)
     }
@@ -2259,8 +2256,8 @@ impl AnalysisStore {
     }
 
     /// Queues a (re)analysis and pins the progress card to the fresh job.
-    pub async fn run(&self, track_ids: &[i64], force: bool) -> Result<AnalysisJob, String> {
-        let job = api::run_analysis(track_ids, force).await.map_err(|e| e.message())?;
+    pub async fn run(&self, track_ids: &[i64], force: bool) -> Result<AnalysisJob, ApiError> {
+        let job = api::run_analysis(track_ids, force).await?;
         let id = job.id;
         self.jobs.update(|list| {
             list.retain(|j| j.id != id);
@@ -2270,8 +2267,8 @@ impl AnalysisStore {
         Ok(job)
     }
 
-    pub async fn cancel(&self, job_id: i64) -> Result<(), String> {
-        api::cancel_analysis(job_id).await.map_err(|e| e.message())
+    pub async fn cancel(&self, job_id: i64) -> Result<(), ApiError> {
+        api::cancel_analysis(job_id).await
     }
 }
 
@@ -2502,10 +2499,8 @@ impl MetadataStore {
         force: bool,
         retry_no_match: bool,
         retry_failed: bool,
-    ) -> Result<IdentificationJob, String> {
-        let job = api::run_metadata(track_ids, force, retry_no_match, retry_failed)
-            .await
-            .map_err(|e| e.message())?;
+    ) -> Result<IdentificationJob, ApiError> {
+        let job = api::run_metadata(track_ids, force, retry_no_match, retry_failed).await?;
         let id = job.id;
         self.jobs.update(|list| {
             list.retain(|j| j.id != id);
@@ -2515,8 +2510,8 @@ impl MetadataStore {
         Ok(job)
     }
 
-    pub async fn cancel(&self, job_id: i64) -> Result<(), String> {
-        api::cancel_metadata(job_id).await.map_err(|e| e.message())
+    pub async fn cancel(&self, job_id: i64) -> Result<(), ApiError> {
+        api::cancel_metadata(job_id).await
     }
 }
 

@@ -7,13 +7,13 @@ use gloo_storage::Storage as _;
 use leptos::prelude::*;
 use leptos_router::components::A;
 
-use crate::api::{self, SmartIndex, SmartPlaylist, SmartTrack, TrackView};
+use crate::api::{self, ApiError, SmartIndex, SmartPlaylist, SmartTrack, TrackView};
 use crate::components::icons::{IconPause, IconPlay};
 use crate::components::menu::TrackMenu;
 use crate::components::smart::{
-    AnalysisProgress, PresetCard, activity_label, play_shuffled_smart, play_smart,
-    preset_description, preset_icon, preset_title, secondary_button_class, stored_activity,
-    suggestion_reason,
+    AnalysisProgress, PresetCard, activity_label, genre_family_label, mood_tag_label,
+    play_shuffled_smart, play_smart, preset_description, preset_icon, preset_title,
+    secondary_button_class, smart_reason_label, stored_activity, suggestion_reason,
 };
 use crate::components::ui::{EmptyState, Spinner};
 use crate::i18n::{t_string, use_i18n};
@@ -48,7 +48,7 @@ pub fn SmartIndexPage(
 ) -> impl IntoView {
     let i18n = use_i18n();
     let (data, set_data) = signal(Option::<SmartIndex>::None);
-    let (error, set_error) = signal(Option::<String>::None);
+    let (error, set_error) = signal(Option::<ApiError>::None);
 
     // Refetch when the activity changes *and* whenever an analysis job
     // settles — otherwise preset counts/availability stay frozen at whatever
@@ -66,7 +66,7 @@ pub fn SmartIndexPage(
                     set_data.set(Some(index));
                     set_error.set(None);
                 }
-                Err(err) => set_error.set(Some(err.message())),
+                Err(err) => set_error.set(Some(err)),
             }
         });
     });
@@ -89,7 +89,7 @@ pub fn SmartIndexPage(
                 // Re-render on locale switch (see SmartPlaylistPage).
                 let _ = i18n.get_locale();
                 if let Some(err) = error.get() {
-                    return view! { <PageError text=err /> }.into_any();
+                    return view! { <PageError text=move || err.localize(i18n) /> }.into_any();
                 }
                 match data.get() {
                     None => view! { <Spinner /> }.into_any(),
@@ -148,12 +148,14 @@ pub fn SmartIndexPage(
                                             let sug_key = suggestion.key.clone();
                                             let sug_title = suggestion.title.clone();
                                             let sug_reason = suggestion.reason.clone();
+                                            let sug_kind = suggestion.kind.clone();
+                                            let sug_activity = suggestion.activity.clone();
                                             view! {
                                                 <h2 class="text-xl font-semibold text-ink">
                                                     {move || preset_title(&sug_key, i18n).unwrap_or_else(|| sug_title.clone())}
                                                 </h2>
                                                 <p class="text-sm text-ink-muted">
-                                                    {move || suggestion_reason(&sug_reason, i18n)}
+                                                    {move || suggestion_reason(&sug_kind, sug_activity.as_deref(), &sug_reason, i18n)}
                                                 </p>
                                             }
                                         }
@@ -252,7 +254,7 @@ pub fn SmartPlaylistPage(
 ) -> impl IntoView {
     let i18n = use_i18n();
     let (data, set_data) = signal(Option::<SmartPlaylist>::None);
-    let (error, set_error) = signal(Option::<String>::None);
+    let (error, set_error) = signal(Option::<ApiError>::None);
     let (loading, set_loading) = signal(true);
     // Bumped to force a refetch with a fresh random seed («Обновить»).
     let (seed, set_seed) = signal(Option::<u64>::None);
@@ -271,7 +273,7 @@ pub fn SmartPlaylistPage(
                     set_data.set(Some(playlist));
                     set_error.set(None);
                 }
-                Err(err) => set_error.set(Some(err.message())),
+                Err(err) => set_error.set(Some(err)),
             }
             set_loading.set(false);
         });
@@ -297,7 +299,7 @@ pub fn SmartPlaylistPage(
                         toasts.success(t_string!(i18n, playlist_saved).to_string());
                         navigate(&format!("/playlists/{id}"), Default::default());
                     }
-                    Err(err) => toasts.error(err.message()),
+                    Err(err) => toasts.error(err.localize(i18n)),
                 }
             });
         }
@@ -310,7 +312,7 @@ pub fn SmartPlaylistPage(
                 // locale here registers it as a dependency of this dynamic child.
                 let _ = i18n.get_locale();
                 if let Some(err) = error.get() {
-                    return view! { <PageError text=err /> }.into_any();
+                    return view! { <PageError text=move || err.localize(i18n) /> }.into_any();
                 }
                 if loading.get() && data.get().is_none() {
                     return view! { <Spinner /> }.into_any();
@@ -558,14 +560,24 @@ fn SmartTrackRow(
                             <div class="absolute left-0 top-full z-20 mt-1 w-64 rounded-xl border border-line bg-surface p-3 text-xs shadow-panel">
                                 <p class="mb-1 font-semibold text-ink">{t_string!(i18n, smart_match, score = score)}</p>
                                 <ul class="flex flex-col gap-0.5 text-ink-muted">
-                                    {smart.reasons.iter().map(|r| view! { <li>{r.clone()}</li> }).collect_view()}
+                                    {move || {
+                                        smart.reasons.iter()
+                                            .map(|r| view! { <li>{smart_reason_label(r, i18n)}</li> })
+                                            .collect_view()
+                                    }}
                                 </ul>
                                 <div class="mt-2 flex flex-wrap gap-1">
-                                    {smart.features.mood_tags.iter().map(|tag| view! {
-                                        <span class="rounded-full bg-surface-alt px-2 py-0.5 text-ink-muted">{tag.clone()}</span>
-                                    }).collect_view()}
-                                    {smart.features.genre_family.as_ref().map(|g| view! {
-                                        <span class="rounded-full bg-surface-alt px-2 py-0.5 text-ink-muted">{g.clone()}</span>
+                                    {move || {
+                                        smart.features.mood_tags.iter().map(|tag| view! {
+                                            <span class="rounded-full bg-surface-alt px-2 py-0.5 text-ink-muted">
+                                                {mood_tag_label(tag, i18n)}
+                                            </span>
+                                        }).collect_view()
+                                    }}
+                                    {move || smart.features.genre_family.as_ref().map(|g| view! {
+                                        <span class="rounded-full bg-surface-alt px-2 py-0.5 text-ink-muted">
+                                            {genre_family_label(g, i18n)}
+                                        </span>
                                     })}
                                 </div>
                             </div>

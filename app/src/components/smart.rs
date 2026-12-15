@@ -6,7 +6,7 @@ use leptos::prelude::*;
 use leptos_i18n::I18nContext;
 use leptos_router::components::A;
 
-use crate::api::{SmartRecent, SmartSuggestion};
+use crate::api::{SmartReason, SmartRecent, SmartSuggestion};
 use crate::components::icons::{IconPause, IconPlay};
 use crate::i18n::{t_string, Locale, use_i18n};
 use crate::state::{AnalysisStore, PlayerState, QueueSource, ToastStore};
@@ -64,24 +64,91 @@ pub fn activity_label(activity: &str, i18n: I18nContext<Locale>) -> String {
     }
 }
 
-/// Localizes a suggestion's reason. The backend phrases the three reason
-/// shapes in Russian; the known shapes are rebuilt from locale keys, anything
-/// unknown passes through as-is.
-pub fn suggestion_reason(reason: &str, i18n: I18nContext<Locale>) -> String {
-    // «сценарий «{activity}» и время суток»
-    if let Some(rest) = reason.strip_prefix("сценарий «")
-        && let Some(activity) = rest.split('»').next()
-    {
-        let activity = activity_label(activity, i18n);
-        return t_string!(i18n, smart_reason_activity, activity = activity).to_string();
+/// Localizes a suggestion's reason from the structured `kind` the server
+/// sends (`activity`, `time`, `fresh`). Anything else — or a missing
+/// `activity` — falls back to the server's Russian text so unknown servers
+/// degrade gracefully instead of showing an empty line.
+pub fn suggestion_reason(
+    kind: &str,
+    activity: Option<&str>,
+    fallback: &str,
+    i18n: I18nContext<Locale>,
+) -> String {
+    match kind {
+        "activity" => match activity {
+            Some(a) => {
+                t_string!(i18n, smart_reason_activity, activity = activity_label(a, i18n)).to_string()
+            }
+            None => fallback.to_string(),
+        }
+        "time" => t_string!(i18n, smart_reason_history).to_string(),
+        "fresh" => t_string!(i18n, smart_reason_discover).to_string(),
+        _ => fallback.to_string(),
     }
-    if reason == "время суток и твоя история" {
-        return t_string!(i18n, smart_reason_history).to_string();
+}
+
+/// Localizes one «почему этот трек» reason from the structured `kind` the
+/// server sends (`bpm`, `energy`, …). Unknown kinds pass through as-is so a
+/// newer server never renders an empty line.
+pub fn smart_reason_label(reason: &SmartReason, i18n: I18nContext<Locale>) -> String {
+    match reason.kind.as_str() {
+        "bpm" => {
+            let bpm = reason.value.unwrap_or_default().round() as i64;
+            t_string!(i18n, smart_reason_bpm, bpm = bpm).to_string()
+        }
+        "energy" => t_string!(i18n, smart_reason_energy).to_string(),
+        "valence" => t_string!(i18n, smart_reason_valence).to_string(),
+        "danceability" => t_string!(i18n, smart_reason_danceability).to_string(),
+        "acousticness" => t_string!(i18n, smart_reason_acousticness).to_string(),
+        "instrumentalness" => t_string!(i18n, smart_reason_instrumentalness).to_string(),
+        "high_energy" => t_string!(i18n, smart_reason_high_energy).to_string(),
+        "time_bucket" => t_string!(i18n, smart_reason_time_bucket).to_string(),
+        other => other.to_string(),
     }
-    if reason == "пока без истории — начни со свежего" {
-        return t_string!(i18n, smart_reason_discover).to_string();
+}
+
+/// Localized mood tag (`calm`, `happy`, … — `server/src/analysis/classify.rs`);
+/// unknown tags pass through as-is.
+pub fn mood_tag_label(tag: &str, i18n: I18nContext<Locale>) -> String {
+    match tag {
+        "calm" => t_string!(i18n, tag_mood_calm).to_string(),
+        "happy" => t_string!(i18n, tag_mood_happy).to_string(),
+        "melancholic" => t_string!(i18n, tag_mood_melancholic).to_string(),
+        "sad" => t_string!(i18n, tag_mood_sad).to_string(),
+        "aggressive" => t_string!(i18n, tag_mood_aggressive).to_string(),
+        "dark" => t_string!(i18n, tag_mood_dark).to_string(),
+        "uplifting" => t_string!(i18n, tag_mood_uplifting).to_string(),
+        "romantic" => t_string!(i18n, tag_mood_romantic).to_string(),
+        "focused" => t_string!(i18n, tag_mood_focused).to_string(),
+        "party" => t_string!(i18n, tag_mood_party).to_string(),
+        other => other.to_string(),
     }
-    reason.to_string()
+}
+
+/// Localized genre family (`pop`, `rock`, … — `server/src/analysis/genre.rs`);
+/// unknown families pass through as-is.
+pub fn genre_family_label(family: &str, i18n: I18nContext<Locale>) -> String {
+    match family {
+        "pop" => t_string!(i18n, tag_genre_pop).to_string(),
+        "rock" => t_string!(i18n, tag_genre_rock).to_string(),
+        "metal" => t_string!(i18n, tag_genre_metal).to_string(),
+        "electronic" => t_string!(i18n, tag_genre_electronic).to_string(),
+        "hiphop" => t_string!(i18n, tag_genre_hiphop).to_string(),
+        "rnb" => t_string!(i18n, tag_genre_rnb).to_string(),
+        "jazz" => t_string!(i18n, tag_genre_jazz).to_string(),
+        "classical" => t_string!(i18n, tag_genre_classical).to_string(),
+        "folk" => t_string!(i18n, tag_genre_folk).to_string(),
+        "country" => t_string!(i18n, tag_genre_country).to_string(),
+        "latin" => t_string!(i18n, tag_genre_latin).to_string(),
+        "blues" => t_string!(i18n, tag_genre_blues).to_string(),
+        "soul" => t_string!(i18n, tag_genre_soul).to_string(),
+        "ambient" => t_string!(i18n, tag_genre_ambient).to_string(),
+        "soundtrack" => t_string!(i18n, tag_genre_soundtrack).to_string(),
+        "vocal" => t_string!(i18n, tag_genre_vocal).to_string(),
+        "children" => t_string!(i18n, tag_genre_children).to_string(),
+        "unknown" => t_string!(i18n, tag_genre_unknown).to_string(),
+        other => other.to_string(),
+    }
 }
 
 /// The activity currently selected on the smart pages (chips store it); rides
@@ -271,7 +338,7 @@ pub fn AnalysisProgress(analysis: Arc<AnalysisStore>, toasts: Arc<ToastStore>) -
                     Ok(job) => {
                         toasts.info(crate::count_tracks(job.total as usize, i18n));
                     }
-                    Err(err) => toasts.error(err),
+                    Err(err) => toasts.error(err.localize(i18n)),
                 }
             });
         }
@@ -332,7 +399,7 @@ pub fn AnalysisProgress(analysis: Arc<AnalysisStore>, toasts: Arc<ToastStore>) -
                                         let toasts = toasts.clone();
                                         wasm_bindgen_futures::spawn_local(async move {
                                             if let Err(err) = analysis.cancel(job_id).await {
-                                                toasts.error(err);
+                                                toasts.error(err.localize(i18n));
                                             }
                                         })
                                     }
@@ -396,7 +463,7 @@ pub fn play_smart(
                 }
                 player.play_context(tracks, 0, true, QueueSource::Smart(key.clone()));
             }
-            Err(err) => toasts.error(err.message()),
+            Err(err) => toasts.error(err.localize(i18n)),
         }
     });
 }
@@ -588,8 +655,10 @@ pub fn SuggestionCard(
         }
     };
     let reason_fn = {
+        let kind = suggestion.kind.clone();
+        let activity = suggestion.activity.clone();
         let reason = suggestion.reason.clone();
-        move || suggestion_reason(&reason, i18n)
+        move || suggestion_reason(&kind, activity.as_deref(), &reason, i18n)
     };
     smart_preset_card(
         player,

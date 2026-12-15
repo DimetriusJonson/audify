@@ -85,20 +85,27 @@ pub async fn index_at(
         });
     }
 
+    // Machine-readable trigger for the client: the preset matched because of
+    // the chosen activity scenario, or of time of day + listening history.
     let suggestion = best
         .map(|(key, _)| {
             let preset = presets::by_key(key).expect("key came from all()");
+            let (kind, reason) = match &activity {
+                Some(a) => ("activity".to_string(), format!("сценарий «{a}» и время суток")),
+                None => ("time".to_string(), "время суток и твоя история".to_string()),
+            };
             SmartSuggestion {
                 key: key.to_string(),
-                title: format!("Сейчас уместно: {}", preset.title),
-                reason: match activity {
-                    Some(a) => format!("сценарий «{a}» и время суток"),
-                    None => "время суток и твоя история".to_string(),
-                },
+                kind,
+                activity: activity.map(str::to_string),
+                title: preset.title.to_string(),
+                reason,
             }
         })
         .unwrap_or_else(|| SmartSuggestion {
             key: "discover".to_string(),
+            kind: "fresh".to_string(),
+            activity: None,
             title: "Новинки".to_string(),
             reason: "пока без истории — начни со свежего".to_string(),
         });

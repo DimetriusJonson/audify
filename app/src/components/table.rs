@@ -9,10 +9,8 @@ use wasm_bindgen::JsCast;
 use crate::api::TrackView;
 use crate::components::icons::{IconPause, IconPlay};
 use crate::components::menu::TrackMenu;
-use leptos_i18n::I18nContext;
-
-use crate::i18n::{t_display, t_string, use_i18n, Locale};
-use crate::state::{PlayerState, QueueSource, RepeatMode, ToastStore};
+use crate::i18n::{t_display, t_string, use_i18n};
+use crate::state::{PlayerState, QueueSource, ToastStore};
 
 /// Whether the click happened on (or inside) an `<a>`: such clicks belong to
 /// the link itself — the router navigates them via its window-level listener,
@@ -250,13 +248,4 @@ pub fn PlayShuffleBar(player: Arc<PlayerState>, tracks: Vec<TrackView>) -> impl 
         </div>
     }
     .into_any()
-}
-
-/// Convenience for the player panel's repeat label.
-pub fn repeat_label(mode: RepeatMode, i18n: I18nContext<Locale>) -> String {
-    match mode {
-        RepeatMode::Off => t_string!(i18n, common_repeat_off).to_string(),
-        RepeatMode::All => t_string!(i18n, common_repeat_all).to_string(),
-        RepeatMode::One => t_string!(i18n, common_repeat_one).to_string(),
-    }
 }

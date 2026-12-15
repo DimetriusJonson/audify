@@ -24,10 +24,11 @@ pub fn id_param() -> Memo<Option<i64>> {
     Memo::new(move |_| params.get().get("id").and_then(|s| s.parse().ok()))
 }
 
-/// Error text block for pages whose fetch failed.
+/// Error body of a page whose fetch failed. Takes a thunk so the text is
+/// re-resolved when the locale switches (the thunks read `t_string!`).
 #[component]
-pub fn PageError(text: String) -> impl IntoView {
-    view! { <p class="py-24 text-center text-ink-muted">{text}</p> }
+pub fn PageError(text: impl Fn() -> String + Send + 'static) -> impl IntoView {
+    view! { <p class="py-24 text-center text-ink-muted">{move || (text)()}</p> }
 }
 
 /// Header block shared by artist/album/playlist pages: cover + title + meta.

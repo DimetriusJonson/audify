@@ -66,7 +66,7 @@ fn attach_existing(
         };
         match library.attach(&path, false).await {
             Ok(_) => toasts.info(t_string!(i18n, library_connected)),
-            Err(err) => toasts.error(err),
+            Err(err) => toasts.error(err.localize(i18n)),
         }
     });
 }
@@ -130,7 +130,7 @@ pub fn LibrarySettingsSection(
                 let (library, toasts) = (library.clone(), toasts.clone());
                 wasm_bindgen_futures::spawn_local(async move {
                     if let Err(err) = library.start_default_move(true, false).await {
-                        toasts.error(err);
+                        toasts.error(err.localize(i18n));
                     }
                 });
             }
@@ -225,7 +225,7 @@ pub fn LibrarySettingsSection(
                     // Пауза перед переносом: аудио не должно держать файлы (§8.2).
                     crate::app::stores().player.pause();
                     if let Err(err) = library.start_move(&target, delete, verify).await {
-                        toasts.error(err);
+                        toasts.error(err.localize(i18n));
                     }
                 });
             }
@@ -375,7 +375,7 @@ pub fn LibraryMoveCard(library: Arc<LibraryStore>, toasts: Arc<ToastStore>) -> i
                         if let Err(e) = library.cancel_move(job_id).await {
                             // Задание могло завершиться раньше: синхронизируем
                             // карточку из REST и показываем ошибку.
-                            toasts.error(t_string!(i18n, library_move_cancel_failed, error = e));
+                            toasts.error(t_string!(i18n, library_move_cancel_failed, error = e.localize(i18n)));
                             library.refresh();
                         }
                     });

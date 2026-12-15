@@ -21,7 +21,9 @@ async fn pick_folder(app: AppHandle) -> Result<Option<String>, String> {
     use tauri_plugin_dialog::DialogExt;
 
     let path = tokio::task::spawn_blocking(move || {
-        app.dialog().file().set_title("Выберите папку с музыкой").blocking_pick_folder()
+        // Shell string: rendered by the OS before the app locale is known,
+        // so it stays language-neutral (English) rather than hardcoded RU.
+        app.dialog().file().set_title("Select music folder").blocking_pick_folder()
     })
     .await
     .map_err(|e| e.to_string())?;

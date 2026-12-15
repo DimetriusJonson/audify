@@ -11,14 +11,16 @@ use std::hash::{Hash, Hasher};
 
 use super::context::SmartContext;
 use super::presets::{Preset, Range};
+use crate::models::SmartReason;
 use crate::repo::smart::Candidate;
 
-/// How well one candidate matches the preset, plus human-readable reasons.
+/// How well one candidate matches the preset, plus the structured reasons
+/// behind the match (the client localizes `SmartReason::kind`).
 #[derive(Debug, Clone)]
 pub struct Scored {
     pub candidate: Candidate,
     pub score: f64,
-    pub reasons: Vec<String>,
+    pub reasons: Vec<SmartReason>,
 }
 
 /// Scores and sorts all candidates for one generation run.
@@ -35,7 +37,7 @@ pub fn score_all(
 
 fn score_one(c: &Candidate, preset: &Preset, ctx: &SmartContext) -> Scored {
     let w = preset.weights;
-    let mut reasons: Vec<String> = Vec::new();
+    let mut reasons: Vec<SmartReason> = Vec::new();
 
     // --- feature fit -------------------------------------------------------
     let f = &preset.filters;
@@ -65,26 +67,22 @@ fn score_one(c: &Candidate, preset: &Preset, ctx: &SmartContext) -> Scored {
         fits.iter().map(|(v, _)| *v).sum::<f64>() / fits.len() as f64
     };
 
-    // Human-readable top reasons: only strongly fitting features.
+    // Top reasons: only strongly fitting features. The client localizes
+    // `kind`; `value` carries the numeric payload (BPM).
     let mut labeled: Vec<(&str, f64)> = fits.into_iter().map(|(v, l)| (l, v)).collect();
     labeled.sort_by(|a, b| b.1.total_cmp(&a.1));
     for (label, fit) in labeled.iter().take(3) {
         if *fit >= 0.9 {
-            let text = match *label {
-                "bpm" => format!("темп ~{:.0} BPM", c.bpm.unwrap_or(0.0)),
-                "energy" => "подходящая энергия".to_string(),
-                "valence" => "подходящее настроение".to_string(),
-                "danceability" => "танцевальный ритм".to_string(),
-                "acousticness" => "акустическое звучание".to_string(),
-                _ => "инструментальное".to_string(),
-            };
-            reasons.push(text);
+            reasons.push(match *label {
+                "bpm" => SmartReason { kind: "bpm".into(), value: c.bpm },
+                other => SmartReason { kind: other.into(), value: None },
+            });
         }
     }
     if let Some(energy) = c.energy
         && energy >= 0.7
     {
-        reasons.push("высокая энергия".into());
+        reasons.push(SmartReason { kind: "high_energy".into(), value: Some(energy) });
     }
 
     // --- personal affinity -------------------------------------------------
@@ -100,7 +98,7 @@ fn score_one(c: &Candidate, preset: &Preset, ctx: &SmartContext) -> Scored {
     // the prior, so subtract it.
     let bucket_signal = ((bucket - PRIOR) / (0.5 - 0.0)).clamp(-1.0, 1.0);
     if bucket_signal > 0.3 && c.total_plays >= 2 {
-        reasons.push("часто слушаешь в это время".into());
+        reasons.push(SmartReason { kind: "time_bucket".into(), value: None });
     }
 
     // --- novelty -------------------------------------------------------------
@@ -245,9 +243,10 @@ mod tests {
         let outside = score_one(&outlier, &p, &c);
         // 500 BPM is 300 above the 200 border with span 20 → fit 0 vs 1.
         assert!(inside.score > outside.score);
-        // Only strongly fitting features produce reasons.
-        assert!(inside.reasons.iter().any(|r| r.contains("BPM")));
-        assert!(!outside.reasons.iter().any(|r| r.contains("BPM")));
+        // Only strongly fitting features produce reasons; 500 BPM kills the
+        // bpm term for the outlier.
+        assert!(inside.reasons.iter().any(|r| r.kind == "bpm"));
+        assert!(!outside.reasons.iter().any(|r| r.kind == "bpm"));
     }
 
     #[test]
@@ -316,12 +315,8 @@ mod tests {
 
         assert!(day_listener.score > neutral.score);
         assert!(day_listener.score > night_listener.score);
-        assert!(
-            day_listener.reasons.iter().any(|r| r.contains("в это время")),
-            "reasons: {:?}",
-            day_listener.reasons
-        );
-        assert!(!night_listener.reasons.iter().any(|r| r.contains("в это время")));
+        assert!(day_listener.reasons.iter().any(|r| r.kind == "time_bucket"));
+        assert!(!night_listener.reasons.iter().any(|r| r.kind == "time_bucket"));
     }
 
     #[test]

@@ -14,8 +14,8 @@ pub use model::models::{
     IdentificationLockRequest, IdentificationStatus as MetadataStatus, ImportEvent, ImportJob,
     LibraryMoveEvent, LibraryMoveJob, LibraryStatus, MetadataCandidate, MetadataRunRequest,
     Playlist, PlaylistDetail, PlaylistSummary, RecentItem, RecentPlayed, SearchResults,
-    SmartContextView, SmartFeatures, SmartIndex, SmartPlaylist, SmartPreset, SmartRecent,
-    SmartSuggestion, SmartTrack, Track, TrackIdentification, TrackPage, TrackView,
+    SmartContextView, SmartFeatures, SmartIndex, SmartPlaylist, SmartPreset, SmartReason,
+    SmartRecent, SmartSuggestion, SmartTrack, Track, TrackIdentification, TrackPage, TrackView,
 };
 
 pub const API: &str = "/api";
@@ -76,44 +76,88 @@ pub struct SaveSmartResponse {
 /// A problem+json error from the API.
 #[derive(Debug, Deserialize)]
 struct Problem {
+    #[serde(default)]
+    code: Option<String>,
     message: String,
 }
 
-#[derive(Debug)]
+#[derive(Debug, Clone)]
 pub enum ApiError {
+    /// The request never got a response (transport failure or unparsable body).
     Network(String),
-    Server(u16, String),
+    /// An error response: HTTP status, the machine-readable problem code and
+    /// the server's diagnostic message.
+    Server(u16, Option<String>, String),
 }
 
 impl core::fmt::Display for ApiError {
     fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
         match self {
-            ApiError::Network(e) => write!(f, "сеть недоступна: {e}"),
-            ApiError::Server(code, msg) => write!(f, "ошибка {code}: {msg}"),
+            ApiError::Network(e) => write!(f, "network: {e}"),
+            ApiError::Server(status, code, msg) => {
+                write!(f, "HTTP {status} {:?}: {msg}", code.as_deref())
+            }
         }
     }
 }
 
 impl ApiError {
+    /// Diagnostics text (code + server message). Toasts go through
+    /// [`ApiError::localize`] instead.
     pub fn message(&self) -> String {
         self.to_string()
     }
+
+    /// Localized toast text: maps the machine-readable problem `code` to a
+    /// locale key. The server `message` stays diagnostic-only; unknown codes
+    /// get the generic string.
+    pub fn localize(&self, i18n: leptos_i18n::I18nContext<crate::i18n::Locale>) -> String {
+        use leptos_i18n::t_string;
+        match self {
+            ApiError::Network(_) => t_string!(i18n, error_network).to_string(),
+            ApiError::Server(_, code, _) => match code.as_deref() {
+                Some("not_found") => t_string!(i18n, error_not_found).to_string(),
+                Some("album_not_found") => t_string!(i18n, album_not_found).to_string(),
+                Some("artist_not_found") => t_string!(i18n, artist_not_found).to_string(),
+                Some("invalid_input") => t_string!(i18n, error_invalid_input).to_string(),
+                Some("media_error") => t_string!(i18n, error_media).to_string(),
+                Some("network_error") => t_string!(i18n, error_network).to_string(),
+                Some("provider_error") => t_string!(i18n, error_provider).to_string(),
+                Some("library_busy") => t_string!(i18n, error_library_busy).to_string(),
+                Some("files_missing") => t_string!(i18n, error_files_missing).to_string(),
+                Some("not_enough_space") => t_string!(i18n, error_not_enough_space).to_string(),
+                Some("target_not_writable") => {
+                    t_string!(i18n, error_target_not_writable).to_string()
+                }
+                Some("target_not_empty") => t_string!(i18n, error_target_not_empty).to_string(),
+                Some("marker_mismatch") => t_string!(i18n, error_marker_mismatch).to_string(),
+                // DB/I/O faults and unknown codes: one generic string.
+                _ => t_string!(i18n, error_generic).to_string(),
+            },
+        }
+    }
 }
 
-async fn problem_message(resp: &gloo_net::http::Response) -> String {
+/// Splits the problem+json body into its machine-readable `code` and the
+/// diagnostic `message`; a non-problem body degrades to the HTTP status.
+async fn problem_parts(resp: &gloo_net::http::Response) -> (Option<String>, String) {
     resp.text()
         .await
         .ok()
-        .and_then(|body| serde_json::from_str::<Problem>(&body).map(|p| p.message).ok())
-        .unwrap_or_else(|| format!("HTTP {}", resp.status()))
+        .and_then(|body| {
+            serde_json::from_str::<Problem>(&body)
+                .map(|p| (p.code, p.message))
+                .ok()
+        })
+        .unwrap_or((None, format!("HTTP {}", resp.status())))
 }
 
 macro_rules! check {
     ($resp:expr) => {{
         let resp = $resp.map_err(|e| ApiError::Network(format!("{e:?}")))?;
         if !resp.ok() {
-            let message = problem_message(&resp).await;
-            return Err(ApiError::Server(resp.status(), message));
+            let (code, message) = problem_parts(&resp).await;
+            return Err(ApiError::Server(resp.status(), code, message));
         }
         resp
     }};

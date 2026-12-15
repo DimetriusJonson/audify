@@ -55,7 +55,7 @@ fn shell(options: LeptosOptions) -> String {
             <body class="bg-surface text-ink antialiased">
                 <div class="flex flex-col items-center justify-center min-h-screen w-full gap-4">
                     <div class="h-10 w-10 animate-spin rounded-full border-4 border-line border-t-primary"></div>
-                    <p class="text-sm text-ink-muted animate-pulse">"Загрузка…"</p>
+                    <p class="text-sm text-ink-muted animate-pulse">"…"</p>
                 </div>
             </body>
         </html>

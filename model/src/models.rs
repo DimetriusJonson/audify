@@ -625,11 +625,30 @@ pub struct SmartPreset {
 }
 
 /// The "right now" pick returned by `GET /api/smart-playlists`.
+///
+/// `kind` is the machine-readable trigger the client localizes:
+/// `activity` (a scenario chip, with `activity` set), `time` (time of day +
+/// history) or `fresh` (no history yet). `title`/`reason` are Russian
+/// fallbacks for clients that do not know `kind` yet.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct SmartSuggestion {
     pub key: String,
+    pub kind: String,
+    #[serde(skip_serializing_if = "Option::is_none", default)]
+    pub activity: Option<String>,
     pub title: String,
     pub reason: String,
+}
+
+/// One «почему этот трек» reason. `kind` is a machine code the client
+/// localizes (`bpm`, `energy`, `valence`, `danceability`, `acousticness`,
+/// `instrumentalness`, `high_energy`, `time_bucket`); `value` carries the
+/// numeric payload (the BPM of a `bpm` reason).
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct SmartReason {
+    pub kind: String,
+    #[serde(skip_serializing_if = "Option::is_none", default)]
+    pub value: Option<f64>,
 }
 
 /// `GET /api/smart-playlists` response.
@@ -671,7 +690,7 @@ pub struct SmartTrack {
     #[serde(flatten)]
     pub track: TrackView,
     pub match_score: f64,
-    pub reasons: Vec<String>,
+    pub reasons: Vec<SmartReason>,
     pub features: SmartFeatures,
 }
 

@@ -41,7 +41,7 @@ pub fn pick_and_start_import(
                     path = job.source_path.clone().unwrap_or_else(|| path.clone())
                 ));
             }
-            Err(err) => toasts.error(err),
+            Err(err) => toasts.error(err.localize(i18n)),
         }
     });
 }

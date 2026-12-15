@@ -90,7 +90,7 @@ pub fn MetadataSection(metadata: Arc<MetadataStore>, toasts: Arc<ToastStore>) ->
                     metadata.refresh_status();
                     load();
                 }
-                Err(e) => toasts.error(e.message()),
+                Err(e) => toasts.error(e.localize(i18n)),
             }
         });
     };
@@ -140,7 +140,7 @@ pub fn MetadataSection(metadata: Arc<MetadataStore>, toasts: Arc<ToastStore>) ->
                         // the key could never be replaced right away.
                         load();
                     }
-                    Err(e) => toasts.error(e.message()),
+                    Err(e) => toasts.error(e.localize(i18n)),
                 }
                 set_busy.set(false);
                 set_key_draft.set(String::new());
@@ -165,7 +165,7 @@ pub fn MetadataSection(metadata: Arc<MetadataStore>, toasts: Arc<ToastStore>) ->
                         metadata.refresh_status();
                         load();
                     }
-                    Err(e) => toasts.error(e.message()),
+                    Err(e) => toasts.error(e.localize(i18n)),
                 }
                 set_busy.set(false);
             });
@@ -181,7 +181,7 @@ pub fn MetadataSection(metadata: Arc<MetadataStore>, toasts: Arc<ToastStore>) ->
             wasm_bindgen_futures::spawn_local(async move {
                 match metadata.cancel(job_id).await {
                     Ok(()) => toasts.info(t_string!(i18n, metadata_identify_canceled)),
-                    Err(e) => toasts.error(e),
+                    Err(e) => toasts.error(e.localize(i18n)),
                 }
             });
         }
@@ -194,7 +194,7 @@ pub fn MetadataSection(metadata: Arc<MetadataStore>, toasts: Arc<ToastStore>) ->
             wasm_bindgen_futures::spawn_local(async move {
                 match api::clear_metadata_cache().await {
                     Ok(()) => toasts.success(t_string!(i18n, metadata_cache_cleared)),
-                    Err(e) => toasts.error(e.message()),
+                    Err(e) => toasts.error(e.localize(i18n)),
                 }
             });
         }
@@ -215,7 +215,7 @@ pub fn MetadataSection(metadata: Arc<MetadataStore>, toasts: Arc<ToastStore>) ->
                             toasts.info(t_string!(i18n, metadata_identify_started));
                             set_key_draft.set(String::new());
                         }
-                        Err(e) => toasts.error(e),
+                        Err(e) => toasts.error(e.localize(i18n)),
                     }
                     set_busy.set(false);
                 });
@@ -723,7 +723,7 @@ fn ReviewCard(
                         metadata.changed().update(|g| *g += 1);
                         on_done();
                     }
-                    Err(e) => toasts.error(e.message()),
+                    Err(e) => toasts.error(e.localize(i18n)),
                 }
             });
         }
@@ -740,7 +740,7 @@ fn ReviewCard(
                         metadata.changed().update(|g| *g += 1);
                         on_done();
                     }
-                    Err(e) => toasts.error(e.message()),
+                    Err(e) => toasts.error(e.localize(i18n)),
                 }
             });
         }
@@ -757,7 +757,7 @@ fn ReviewCard(
                         metadata.changed().update(|g| *g += 1);
                         on_done();
                     }
-                    Err(e) => toasts.error(e.message()),
+                    Err(e) => toasts.error(e.localize(i18n)),
                 }
             });
         }
@@ -877,7 +877,7 @@ pub fn IdentificationDialog(
                             set_row.set(Some(row));
                         }
                     }
-                    Err(e) => toasts.error(e.message()),
+                    Err(e) => toasts.error(e.localize(i18n)),
                 }
             });
         }
@@ -896,7 +896,7 @@ pub fn IdentificationDialog(
                             set_row.set(Some(row));
                         }
                     }
-                    Err(e) => toasts.error(e.message()),
+                    Err(e) => toasts.error(e.localize(i18n)),
                 }
             });
         }
@@ -915,7 +915,7 @@ pub fn IdentificationDialog(
                             set_row.set(Some(row));
                         }
                     }
-                    Err(e) => toasts.error(e.message()),
+                    Err(e) => toasts.error(e.localize(i18n)),
                 }
             });
         }
@@ -929,7 +929,7 @@ pub fn IdentificationDialog(
             wasm_bindgen_futures::spawn_local(async move {
                 match metadata.run(&[track_id], false, false, false).await {
                     Ok(_) => toasts.info(t_string!(i18n, metadata_search_started)),
-                    Err(e) => toasts.error(e),
+                    Err(e) => toasts.error(e.localize(i18n)),
                 }
             });
         }

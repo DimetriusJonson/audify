@@ -73,7 +73,7 @@ pub fn EqualizerPanel(player: Arc<PlayerState>) -> impl IntoView {
                         value=EQ_CUSTOM_ID
                         selected=move || preset.get() == EQ_CUSTOM_ID
                     >
-                        {"Custom"}
+                        {move || t_string!(i18n, eq_custom).to_string()}
                     </option>
                 </select>
                 <button
@@ -101,6 +101,7 @@ pub fn EqualizerPanel(player: Arc<PlayerState>) -> impl IntoView {
 
 #[component]
 fn EqPreampSlider(player: Arc<PlayerState>) -> impl IntoView {
+    let i18n = use_i18n();
     let preamp = player.eq_preamp_db;
     let on_input = move |e: web_sys::Event| {
         let Some(target) = e.target() else { return };
@@ -111,6 +112,7 @@ fn EqPreampSlider(player: Arc<PlayerState>) -> impl IntoView {
             player.set_eq_preamp(db);
         }
     };
+    let aria_label = move || t_string!(i18n, eq_preamp).to_string();
     view! {
         <div class="flex flex-col items-center gap-1">
             <input
@@ -119,7 +121,8 @@ fn EqPreampSlider(player: Arc<PlayerState>) -> impl IntoView {
                 min="-12"
                 max="12"
                 step="0.5"
-                aria-label="Preamp"
+                aria-label=aria_label
+                title=aria_label
                 prop:value=move || preamp.get()
                 on:input=on_input
             />
