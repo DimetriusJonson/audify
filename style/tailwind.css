@@ -238,6 +238,16 @@ html[data-style="neutral"] ::selection {
   ::placeholder {
     color: var(--text-muted);
   }
+
+  /* The dropdown popup is painted by the UA, not by the page's control: it
+     ignores `color-scheme`-independent themes and inherits the control's text
+     colour, which here is nav ink — invisible on the popup's own background.
+     Give the options the panel palette so the list is readable in both
+     themes and both interface styles. */
+  select option {
+    background-color: var(--panel-bg);
+    color: var(--text);
+  }
 }
 
 /****************** Top-panel controls *********************/
