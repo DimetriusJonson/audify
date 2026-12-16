@@ -32,7 +32,7 @@
     "ru": "Полная локализация интерфейса (русский/английский) с переключением на лету; нормализация громкости в стиле Spotify (ITU-R BS.1770) с учётом альбома/плейлиста; локализованные ошибки API и причины умных плейлистов; исправление: цвет текста в выпадающих списках на тёмном фоне."
   },
   "0.2.1": {
-    "en": "Fix: after updating through the in-app banner on Windows the app no longer shows the old frontend — the embedded server disables HTTP caching of the app assets, which the WebView2 cache used to keep across restarts.",
-    "ru": "Исправление: после обновления через баннер в приложении на Windows больше не показывается старый фронтенд — встроенный сервер отключает HTTP-кэширование ресурсов приложения, которое кэш WebView2 сохранял между перезапусками."
+    "en": "Fix: after updating through the in-app banner on Windows the app no longer shows the old frontend — the embedded server disables HTTP caching of the app assets, which the WebView2 cache used to keep across restarts; added playback of AAC audio in M4A containers.",
+    "ru": "Исправление: после обновления через баннер в приложении на Windows больше не показывается старый фронтенд — встроенный сервер отключает HTTP-кэширование ресурсов приложения, которое кэш WebView2 сохранял между перезапусками; добавлено воспроизведение AAC-звука в контейнере M4A."
   }
 }
