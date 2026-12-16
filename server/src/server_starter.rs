@@ -16,8 +16,8 @@ use crate::log_bridge::LogBridge;
 /// src-tauri to pin the production port).
 pub async fn start_axum_server(addr: Option<SocketAddr>) -> anyhow::Result<()> {
     // Without RUST_LOG the default filter would be ERROR-only, hiding every
-    // `info!`/`warn!` line (including the AcoustID request logging); noisy
-    // crates are pinned down instead.
+    // `info!`/`warn!` line; noisy crates are pinned down instead. AcoustID
+    // request/response traces are logged at DEBUG so they stay out of release.
     let filter = EnvFilter::try_from_default_env().unwrap_or_else(|_| {
         EnvFilter::new(
             "info,sqlx=warn,reqwest=warn,rustls=warn,hyper=warn,hyper_util=warn,tower_http=warn,symphonia=warn,symphonia_core=warn,symphonia_bundle_mp3=warn",

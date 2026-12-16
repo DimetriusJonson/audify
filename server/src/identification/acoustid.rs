@@ -114,7 +114,9 @@ impl AcoustIdClient {
         self.limiter.wait().await;
 
         // Request/response logging for debugging (the API key is never logged).
-        tracing::info!(
+        // DEBUG level: the release subscriber caps at INFO, so these never
+        // reach Audify.log in release builds.
+        tracing::debug!(
             url = ACOUSTID_URL,
             duration_s = req.duration_s,
             meta = meta,
@@ -147,7 +149,7 @@ impl AcoustIdClient {
             .and_then(|v| v.to_str().ok())
             .and_then(|v| v.parse::<u64>().ok());
         let body_text = resp.text().await.unwrap_or_default();
-        tracing::info!(
+        tracing::debug!(
             status = %status,
             elapsed_ms = started.elapsed().as_millis(),
             body = %truncate_for_log(&body_text),
