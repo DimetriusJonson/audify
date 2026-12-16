@@ -4,7 +4,7 @@ use axum::{
     Router,
     body::Body,
     extract::State,
-    http::{StatusCode, Uri},
+    http::{HeaderValue, StatusCode, Uri, header},
     middleware,
     response::{IntoResponse, Response},
 };
@@ -80,6 +80,14 @@ async fn file_or_index(uri: Uri, State(state): State<AppState>) -> Response {
         match ServeDir::new(std::path::Path::new(root.as_ref())).oneshot(req).await {
             Ok(response) => {
                 if response.status() != StatusCode::NOT_FOUND {
+                    // Имена ассетов фиксированные (`pkg/audify.js`, `.wasm`,
+                    // `snippets/…`), а кэш WebView2 на Windows переживает
+                    // перезапуск: без `no-store` обновлённый фронтенд отдаётся
+                    // из старого HTTP-кэша. Сервер локальный — кэшировать нечего.
+                    let mut response = response;
+                    response
+                        .headers_mut()
+                        .insert(header::CACHE_CONTROL, HeaderValue::from_static("no-store"));
                     return response.into_response();
                 }
             }

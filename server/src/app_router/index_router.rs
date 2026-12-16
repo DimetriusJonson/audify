@@ -66,14 +66,19 @@ fn shell(options: LeptosOptions) -> String {
 static INDEX_HTML: LazyLock<RwLock<String>> = LazyLock::new(|| RwLock::new(String::new()));
 
 /// The CSR shell. Rendered once, then served from the cache; `AutoReload` keeps the
-/// dev websocket alive so `cargo leptos watch` can push refreshes.
+/// dev websocket alive so `cargo leptos watch` can push refreshes. The response is
+/// `no-store`: on Windows the WebView2 disk cache survives restarts, and a stale
+/// shell would keep pointing at (fixed-name) stale `/pkg` assets after an update.
 pub async fn index_handler(State(state): State<AppState>) -> Response {
     if let Ok(html) = INDEX_HTML.read() {
         let html = html.deref();
         if !html.is_empty() {
             return (
                 StatusCode::OK,
-                [(header::CONTENT_TYPE, "text/html; charset=utf-8")],
+                [
+                    (header::CONTENT_TYPE, "text/html; charset=utf-8"),
+                    (header::CACHE_CONTROL, "no-store"),
+                ],
                 Body::from(html.clone()),
             )
                 .into_response();
@@ -85,6 +90,13 @@ pub async fn index_handler(State(state): State<AppState>) -> Response {
         *cached = html.clone();
     }
 
-    (StatusCode::OK, [(header::CONTENT_TYPE, "text/html; charset=utf-8")], Body::from(html))
+    (
+        StatusCode::OK,
+        [
+            (header::CONTENT_TYPE, "text/html; charset=utf-8"),
+            (header::CACHE_CONTROL, "no-store"),
+        ],
+        Body::from(html),
+    )
         .into_response()
 }
