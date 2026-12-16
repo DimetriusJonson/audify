@@ -26,5 +26,9 @@
   "0.1.6": {
     "en": "Fix: analyzed tracks no longer miss their measured loudness — the EBU R128 meter was created without the integrated mode, so global loudness always failed; style: the neutral theme is now a muted blue instead of gray in light and dark mode.",
     "ru": "Исправление: проанализированные треки больше не остаются без измеренной громкости — метр EBU R128 создавался без интегрированного режима, из-за чего глобальная громкость всегда завершалась ошибкой; стиль: нейтральная тема стала приглушённо-синей вместо серой в светлой и тёмной теме."
+  },
+  "0.2.0": {
+    "en": "Full UI localization (Russian/English) with live switching; Spotify-style loudness normalization (ITU-R BS.1770) with album/playlist-aware gain; localized API errors and smart playlist reasons; fix: select dropdown text color in dark popups.",
+    "ru": "Полная локализация интерфейса (русский/английский) с переключением на лету; нормализация громкости в стиле Spotify (ITU-R BS.1770) с учётом альбома/плейлиста; локализованные ошибки API и причины умных плейлистов; исправление: цвет текста в выпадающих списках на тёмном фоне."
   }
 }
