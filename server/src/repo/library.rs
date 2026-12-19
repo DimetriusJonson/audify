@@ -13,8 +13,10 @@ use crate::{
 /// Escapes a user query into a safe FTS5 `MATCH` expression: every token becomes a
 /// double-quoted phrase with a trailing `*`, so quotes and operators in the input
 /// can never break the query syntax. The `*` makes each token a prefix query —
-/// typing a part of a title ("по…") still finds the track, the way LIKE search
-/// already does for artists and albums. Tokens are AND-ed together.
+/// typing a part of a title ("по…") still finds the track. Tokens are AND-ed
+/// together. The same index powers artists and albums (migration 0018): the
+/// unicode61 tokenizer folds the case of every character, unlike `LIKE`/`NOCASE`,
+/// which only fold ASCII.
 pub fn build_fts_query(q: &str) -> String {
     q.split_whitespace()
         .map(|token| format!("\"{}\"*", token.replace('"', "\"\"")))
@@ -33,7 +35,6 @@ pub async fn search(pool: &DbPool, q: &str, limit: i64) -> Result<SearchResults,
         });
     }
 
-    let like = format!("%{q}%");
     let per_group = limit.max(1);
 
     let match_expr = build_fts_query(q);
@@ -52,24 +53,37 @@ pub async fn search(pool: &DbPool, q: &str, limit: i64) -> Result<SearchResults,
             .await?
     };
 
-    let artists: Vec<ArtistSummary> = sqlx::query_as(
-        "SELECT id, name, genre FROM artists WHERE name LIKE ? ORDER BY name LIMIT ?",
-    )
-    .bind(&like)
-    .bind(per_group)
-    .fetch_all(pool)
-    .await?;
+    // Artists and albums go through FTS too (migration 0018): LIKE/NOCASE fold
+    // the case of ASCII only, so «тараканы» never matched «Тараканы».
+    let artists: Vec<ArtistSummary> = if match_expr.is_empty() {
+        vec![]
+    } else {
+        sqlx::query_as(
+            "SELECT ar.id AS id, ar.name AS name, ar.genre AS genre \
+             FROM artists ar JOIN artists_fts ON artists_fts.rowid = ar.id \
+             WHERE artists_fts MATCH ? ORDER BY ar.name LIMIT ?",
+        )
+        .bind(&match_expr)
+        .bind(per_group)
+        .fetch_all(pool)
+        .await?
+    };
 
-    let albums: Vec<AlbumSummary> = sqlx::query_as(
-        "SELECT al.id AS id, al.artist_id AS artist_id, ar.name AS artist_name, \
-         al.title AS title, al.year AS year \
-         FROM albums al JOIN artists ar ON ar.id = al.artist_id \
-         WHERE al.title LIKE ? ORDER BY al.title LIMIT ?",
-    )
-    .bind(&like)
-    .bind(per_group)
-    .fetch_all(pool)
-    .await?;
+    let albums: Vec<AlbumSummary> = if match_expr.is_empty() {
+        vec![]
+    } else {
+        sqlx::query_as(
+            "SELECT al.id AS id, al.artist_id AS artist_id, ar.name AS artist_name, \
+             al.title AS title, al.year AS year \
+             FROM albums al JOIN artists ar ON ar.id = al.artist_id \
+             JOIN albums_fts ON albums_fts.rowid = al.id \
+             WHERE albums_fts MATCH ? ORDER BY al.title LIMIT ?",
+        )
+        .bind(&match_expr)
+        .bind(per_group)
+        .fetch_all(pool)
+        .await?
+    };
 
     let playlists = super::playlists::search(pool, q, per_group).await?;
 

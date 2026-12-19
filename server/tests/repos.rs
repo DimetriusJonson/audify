@@ -181,6 +181,13 @@ async fn search_finds_tracks_artists_albums() {
     let results = repo::library::search(&pool, "Тараканы", 20).await.unwrap();
     assert_eq!(results.artists.len(), 1);
 
+    // LIKE/NOCASE сворачивают регистр только для ASCII — имена артистов и
+    // альбомов ищутся через FTS, где регистр не важен и для кириллицы.
+    let results = repo::library::search(&pool, "таРАКАНы", 20).await.unwrap();
+    assert_eq!(results.artists.len(), 1);
+    let results = repo::library::search(&pool, "ВСЯ", 20).await.unwrap();
+    assert_eq!(results.albums.len(), 1);
+
     let results = repo::library::search(&pool, "Вся", 20).await.unwrap();
     assert_eq!(results.albums.len(), 1);
 
