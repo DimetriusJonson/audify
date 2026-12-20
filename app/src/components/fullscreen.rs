@@ -36,10 +36,24 @@ fn FullscreenModal(player: Arc<PlayerState>) -> impl IntoView {
     let i18n = use_i18n();
     let tab = RwSignal::new(FullscreenTab::About);
     let current = player.current();
+    let eq_expanded = player.eq_expanded;
 
     let close_top = player.clone();
     let heading_player = player.clone();
     let queue_player = player.clone();
+
+    // The cover shrinks while the equalizer block is open: the EQ adds ~21rem
+    // of sliders below, and without the cap the column would outgrow the
+    // viewport and force a vertical scrollbar on the whole modal. Only the
+    // cover wrapper is capped — the player controls below keep the full column
+    // width. `calc(100vh - 34rem)` is the height budget left for the cover
+    // once the top bar, heading, controls and the EQ panel are subtracted; the
+    // `max(12rem, …)` floor keeps the cover visible on very short windows
+    // (there the modal simply scrolls). Static literals so Tailwind can see
+    // them.
+    let cover_wrap_wide = "w-full";
+    let cover_wrap_narrow = "mx-auto w-full max-w-[max(12rem,calc(100vh_-_34rem))]";
+    let cover_wrap_class = move || if eq_expanded.get() { cover_wrap_narrow } else { cover_wrap_wide };
 
     // The cover: the same source as the album page (the album cover, falling
     // back to the artist cover for orphaned tracks), at full size so 2× of
@@ -133,7 +147,9 @@ fn FullscreenModal(player: Arc<PlayerState>) -> impl IntoView {
                 // below `lg` everything stacks in a single column.
                 <div class="mx-auto grid h-full w-full max-w-7xl grid-cols-1 items-center gap-8 lg:grid-cols-[minmax(0,1fr)_minmax(0,26rem)_minmax(0,1fr)]">
                     <div class="mx-auto flex w-[min(20rem,80vw,50vh)] flex-col items-stretch gap-4 sm:w-[min(26rem,80vw,55vh)] lg:col-start-2 lg:w-full">
-                        {cover}
+                        <div class=cover_wrap_class>
+                            {cover}
+                        </div>
                         {heading}
                         <PlayerControls
                             player=player.clone()
