@@ -511,6 +511,55 @@ async fn own_folder_images_win_over_the_parent_folder() {
 }
 
 #[tokio::test]
+async fn images_in_sibling_subfolders_become_the_album_cover() {
+    let paths = temp_paths("cover-sibling");
+    let source = paths.data_dir.join("source");
+    // `2000 - Himmelfahrt/Covers/Front.png` sits next to the tracks themselves —
+    // the album folder name matches, so the sibling folder's images are used.
+    let album_dir = source.join("2000 - Himmelfahrt");
+    std::fs::create_dir_all(album_dir.join("Covers")).unwrap();
+    write_wav_with_album(&album_dir.join("01 - song.wav"), "Himmelfahrt");
+    write_png(&album_dir.join("Covers/Front.png"), 600, 600);
+    write_png(&album_dir.join("Covers/Back.png"), 800, 400);
+
+    let job = run_import(&paths, &source).await;
+    assert_eq!(job.imported, 1);
+
+    let pool = db::create_pool(&paths).await.unwrap();
+    let cover: (Option<String>,) =
+        sqlx::query_as("SELECT cover_path FROM albums").fetch_one(&pool).await.unwrap();
+    let cover = cover.0.expect("album has a cover");
+    let stored = std::fs::read(paths.data_dir.join(&cover)).unwrap();
+    assert_eq!(stored, std::fs::read(album_dir.join("Covers/Front.png")).unwrap());
+
+    // Both sibling-folder images are in the gallery.
+    let album_id: (i64,) = sqlx::query_as("SELECT id FROM albums").fetch_one(&pool).await.unwrap();
+    let detail = server::repo::library::get_album(&pool, album_id.0).await.unwrap();
+    assert_eq!(detail.images.len(), 2);
+}
+
+#[tokio::test]
+async fn sibling_folder_images_are_used_without_a_matching_folder_name() {
+    let paths = temp_paths("cover-sibling-unrelated");
+    let source = paths.data_dir.join("source");
+    // The album folder itself carries no images; only its `Covers` subfolder does.
+    let album_dir = source.join("Random Stuff");
+    std::fs::create_dir_all(album_dir.join("Covers")).unwrap();
+    write_wav_with_album(&album_dir.join("01 - song.wav"), "My Album");
+    write_png(&album_dir.join("Covers/Art.png"), 600, 600);
+
+    let job = run_import(&paths, &source).await;
+    assert_eq!(job.imported, 1);
+
+    let pool = db::create_pool(&paths).await.unwrap();
+    let cover: (Option<String>,) =
+        sqlx::query_as("SELECT cover_path FROM albums").fetch_one(&pool).await.unwrap();
+    let cover = cover.0.expect("album has a cover");
+    let stored = std::fs::read(paths.data_dir.join(&cover)).unwrap();
+    assert_eq!(stored, std::fs::read(album_dir.join("Covers/Art.png")).unwrap());
+}
+
+#[tokio::test]
 async fn unrelated_folder_name_ignores_images() {
     let paths = temp_paths("cover-unrelated");
     let source = paths.data_dir.join("source");

@@ -420,7 +420,11 @@ impl ImportManager {
     /// track's own folder when its name points at the album, otherwise the parent
     /// folder — a multi-disc edition keeps all of its artwork in its root
     /// ("... (2CD)" with CD1/CD2 subfolders), and its name is not checked.
-    /// Every image of the chosen folder is imported into the album gallery;
+    /// Additionally, images from the folders sitting at the same level as the
+    /// audio file itself (`2000 - Himmelfahrt/Covers/Front.jpg` next to
+    /// `2000 - Himmelfahrt/01. ….mp3`) join the candidates — the own-folder
+    /// images keep priority, `front.*` still wins over everything.
+    /// Every image of the combined list is imported into the album gallery;
     /// the picked one (`front.*` → square → first) doubles as the album cover.
     /// Returns the cover path plus the paths of all gallery images.
     fn folder_images(
@@ -432,15 +436,37 @@ impl ImportManager {
         let album = meta.album.as_deref()?;
         let dir = source.parent()?;
 
-        if let Some(sidecars) = images.get(dir) {
-            let folder = dir.file_name()?.to_string_lossy();
-            if folder_matches_album(&folder, album) {
-                return self.store_images(sidecars);
+        // Картинки папок на одном уровне с аудиофайлом (его подпапок).
+        let siblings = sibling_folder_images(dir, images);
+
+        let own = images.get(dir);
+        let folder_matches = dir
+            .file_name()
+            .map(|name| folder_matches_album(&name.to_string_lossy(), album))
+            .unwrap_or(false);
+
+        // Своя папка, если её имя указывает на альбом и в ней есть картинки.
+        if folder_matches {
+            if let Some(own) = own {
+                let mut all = own.clone();
+                all.extend(siblings);
+                return self.store_images(&all);
+            }
+            if !siblings.is_empty() {
+                return self.store_images(&siblings);
             }
         }
 
-        let sidecars = images.get(dir.parent()?)?;
-        self.store_images(sidecars)
+        // Иначе — родительская папка (multi-disc) + папки уровня аудиофайла;
+        // если и её нет, картинки уровня аудиофайла остаются единственным
+        // источником.
+        let parent = images.get(dir.parent()?);
+        let mut all = parent.cloned().unwrap_or_default();
+        all.extend(siblings);
+        if all.is_empty() {
+            return None;
+        }
+        self.store_images(&all)
     }
 
     /// Stores every image of one folder under `covers/albums/` (each with its own
@@ -735,5 +761,14 @@ fn store_track_cover(paths: &AppPaths, meta: &AudioMeta) -> Option<cover_preview
         picture.mime_ext.as_deref(),
         &picture.data,
     )
+}
+
+/// Картинки прямых подпапок `dir` — папок на одном уровне с аудиофайлом
+/// (`2000 - Himmelfahrt/Covers/Front.jpg` рядом с `2000 - Himmelfahrt/01. ….mp3`).
+/// Порядок детерминированный: обход по имени папки, внутри — по имени файла.
+fn sibling_folder_images(dir: &Path, images: &HashMap<PathBuf, Vec<PathBuf>>) -> Vec<PathBuf> {
+    let mut dirs: Vec<&PathBuf> = images.keys().filter(|d| d.parent() == Some(dir)).collect();
+    dirs.sort_unstable();
+    dirs.into_iter().flat_map(|d| &images[d]).cloned().collect()
 }
 
