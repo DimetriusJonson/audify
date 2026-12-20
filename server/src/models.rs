@@ -28,7 +28,8 @@ pub const TRACK_VIEW_COLUMNS: &str = "t.id AS id, t.title AS title, t.artist_id 
          WHERE t3.album_id = t.album_id AND ta6.integrated_lufs IS NOT NULL) AS album_integrated_lufs, \
      (SELECT MAX(ta7.true_peak_dbtp) FROM track_analysis ta7
          JOIN tracks t4 ON t4.id = ta7.track_id
-         WHERE t4.album_id = t.album_id AND ta7.true_peak_dbtp IS NOT NULL) AS album_true_peak_dbtp";
+         WHERE t4.album_id = t.album_id AND ta7.true_peak_dbtp IS NOT NULL) AS album_true_peak_dbtp, \
+     t.cover_path AS cover_key";
 
 pub const TRACK_VIEW_FROM: &str = "FROM tracks t \
      JOIN artists ar ON ar.id = t.artist_id \

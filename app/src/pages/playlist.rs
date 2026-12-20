@@ -414,6 +414,23 @@ fn PlaylistTracks(
             };
             let artist_name = track.artist_name.clone();
 
+            // Play/pause поверх обложки: та же логика, что и клик по строке.
+            let row_id = track.id;
+            let playing = Signal::derive(move || {
+                current
+                    .get()
+                    .as_ref()
+                    .map(|t| t.id == row_id)
+                    .unwrap_or(false)
+            });
+            let on_cover_play: Arc<dyn Fn() + Send + Sync> = {
+                let player = player.clone();
+                let tracks = tracks.clone();
+                Arc::new(move || {
+                    player.play_context(tracks.clone(), index, true, QueueSource::Playlist(playlist_id))
+                })
+            };
+
             view! {
                 <tr
                     class=move || {
@@ -434,6 +451,18 @@ fn PlaylistTracks(
                 >
                     <td class="px-3 py-2 text-ink-muted">
                         {(index + 1).to_string()}
+                    </td>
+                    <td class="px-3 py-1.5">
+                        <Cover
+                            kind="track"
+                            id=track.id
+                            name=track.title.clone()
+                            class="h-10 w-10"
+                            on_play=on_cover_play
+                            playing=playing
+                            play_plain=true
+                            cover_key=track.cover_key.clone().unwrap_or_default()
+                        />
                     </td>
                     <td class="max-w-0 px-3 py-2">
                         <span class="block truncate font-medium text-ink">{track.title.clone()}</span>
@@ -495,6 +524,7 @@ fn PlaylistTracks(
                     <thead class="sticky top-0 z-10 bg-surface-alt text-left text-xs uppercase tracking-wide text-ink-muted">
                         <tr>
                             <th class="w-10 px-3 py-2 font-medium">#</th>
+                            <th class="w-14 px-3 py-2"></th>
                             <th class="px-3 py-2 font-medium">{move || t_string!(i18n, table_title).to_string()}</th>
                             <th class="hidden px-3 py-2 font-medium md:table-cell">{move || t_string!(i18n, table_artist).to_string()}</th>
                             <th class="px-3 py-2 text-right font-medium">{move || t_string!(i18n, table_duration).to_string()}</th>

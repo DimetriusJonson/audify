@@ -58,25 +58,15 @@ fn FullscreenModal(player: Arc<PlayerState>) -> impl IntoView {
     let cover_wrap_narrow = "cover-wrap mx-auto w-full max-w-[max(12rem,calc(100vh_-_34rem))]";
     let cover_wrap_class = move || if eq_expanded.get() { cover_wrap_narrow } else { cover_wrap_wide };
 
-    // The cover: the same source as the album page (the album cover, falling
-    // back to the artist cover for orphaned tracks), at full size so 2× of
-    // the detail-page preview stays sharp. Not zoomable — the lightbox would
-    // compete with the modal for the top layers.
+    // The cover: `kind=track` — серверная цепочка fallback'ов (своя обложка
+    // трека → обложка альбома → картинка артиста), в полном размере, чтобы
+    // 2× превью детали оставалось чётким. Не zoomable — лайтбокс конкурировал
+    // бы с модалкой за верхние слои.
     let cover = move || match current.get() {
-        Some(track) => {
-            let (kind, id, name) = match track.album_id {
-                Some(album_id) => (
-                    "album",
-                    album_id,
-                    track.album_title.clone().unwrap_or_else(|| track.title.clone()),
-                ),
-                None => ("artist", track.artist_id, track.artist_name.clone()),
-            };
-            view! {
-                <Cover kind=kind id=id name=name class="w-full" size=CoverSize::Full zoomable=false />
-            }
-            .into_any()
+        Some(track) => view! {
+            <Cover kind="track" id=track.id name=track.title.clone() class="w-full" size=CoverSize::Full zoomable=false />
         }
+        .into_any(),
         None => view! {
             <div
                 class="flex aspect-square w-full items-center justify-center rounded-xl border border-line bg-surface-alt text-ink-muted"
@@ -249,6 +239,7 @@ fn QueuePanel(player: Arc<PlayerState>) -> impl IntoView {
                     // flexible title, fixed duration.
                     <colgroup>
                         <col style="width: 1.75rem" />
+                        <col style="width: 2.75rem" />
                         <col />
                         <col style="width: 3.5rem" />
                     </colgroup>
@@ -256,6 +247,7 @@ fn QueuePanel(player: Arc<PlayerState>) -> impl IntoView {
                     <thead class="sr-only">
                         <tr>
                             <th scope="col">{"#"}</th>
+                            <th scope="col"></th>
                             <th scope="col">{move || t_string!(i18n, table_title).to_string()}</th>
                             <th scope="col">{move || t_string!(i18n, table_duration).to_string()}</th>
                         </tr>
@@ -300,6 +292,19 @@ fn QueueRow(player: Arc<PlayerState>, index: RwSignal<Option<usize>>, track: Tra
     let title_player = player.clone();
     let artist_player = player.clone();
 
+    // Play/Pause поверх обложки: та же логика, что и клик по строке.
+    let playing = Signal::derive(move || index.get() == Some(pos) && is_playing.get());
+    let on_cover_play: Arc<dyn Fn() + Send + Sync> = {
+        let player = player.clone();
+        Arc::new(move || {
+            if player.index.get_untracked() == Some(pos) {
+                player.toggle_play();
+            } else {
+                player.play_queue_index(pos);
+            }
+        })
+    };
+
     view! {
         <tr
             class=row_class
@@ -330,6 +335,18 @@ fn QueueRow(player: Arc<PlayerState>, index: RwSignal<Option<usize>>, track: Tra
                         }}
                     </span>
                 </span>
+            </td>
+            <td class="py-1.5 pr-1 align-middle">
+                <Cover
+                    kind="track"
+                    id=track.id
+                    name=track.title.clone()
+                    class="h-9 w-9"
+                    on_play=on_cover_play
+                    playing=playing
+                    play_plain=true
+                    cover_key=track.cover_key.clone().unwrap_or_default()
+                />
             </td>
             <td class="py-2 align-middle">
                 <div class="truncate text-sm font-medium text-ink">

@@ -9,6 +9,7 @@ use leptos_router::components::A;
 use wasm_bindgen::JsCast;
 
 use crate::api::TrackView;
+use crate::components::cover::Cover;
 use crate::components::equalizer::EqualizerPanel;
 use crate::components::icons::{
     IconClose, IconEq, IconFullscreen, IconMusic, IconNext, IconNormalize, IconPause, IconPlay,
@@ -308,9 +309,23 @@ fn NormalizeToggle(player: Arc<PlayerState>) -> impl IntoView {
 fn TrackBadge(current: Memo<Option<TrackView>>) -> impl IntoView {
     view! {
         <div class="flex min-w-0 items-center gap-2">
-            <div class="flex h-10 w-10 shrink-0 items-center justify-center rounded-lg bg-surface-alt text-ink-muted">
-                <IconMusic class="h-5 w-5"/>
-            </div>
+            {move || match current.get() {
+                Some(t) => {
+                    let id = t.id;
+                    let name = t.title.clone();
+                    let cover_key = t.cover_key.clone().unwrap_or_default();
+                    view! {
+                        <Cover kind="track" id=id name=name class="h-10 w-10" cover_key=cover_key />
+                    }
+                        .into_any()
+                }
+                None => view! {
+                    <div class="flex h-10 w-10 shrink-0 items-center justify-center rounded-lg bg-surface-alt text-ink-muted">
+                        <IconMusic class="h-5 w-5"/>
+                    </div>
+                }
+                .into_any(),
+            }}
             <div class="min-w-0">
                 {move || current.get().map(|t| {
                     let title = view! {

@@ -50,10 +50,11 @@ fn with_cache_bust(url: &str, nonce: i64, cover_key: Option<&str>) -> String {
     }
 }
 
-/// A square cover. `kind` is `artist|album|playlist`; a missing cover (404) leaves
+/// A square cover. `kind` is `artist|album|playlist|track`; a missing cover (404) leaves
 /// the initials placeholder visible. `on_play` shows the centred Play button on
-/// hover and fires with it. `zoomable` turns the cover into a click target that
-/// opens a lightbox with the full-size original.
+/// hover and fires with it; `playing` (for the toggle buttons in track tables)
+/// swaps the icon to Pause while the track plays. `zoomable` turns the cover
+/// into a click target that opens a lightbox with the full-size original.
 ///
 /// Cache busting: the `<img>` src carries a `?v=` suffix — the in-session upload
 /// nonce `cover_v` when set (the picked image is not in the page data yet),
@@ -71,6 +72,10 @@ pub fn Cover(
     #[prop(optional)] cover_key: Option<String>,
     #[prop(optional)] zoomable: bool,
     #[prop(optional)] size: CoverSize,
+    #[prop(optional)] playing: Option<Signal<bool>>,
+    /// The centred Play/Pause button without the filled accent background —
+    /// just the icon over the cover (track tables).
+    #[prop(optional)] play_plain: bool,
 ) -> impl IntoView {
     let i18n = use_i18n();
     let hue = hue_of(&name);
@@ -124,20 +129,43 @@ pub fn Cover(
         />
     };
 
+    let play_btn_class = if play_plain {
+        "flex h-12 w-12 items-center justify-center text-white drop-shadow-[0_1px_6px_rgba(0,0,0,0.9)] transition-transform hover:scale-105"
+    } else {
+        "flex h-12 w-12 items-center justify-center rounded-full bg-primary text-primary-ink shadow-panel transition-transform hover:scale-105"
+    };
     let play = on_play.map(|on_play| {
         view! {
             <div class="cover-overlay">
                 <button
-                    class="flex h-12 w-12 items-center justify-center rounded-full bg-primary text-primary-ink shadow-panel transition-transform hover:scale-105"
-                    aria-label=move || t_string!(i18n, common_play).to_string()
+                    class=play_btn_class
+                    aria-label=move || {
+                        if playing.map(|p| p.get()).unwrap_or(false) {
+                            t_string!(i18n, common_pause).to_string()
+                        } else {
+                            t_string!(i18n, common_play).to_string()
+                        }
+                    }
                     on:click=move |e| {
                         e.stop_propagation();
                         on_play();
                     }
                 >
-                    <svg class="h-6 w-6" viewBox="0 0 24 24" fill="currentColor">
-                        <path d="M8 5.5v13l11-6.5z"/>
-                    </svg>
+                    {move || {
+                        if playing.map(|p| p.get()).unwrap_or(false) {
+                            view! {
+                                <svg class="h-6 w-6" viewBox="0 0 24 24" fill="currentColor">
+                                    <path d="M7 5h3.6v14H7zM13.4 5H17v14h-3.6z"/>
+                                </svg>
+                            }
+                        } else {
+                            view! {
+                                <svg class="h-6 w-6" viewBox="0 0 24 24" fill="currentColor">
+                                    <path d="M8 5.5v13l11-6.5z"/>
+                                </svg>
+                            }
+                        }
+                    }}
                 </button>
             </div>
         }

@@ -209,6 +209,11 @@ pub struct TrackView {
     /// ceiling, so one shared correction never clips a louder track.
     #[serde(default)]
     pub album_true_peak_dbtp: Option<f64>,
+    /// The track's own cover storage path — doubles as the cache-busting key
+    /// for `Cover` (`?v=`); changes whenever the cover is replaced. Null when
+    /// the track has no embedded picture of its own.
+    #[serde(default)]
+    pub cover_key: Option<String>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]

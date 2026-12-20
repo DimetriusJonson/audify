@@ -315,6 +315,10 @@ impl ImportManager {
             cover = self.write_cover(&meta, file_hash);
         }
 
+        // Обложка трека: встроенная картинка самого файла, отдельным хранилищем
+        // `covers/tracks/` (трек переживёт удаление альбома и галереи).
+        let track_cover = store_track_cover(&self.paths, &meta);
+
         // Пути в БД — относительные корня библиотеки (`media/...`, `covers/...`).
         let rel_path = dest
             .strip_prefix(self.paths.library_dir())
@@ -337,6 +341,7 @@ impl ImportManager {
                 &album_title,
                 &track_title,
                 cover,
+                track_cover,
                 &gallery,
                 &missing,
             )
@@ -492,6 +497,7 @@ impl ImportManager {
         )
     }
 
+
     /// artist → album → track → gallery images in one transaction; `None` when the
     /// track already exists, otherwise the new track id (queued for analysis and
     /// identification).
@@ -506,6 +512,7 @@ impl ImportManager {
         album_title: &str,
         track_title: &str,
         cover: Option<cover_preview::StoredCover>,
+        track_cover: Option<cover_preview::StoredCover>,
         gallery: &[GalleryEntry],
         missing: &[crate::identification::merge::MissingField],
     ) -> Result<Option<i64>, AppError> {
@@ -563,8 +570,9 @@ impl ImportManager {
 
         let row = sqlx::query(
             "INSERT INTO tracks (album_id, artist_id, title, track_no, disc_no, duration_ms, \
-             path, file_hash, size_bytes, codec, bitrate, sample_rate, channels, added_at) \
-             VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?) \
+             path, file_hash, size_bytes, codec, bitrate, sample_rate, channels, \
+             cover_path, cover_preview_path, added_at) \
+             VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?) \
              ON CONFLICT(file_hash) DO NOTHING \
              RETURNING id",
         )
@@ -581,6 +589,8 @@ impl ImportManager {
         .bind(bitrate)
         .bind(sample_rate)
         .bind(channels)
+        .bind(track_cover.as_ref().map(|c| c.original_rel.as_str()))
+        .bind(track_cover.as_ref().and_then(|c| c.preview_rel.as_deref()))
         .bind(now_rfc3339())
         .fetch_optional(&mut *tx)
         .await?;
@@ -710,3 +720,20 @@ pub(crate) enum FileOutcome {
 pub fn media_path_for(paths: &AppPaths, rel_path: &str) -> Option<PathBuf> {
     paths.resolve_rel(rel_path)
 }
+
+/// Сохраняет встроенную картинку трека в `covers/tracks/` вместе с превью.
+/// Имя файла — blake3-хэш байтов картинки (content-addressed): треки одной
+/// обложки (целый альбом с одинаковым APIC) занимают на диске один файл.
+/// `None`, если у файла нет встроенной картинки или запись не удалась.
+fn store_track_cover(paths: &AppPaths, meta: &AudioMeta) -> Option<cover_preview::StoredCover> {
+    let picture = meta.picture.as_ref()?;
+    let name = blake3::hash(&picture.data).to_hex().to_string();
+    cover_preview::store_cover_and_preview(
+        &paths.covers_dir(),
+        "tracks",
+        &name,
+        picture.mime_ext.as_deref(),
+        &picture.data,
+    )
+}
+

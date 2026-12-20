@@ -42,6 +42,8 @@ pub struct Candidate {
     pub true_peak_dbtp: Option<f64>,
     pub album_integrated_lufs: Option<f64>,
     pub album_true_peak_dbtp: Option<f64>,
+    /// `tracks.cover_path` — cache-busting key for the track cover.
+    pub cover_key: Option<String>,
     pub musical_mode: Option<i64>,
     pub genre_family: Option<String>,
     pub mood_tags: String,
@@ -386,6 +388,7 @@ fn row_to_candidate(row: &sqlx::sqlite::SqliteRow) -> Candidate {
         true_peak_dbtp: row.get("true_peak_dbtp"),
         album_integrated_lufs: row.get("album_integrated_lufs"),
         album_true_peak_dbtp: row.get("album_true_peak_dbtp"),
+        cover_key: row.get("cover_key"),
         musical_mode: row.get("musical_mode"),
         genre_family: row.get("genre_family"),
         mood_tags: row.get("mood_tags"),

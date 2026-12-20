@@ -143,7 +143,7 @@ fn content_type_for(path: &std::path::Path) -> &'static str {
 }
 
 /// `GET /api/media/covers/:kind/:id` — cover image; a 404 makes the UI show a
-/// placeholder. `kind` is `album|artist|playlist`.
+/// placeholder. `kind` is `album|artist|playlist|track`.
 ///
 /// Query `size`: `preview` (default) serves the small JPEG derivative when one
 /// exists, `full` the original; a missing/undecodable preview always falls back
@@ -164,6 +164,7 @@ pub async fn serve_cover(
         "album" => album_cover_pair(&state, id).await,
         "artist" => artist_cover_pair(&state, id).await,
         "playlist" => playlist_cover_pair(&state, id).await,
+        "track" => track_cover_pair(&state, id).await,
         _ => None,
     };
 
@@ -289,6 +290,28 @@ async fn album_cover_pair(state: &AppState, album_id: i64) -> Option<(Option<Str
 async fn artist_cover_pair(state: &AppState, artist_id: i64) -> Option<(Option<String>, String)> {
     let detail = crate::repo::library::get_artist(&state.pool, artist_id).await.ok()?;
     Some((detail.artist.image_preview_path, detail.artist.image_path?))
+}
+
+/// `(preview_rel, original_rel)` of a track cover: the track's own embedded
+/// picture, else the album cover, else the artist image (orphaned tracks) —
+/// the same fallback chain the fullscreen player used to build client-side.
+async fn track_cover_pair(state: &AppState, track_id: i64) -> Option<(Option<String>, String)> {
+    let track: (Option<String>, Option<String>, Option<i64>, i64) = sqlx::query_as(
+        "SELECT cover_path, cover_preview_path, album_id, artist_id FROM tracks WHERE id = ?",
+    )
+    .bind(track_id)
+    .fetch_optional(&state.pool)
+    .await
+    .ok()
+    .flatten()?;
+    let (cover_path, cover_preview_path, album_id, artist_id) = track;
+    if let Some(original) = cover_path {
+        return Some((cover_preview_path, original));
+    }
+    match album_id {
+        Some(album_id) => album_cover_pair(state, album_id).await,
+        None => artist_cover_pair(state, artist_id).await,
+    }
 }
 
 /// A playlist has no own cover file: derive one from its tracks — the first

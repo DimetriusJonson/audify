@@ -7,7 +7,8 @@ use leptos_router::components::A;
 use wasm_bindgen::JsCast;
 
 use crate::api::TrackView;
-use crate::components::icons::{IconPause, IconPlay};
+use crate::components::cover::Cover;
+use crate::components::icons::IconPlay;
 use crate::components::menu::TrackMenu;
 use crate::i18n::{t_display, t_string, use_i18n};
 use crate::state::{PlayerState, QueueSource, ToastStore};
@@ -70,6 +71,7 @@ pub fn TrackTable(
                     <thead class="sticky top-0 z-10 bg-surface-alt text-left text-xs uppercase tracking-wide text-ink-muted">
                         <tr>
                             <th class="w-10 px-3 py-2 font-medium">#</th>
+                            <th class="w-14 px-3 py-2"></th>
                             <th class="px-3 py-2 font-medium">{move || t_display!(i18n, table_title).to_string()}</th>
                             <th class="hidden px-3 py-2 font-medium md:table-cell">{move || t_display!(i18n, table_artist).to_string()}</th>
                             {show_album.then(|| view! {
@@ -99,9 +101,27 @@ fn TrackRow(
 ) -> impl IntoView {
     let i18n = use_i18n();
     let current = player.current();
-    let is_playing = player.is_playing;
 
     let is_current = move || current.get().as_ref().map(|t| t.id == track.id).unwrap_or(false);
+
+    // The play/pause button lives on the cover: same toggle logic as the row
+    // click, plus a `playing` signal so the icon reflects the current state.
+    let row_id = track.id;
+    let playing = Signal::derive(move || {
+        current.get().as_ref().map(|t| t.id == row_id).unwrap_or(false)
+    });
+    let on_cover_play: Arc<dyn Fn() + Send + Sync> = {
+        let player = player.clone();
+        let all = all.clone();
+        Arc::new(move || {
+            let is_current = player.current().get().as_ref().map(|t| t.id == row_id).unwrap_or(false);
+            if is_current {
+                player.toggle_play();
+            } else {
+                player.play_context(all.clone(), index, true, QueueSource::Plain);
+            }
+        })
+    };
 
     let on_click = move || {
         if is_current() {
@@ -131,16 +151,19 @@ fn TrackRow(
             }
         >
             <td class="px-3 py-2 text-ink-muted">
-                <span class=move || if is_current() { "hidden" } else { "inline" }>
-                    {track.track_no.map(|n| n.to_string()).unwrap_or_else(|| (index + 1).to_string())}
-                </span>
-                <span class=move || if is_current() { "text-primary" } else { "hidden" }>
-                    {move || if is_playing.get() {
-                        view! { <IconPause class="h-4 w-4"/> }.into_any()
-                    } else {
-                        view! { <IconPlay class="h-4 w-4"/> }.into_any()
-                    }}
-                </span>
+                {track.track_no.map(|n| n.to_string()).unwrap_or_else(|| (index + 1).to_string())}
+            </td>
+            <td class="px-3 py-1.5">
+                <Cover
+                    kind="track"
+                    id=track.id
+                    name=track.title.clone()
+                    class="h-10 w-10"
+                    on_play=on_cover_play
+                    playing=playing
+                    play_plain=true
+                    cover_key=track.cover_key.clone().unwrap_or_default()
+                />
             </td>
             <td class="max-w-0 px-3 py-2">
                 <span class="flex items-center gap-1.5">

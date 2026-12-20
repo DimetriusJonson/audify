@@ -276,5 +276,6 @@ fn track_view(c: &Candidate) -> TrackView {
         true_peak_dbtp: c.true_peak_dbtp,
         album_integrated_lufs: c.album_integrated_lufs,
         album_true_peak_dbtp: c.album_true_peak_dbtp,
+        cover_key: c.cover_key.clone(),
     }
 }

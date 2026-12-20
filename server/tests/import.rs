@@ -289,6 +289,70 @@ fn write_wav_with_album(path: &Path, album: &str) {
     std::fs::write(path, out).unwrap();
 }
 
+/// WAV с одной ID3v2.3-рамкой APIC (встроенная картинка трека) — как у
+/// реальных файлов с album art.
+fn write_wav_with_picture(path: &Path, picture: &[u8]) {
+    let sample_rate: u32 = 8000;
+    let data_len = sample_rate; // one second of silence
+
+    // APIC v2.3 payload: encoding(0 = ISO-8859-1) + MIME\0 + picture type +
+    // description\0 + binary data.
+    let mut payload = Vec::new();
+    payload.push(0u8);
+    payload.extend_from_slice(b"image/png");
+    payload.push(0u8);
+    payload.push(3u8); // front cover
+    payload.push(0u8); // пустое описание
+    payload.extend_from_slice(picture);
+
+    let mut frames = Vec::new();
+    frames.extend_from_slice(b"APIC");
+    frames.extend_from_slice(&(payload.len() as u32).to_be_bytes());
+    frames.extend_from_slice(&[0u8; 2]); // flags
+    frames.extend_from_slice(&payload);
+
+    // ID3v2 header with a synchsafe size of the frame section.
+    let synchsafe = |n: usize| -> [u8; 4] {
+        [
+            ((n >> 21) & 0x7f) as u8,
+            ((n >> 14) & 0x7f) as u8,
+            ((n >> 7) & 0x7f) as u8,
+            (n & 0x7f) as u8,
+        ]
+    };
+    let mut id3 = Vec::new();
+    id3.extend_from_slice(b"ID3");
+    id3.extend_from_slice(&[3, 0]); // v2.3.0
+    id3.extend_from_slice(&[0u8]); // flags
+    id3.extend_from_slice(synchsafe(frames.len()).as_slice());
+    id3.extend_from_slice(&frames);
+    if id3.len() % 2 == 1 {
+        id3.push(0); // RIFF chunks are padded to an even size.
+    }
+
+    let riff_size = 4 + (8 + id3.len()) + (8 + 16) + (8 + data_len as usize);
+    let mut out = Vec::new();
+    out.extend_from_slice(b"RIFF");
+    out.extend_from_slice(&(riff_size as u32).to_le_bytes());
+    out.extend_from_slice(b"WAVE");
+    out.extend_from_slice(b"id3 ");
+    out.extend_from_slice(&(id3.len() as u32).to_le_bytes());
+    out.extend_from_slice(&id3);
+    out.extend_from_slice(b"fmt ");
+    out.extend_from_slice(&16u32.to_le_bytes());
+    out.extend_from_slice(&1u16.to_le_bytes()); // PCM
+    out.extend_from_slice(&1u16.to_le_bytes()); // mono
+    out.extend_from_slice(&sample_rate.to_le_bytes());
+    out.extend_from_slice(&sample_rate.to_le_bytes());
+    out.extend_from_slice(&1u16.to_le_bytes()); // block align
+    out.extend_from_slice(&8u16.to_le_bytes()); // bits per sample
+    out.extend_from_slice(b"data");
+    out.extend_from_slice(&data_len.to_le_bytes());
+    out.extend_from_slice(&vec![128u8; data_len as usize]);
+
+    std::fs::write(path, out).unwrap();
+}
+
 /// Minimal PNG: signature + IHDR with the given dimensions. The importer only probes
 /// headers for the square check, it never decodes the pixels.
 fn write_png(path: &Path, width: u32, height: u32) {
@@ -549,6 +613,47 @@ async fn import_stores_a_downscaled_cover_preview() {
     assert_eq!(img.width(), 320);
     assert_eq!(img.height(), 240);
     assert_eq!(detail.images[0].preview_path.as_deref(), Some(image_preview));
+}
+
+#[tokio::test]
+async fn import_stores_the_tracks_own_cover() {
+    let paths = temp_paths("track-cover");
+    let source = paths.data_dir.join("source");
+    std::fs::create_dir_all(&source).unwrap();
+    let png_path = source.join("art.png");
+    write_real_png(&png_path, 640, 480);
+    let picture = std::fs::read(&png_path).unwrap();
+    write_wav_with_picture(&source.join("01 - song.wav"), &picture);
+
+    let job = run_import(&paths, &source).await;
+    assert_eq!(job.status, "done");
+    assert_eq!(job.imported, 1);
+
+    let pool = db::create_pool(&paths).await.unwrap();
+    let row: (Option<String>, Option<String>) =
+        sqlx::query_as("SELECT cover_path, cover_preview_path FROM tracks")
+            .fetch_one(&pool)
+            .await
+            .unwrap();
+    let cover = row.0.expect("трек получает собственную обложку");
+    let preview = row.1.expect("обложка трека получает превью");
+    assert!(cover.starts_with("covers/tracks/"));
+    assert!(cover.ends_with(".png"));
+    assert!(preview.starts_with("covers/tracks/previews/"));
+    assert!(preview.ends_with(".jpg"));
+    // Content-addressed: имя файла — blake3-хэш байтов картинки.
+    let hash = blake3::hash(&picture).to_hex().to_string();
+    assert!(cover.starts_with(&format!("covers/tracks/{hash}")));
+
+    // Файсы на диске; превью уменьшено до 320px.
+    assert!(std::fs::exists(paths.data_dir.join(&cover)).unwrap());
+    let bytes = std::fs::read(paths.data_dir.join(&preview)).unwrap();
+    let img = image::load_from_memory(&bytes).unwrap();
+    assert_eq!(img.width(), 320);
+
+    // Read model отдаёт cover_path как cache-busting ключ.
+    let page = server::repo::library::list_tracks(&pool, 10, 0).await.unwrap();
+    assert_eq!(page.tracks[0].cover_key.as_deref(), Some(cover.as_str()));
 }
 
 #[tokio::test]

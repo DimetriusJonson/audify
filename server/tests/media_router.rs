@@ -189,6 +189,106 @@ async fn cover_without_image_is_404() {
 }
 
 // ---------------------------------------------------------------------------
+// Track covers: своя картинка → обложка альбома → картинка артиста.
+// ---------------------------------------------------------------------------
+
+#[tokio::test]
+async fn track_cover_serves_its_own_preview_by_default() {
+    let (state, dir) = env("track-cover").await;
+    std::fs::create_dir_all(dir.join("covers/tracks/previews")).unwrap();
+    std::fs::write(dir.join("covers/tracks/t1.png"), b"track-original").unwrap();
+    std::fs::write(dir.join("covers/tracks/previews/t1.jpg"), b"track-preview").unwrap();
+    let track = add_track(&state.pool, "Трек", "media/track.mp3", false).await;
+    sqlx::query(
+        "UPDATE tracks SET cover_path = 'covers/tracks/t1.png', \
+         cover_preview_path = 'covers/tracks/previews/t1.jpg' WHERE id = ?",
+    )
+    .bind(track)
+    .execute(&state.pool)
+    .await
+    .unwrap();
+
+    // Default: превью трека.
+    let resp = get_cover(state.clone(), &format!("/media/covers/track/{track}")).await;
+    assert_eq!(resp.status(), StatusCode::OK);
+    assert_eq!(resp.headers()[header::CONTENT_TYPE], "image/jpeg");
+    assert_eq!(body_bytes(resp).await, b"track-preview");
+
+    // Full: оригинал трека.
+    let resp = get_cover(state, &format!("/media/covers/track/{track}?size=full")).await;
+    assert_eq!(resp.status(), StatusCode::OK);
+    assert_eq!(resp.headers()[header::CONTENT_TYPE], "image/png");
+    assert_eq!(body_bytes(resp).await, b"track-original");
+}
+
+#[tokio::test]
+async fn track_cover_falls_back_to_the_album_cover() {
+    let (state, dir) = env("track-cover-album").await;
+    std::fs::create_dir_all(dir.join("covers/albums/previews")).unwrap();
+    std::fs::write(dir.join("covers/albums/a1.png"), b"album-original").unwrap();
+    std::fs::write(dir.join("covers/albums/previews/a1.jpg"), b"album-preview").unwrap();
+
+    let artist_id: (i64,) =
+        sqlx::query_as("INSERT INTO artists (name) VALUES ('Артист') RETURNING id")
+            .fetch_one(&state.pool)
+            .await
+            .unwrap();
+    let album_id: (i64,) = sqlx::query_as(
+        "INSERT INTO albums (artist_id, title, cover_path, cover_preview_path, created_at) \
+         VALUES (?, 'Album', 'covers/albums/a1.png', 'covers/albums/previews/a1.jpg', ?) \
+         RETURNING id",
+    )
+    .bind(artist_id.0)
+    .bind(server::models::now_rfc3339())
+    .fetch_one(&state.pool)
+    .await
+    .unwrap();
+    let track = add_track(&state.pool, "Трек", "media/track.mp3", false).await;
+    sqlx::query("UPDATE tracks SET album_id = ? WHERE id = ?")
+        .bind(album_id.0)
+        .bind(track)
+        .execute(&state.pool)
+        .await
+        .unwrap();
+
+    let resp = get_cover(state, &format!("/media/covers/track/{track}")).await;
+    assert_eq!(resp.status(), StatusCode::OK);
+    assert_eq!(body_bytes(resp).await, b"album-preview");
+}
+
+#[tokio::test]
+async fn track_cover_falls_back_to_the_artist_image() {
+    let (state, dir) = env("track-cover-artist").await;
+    std::fs::create_dir_all(dir.join("covers/artists")).unwrap();
+    std::fs::write(dir.join("covers/artists/a1.png"), b"artist-original").unwrap();
+
+    let track = add_track(&state.pool, "Трек", "media/track.mp3", false).await;
+    let artist_id: (i64,) =
+        sqlx::query_as("SELECT artist_id FROM tracks WHERE id = ?")
+            .bind(track)
+            .fetch_one(&state.pool)
+            .await
+            .unwrap();
+    sqlx::query("UPDATE artists SET image_path = 'covers/artists/a1.png' WHERE id = ?")
+        .bind(artist_id.0)
+        .execute(&state.pool)
+        .await
+        .unwrap();
+
+    let resp = get_cover(state, &format!("/media/covers/track/{track}")).await;
+    assert_eq!(resp.status(), StatusCode::OK);
+    assert_eq!(body_bytes(resp).await, b"artist-original");
+}
+
+#[tokio::test]
+async fn track_cover_without_any_image_is_404() {
+    let (state, _dir) = env("track-cover-none").await;
+    let track = add_track(&state.pool, "Трек", "media/track.mp3", false).await;
+    let resp = get_cover(state, &format!("/media/covers/track/{track}")).await;
+    assert_eq!(resp.status(), StatusCode::NOT_FOUND);
+}
+
+// ---------------------------------------------------------------------------
 // Gallery images: preview by default, `size=full` for the lightbox.
 // ---------------------------------------------------------------------------
 

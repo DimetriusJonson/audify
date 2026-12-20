@@ -108,6 +108,7 @@ mod tests {
                 true_peak_dbtp: None,
                 album_integrated_lufs: None,
                 album_true_peak_dbtp: None,
+                cover_key: None,
                 musical_mode: None,
                 genre_family: None,
                 mood_tags: "[]".into(),

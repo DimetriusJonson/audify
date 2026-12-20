@@ -8,7 +8,7 @@ use leptos::prelude::*;
 use leptos_router::components::A;
 
 use crate::api::{self, ApiError, SmartIndex, SmartPlaylist, SmartTrack, TrackView};
-use crate::components::icons::{IconPause, IconPlay};
+use crate::components::cover::Cover;
 use crate::components::menu::TrackMenu;
 use crate::components::smart::{
     AnalysisProgress, PresetCard, activity_label, genre_family_label, mood_tag_label,
@@ -459,6 +459,7 @@ pub fn SmartPlaylistPage(
                                             <thead class="sticky top-0 z-10 bg-surface-alt text-left text-xs uppercase tracking-wide text-ink-muted">
                                                 <tr>
                                                     <th class="w-10 px-3 py-2 font-medium">#</th>
+                                                    <th class="w-14 px-3 py-2"></th>
                                                     <th class="px-3 py-2 font-medium">{t_string!(i18n, table_title)}</th>
                                                     <th class="hidden px-3 py-2 font-medium md:table-cell">{t_string!(i18n, table_artist)}</th>
                                                     <th class="hidden px-3 py-2 font-medium lg:table-cell">BPM</th>
@@ -495,8 +496,35 @@ fn SmartTrackRow(
     let i18n = use_i18n();
     let track = smart.track.clone();
     let current = player.current();
-    let is_playing = player.is_playing;
     let is_current = move || current.get().as_ref().map(|t| t.id == track.id).unwrap_or(false);
+
+    // Play/pause поверх обложки: та же логика, что и клик по строке.
+    let row_id = track.id;
+    let playing = Signal::derive(move || {
+        current
+            .get()
+            .as_ref()
+            .map(|t| t.id == row_id)
+            .unwrap_or(false)
+    });
+    let on_cover_play: Arc<dyn Fn() + Send + Sync> = {
+        let player = player.clone();
+        let all = all.clone();
+        let key = key.clone();
+        Arc::new(move || {
+            let is_current = player
+                .current()
+                .get()
+                .as_ref()
+                .map(|t| t.id == row_id)
+                .unwrap_or(false);
+            if is_current {
+                player.toggle_play();
+            } else {
+                player.play_context(all.as_ref().clone(), index, true, QueueSource::Smart(key.clone()));
+            }
+        })
+    };
 
     let on_click = move || {
         if is_current() {
@@ -532,18 +560,19 @@ fn SmartTrackRow(
             }
         >
             <td class="px-3 py-2 text-ink-muted">
-                <span class=move || if is_current() { "hidden" } else { "inline" }>
-                    {(index + 1).to_string()}
-                </span>
-                <span class=move || if is_current() { "text-primary" } else { "hidden" }>
-                    {move || {
-                        if is_playing.get() {
-                            view! { <IconPause class="h-3.5 w-3.5" /> }.into_any()
-                        } else {
-                            view! { <IconPlay class="h-3.5 w-3.5" /> }.into_any()
-                        }
-                    }}
-                </span>
+                {(index + 1).to_string()}
+            </td>
+            <td class="px-3 py-1.5">
+                <Cover
+                    kind="track"
+                    id=track.id
+                    name=track.title.clone()
+                    class="h-10 w-10"
+                    on_play=on_cover_play
+                    playing=playing
+                    play_plain=true
+                    cover_key=track.cover_key.clone().unwrap_or_default()
+                />
             </td>
             <td class="max-w-0 px-3 py-2">
                 <div class="flex items-center gap-2">
