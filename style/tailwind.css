@@ -463,8 +463,11 @@ input[type="range"].audify-range-vertical {
 
 /* The modal overlay (plan `doc/fullscreen-player-plan.md`): above the header
    (z-40), the floating panel (z-50) and the lightbox/dialogs (z-60); toasts
-   live at z-80 so playback errors stay visible on top of it. The glassmorphism
-   is a translucent tint plus a blur of whatever is behind the modal. */
+   live at z-80 so playback errors stay visible on top of it. The glass is a
+   translucent tint plus a *light* blur: WebView2 renders `backdrop-filter`
+   faithfully, and with a big radius (the old 64px) the busy library behind the
+   modal smeared into shapeless streaks — a small radius keeps the see-through
+   effect readable instead. */
 .fullscreen-overlay {
   position: fixed;
   inset: 0;
@@ -488,8 +491,8 @@ input[type="range"].audify-range-vertical {
       transparent 60%
     ),
     var(--glass-bg);
-  -webkit-backdrop-filter: blur(64px) saturate(150%);
-  backdrop-filter: blur(64px) saturate(150%);
+  -webkit-backdrop-filter: blur(10px) saturate(140%);
+  backdrop-filter: blur(10px) saturate(140%);
   box-shadow: inset 0 0 0 1px var(--glass-border);
   animation: fade-in 180ms ease-out;
   overscroll-behavior: contain;
@@ -498,8 +501,8 @@ input[type="range"].audify-range-vertical {
 /* Inner glass surfaces: the tabs container, the queue panel. */
 .glass-panel {
   background: var(--glass-panel-bg);
-  -webkit-backdrop-filter: blur(28px) saturate(150%);
-  backdrop-filter: blur(28px) saturate(150%);
+  -webkit-backdrop-filter: blur(8px) saturate(140%);
+  backdrop-filter: blur(8px) saturate(140%);
   box-shadow:
     inset 0 0 0 1px var(--glass-border),
     var(--glass-shadow);
@@ -516,8 +519,8 @@ input[type="range"].audify-range-vertical {
   border-radius: 9999px;
   color: var(--text);
   background: var(--glass-panel-bg);
-  -webkit-backdrop-filter: blur(28px) saturate(150%);
-  backdrop-filter: blur(28px) saturate(150%);
+  -webkit-backdrop-filter: blur(8px) saturate(140%);
+  backdrop-filter: blur(8px) saturate(140%);
   box-shadow:
     inset 0 0 0 1px var(--glass-border),
     var(--glass-shadow);
@@ -530,20 +533,18 @@ input[type="range"].audify-range-vertical {
   background: var(--panel-bg-alt-hover);
 }
 
-/* Environments without `backdrop-filter` (old WebKitGTK) lose the blur: an
-   opaque surface keeps the text readable instead of a washed-out tint. */
+/* Environments without `backdrop-filter` (old WebKitGTK) lose the blur: the
+   translucent tint stays on its own, only the frost disappears. */
 @supports not ((backdrop-filter: blur(1px)) or (-webkit-backdrop-filter: blur(1px))) {
   .fullscreen-overlay {
-    background: var(--panel-bg);
+    -webkit-backdrop-filter: none;
+    backdrop-filter: none;
   }
 
   .glass-panel,
   .fullscreen-close {
-    background: var(--panel-bg-alt);
-  }
-
-  .fullscreen-close:hover {
-    background: var(--panel-bg-alt-hover);
+    -webkit-backdrop-filter: none;
+    backdrop-filter: none;
   }
 }
 
