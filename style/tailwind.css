@@ -44,8 +44,8 @@
   --row-hover-bg: #f3f4f6;
   --scrim: rgb(0 0 0 / 0.45);
 
-  --glass-bg: rgb(255 255 255 / 0.97);
-  --glass-panel-bg: rgb(255 255 255 / 0.85);
+  --glass-bg: rgb(255 255 255 / 0.62);
+  --glass-panel-bg: rgb(255 255 255 / 0.45);
   --glass-border: rgb(255 255 255 / 0.55);
   --glass-shadow: 0 32px 90px -36px rgb(17 24 39 / 0.6);
 }
@@ -89,8 +89,8 @@ html[data-theme="dark"] {
   --row-hover-bg: #242424;
   --scrim: rgb(0 0 0 / 0.6);
 
-  --glass-bg: rgb(24 24 24 / 0.97);
-  --glass-panel-bg: rgb(30 30 30 / 0.88);
+  --glass-bg: rgb(24 24 24 / 0.58);
+  --glass-panel-bg: rgb(30 30 30 / 0.42);
   --glass-border: rgb(255 255 255 / 0.12);
   --glass-shadow: 0 32px 90px -30px rgb(0 0 0 / 0.9);
 }
