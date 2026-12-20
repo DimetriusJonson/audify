@@ -166,6 +166,11 @@ pub fn PlayerControls(
         "player-sound-row mt-2"
     };
 
+    // The equalizer block wrapper: the panel stays mounted, the wrapper slides
+    // between `grid-template-rows: 0fr` and `1fr` (see `.eq-collapse`).
+    let eq_wrap_class =
+        move || if eq_expanded.get() { "eq-collapse eq-collapse-open" } else { "eq-collapse" };
+
     view! {
         <div class="w-full">
             <Seekbar player=player.clone() />
@@ -217,8 +222,14 @@ pub fn PlayerControls(
                 </div>
             </div>
 
-            // Extended mode: the equalizer block.
-            {move || eq_expanded.get().then(|| view! { <EqualizerPanel player=eq_panel_player.clone() /> })}
+            // Extended mode: the equalizer block. It stays mounted and slides
+            // in/out via the `grid-template-rows` trick (see `.eq-collapse` in
+            // style/tailwind.css) instead of popping in with a re-mount.
+            <div class=eq_wrap_class>
+                <div class="overflow-hidden">
+                    <EqualizerPanel player=eq_panel_player.clone() />
+                </div>
+            </div>
         </div>
     }
 }

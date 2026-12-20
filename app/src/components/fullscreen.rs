@@ -49,10 +49,13 @@ fn FullscreenModal(player: Arc<PlayerState>) -> impl IntoView {
     // width. `calc(100vh - 34rem)` is the height budget left for the cover
     // once the top bar, heading, controls and the EQ panel are subtracted; the
     // `max(12rem, …)` floor keeps the cover visible on very short windows
-    // (there the modal simply scrolls). Static literals so Tailwind can see
-    // them.
-    let cover_wrap_wide = "w-full";
-    let cover_wrap_narrow = "mx-auto w-full max-w-[max(12rem,calc(100vh_-_34rem))]";
+    // (there the modal simply scrolls). `.cover-wrap` (style/tailwind.css)
+    // animates the width change so it matches the equalizer slide-in. Static
+    // literals so Tailwind can see them. Both states carry a concrete
+    // `max-width` (the wide one far above any column width) because CSS cannot
+    // interpolate `max-width: none`.
+    let cover_wrap_wide = "cover-wrap w-full max-w-[64rem]";
+    let cover_wrap_narrow = "cover-wrap mx-auto w-full max-w-[max(12rem,calc(100vh_-_34rem))]";
     let cover_wrap_class = move || if eq_expanded.get() { cover_wrap_narrow } else { cover_wrap_wide };
 
     // The cover: the same source as the album page (the album cover, falling

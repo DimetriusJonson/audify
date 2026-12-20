@@ -429,6 +429,36 @@ input[type="range"].audify-range-vertical {
   opacity: 1;
 }
 
+/* Equalizer block toggle (fullscreen player): the panel stays mounted and the
+   wrapper animates its height between 0 and the content via the same
+   `grid-template-rows: 0fr → 1fr` trick as the sound row; the inner
+   `overflow-hidden` clips it mid-animation. The duration matches the cover
+   resize transition (`.cover-wrap`) so both changes read as one motion. */
+.eq-collapse {
+  display: grid;
+  grid-template-rows: 0fr;
+  opacity: 0;
+  transition:
+    grid-template-rows 0.25s ease,
+    opacity 0.25s ease;
+}
+
+.eq-collapse-open {
+  grid-template-rows: 1fr;
+  opacity: 1;
+}
+
+.cover-wrap {
+  transition: max-width 0.25s ease;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .eq-collapse,
+  .cover-wrap {
+    transition: none;
+  }
+}
+
 /****************** Fullscreen player *********************/
 
 /* The modal overlay (plan `doc/fullscreen-player-plan.md`): above the header
