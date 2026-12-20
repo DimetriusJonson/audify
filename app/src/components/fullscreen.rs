@@ -374,7 +374,7 @@ fn QueueRow(player: Arc<PlayerState>, index: RwSignal<Option<usize>>, track: Tra
                     </A>
                 </div>
             </td>
-            <td class="py-2 pl-1 text-right align-middle text-xs whitespace-nowrap tabular-nums text-ink-muted">
+            <td class="py-2 pl-1 pr-3 text-right align-middle text-xs whitespace-nowrap tabular-nums text-ink-muted">
                 {api::format_duration(track.duration_ms)}
             </td>
         </tr>
