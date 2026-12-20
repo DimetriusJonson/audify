@@ -11,7 +11,7 @@ use leptos_router::components::A;
 
 use crate::api::{self, TrackView};
 use crate::components::cover::{Cover, CoverSize};
-use crate::components::icons::{IconClose, IconMusic, IconPause, IconPlay};
+use crate::components::icons::{IconClose, IconMusic};
 use crate::components::player::PlayerControls;
 use crate::components::table::clicked_link;
 use crate::i18n::{t_string, use_i18n};
@@ -273,21 +273,6 @@ fn QueueRow(player: Arc<PlayerState>, index: RwSignal<Option<usize>>, track: Tra
             "group cursor-pointer border-t border-line-soft hover:bg-row-hover"
         }
     };
-    let number_class = move || {
-        if is_current() {
-            "text-xs tabular-nums transition-opacity opacity-0"
-        } else {
-            "text-xs tabular-nums transition-opacity group-hover:opacity-0"
-        }
-    };
-    let icon_class = move || {
-        if is_current() {
-            "absolute inset-0 flex items-center justify-center text-primary"
-        } else {
-            "absolute inset-0 hidden items-center justify-center text-primary group-hover:flex"
-        }
-    };
-
     let row_player = player.clone();
     let title_player = player.clone();
     let artist_player = player.clone();
@@ -322,18 +307,10 @@ fn QueueRow(player: Arc<PlayerState>, index: RwSignal<Option<usize>>, track: Tra
             }
         >
             <td class="py-2 pr-1 align-middle text-ink-muted">
-                // Compact cell without empty space: the position number with
-                // the Play/Pause glyph overlaid on it (on hover, and always on
-                // the row that is on the decks; the row click toggles playback).
-                <span class="relative mx-auto flex h-5 w-5 items-center justify-center">
-                    <span class=number_class>{(pos + 1).to_string()}</span>
-                    <span class=icon_class>
-                        {move || if is_playing.get() {
-                            view! { <IconPause class="h-4 w-4"/> }.into_any()
-                        } else {
-                            view! { <IconPlay class="h-4 w-4"/> }.into_any()
-                        }}
-                    </span>
+                // Just the position number: the Play/Pause glyph lives only on
+                // the cover cell (the row click toggles playback too).
+                <span class="mx-auto flex h-5 w-5 items-center justify-center text-xs tabular-nums">
+                    {(pos + 1).to_string()}
                 </span>
             </td>
             <td class="py-1.5 pr-1 align-middle">
