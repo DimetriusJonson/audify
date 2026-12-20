@@ -105,16 +105,6 @@ impl LibraryMarker {
     }
 }
 
-/// Читабельный текст проблемы для баннера UI.
-pub fn problem_text(problem: LibraryProblem) -> &'static str {
-    match problem {
-        LibraryProblem::NotFound => "папка не найдена",
-        LibraryProblem::NotInitialized => "папка не инициализирована",
-        LibraryProblem::ForeignLibrary => "в папке чужая библиотека",
-        LibraryProblem::PermissionDenied => "нет прав на запись",
-    }
-}
-
 /// Новый идентификатор библиотеки: blake3 от времени/процесса/счётчика.
 /// UUID-зависимость не вводится — id остаётся непрозрачной строкой.
 pub fn generate_library_id() -> String {
@@ -313,11 +303,6 @@ impl AppPaths {
     /// Атомарно подменяет корень: все клоны `AppPaths` видят новый путь (§5.1).
     pub fn switch_library(&self, root: LibraryRoot) {
         self.library.store(Arc::new(root));
-    }
-
-    /// Путь к `library.json` в `data_dir`.
-    pub fn pointer_path(&self) -> PathBuf {
-        self.data_dir.join(POINTER_FILE)
     }
 }
 

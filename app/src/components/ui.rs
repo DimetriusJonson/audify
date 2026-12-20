@@ -85,10 +85,3 @@ pub fn EmptyState(
         </div>
     }
 }
-
-#[component]
-pub fn SectionTitle(children: Children) -> impl IntoView {
-    view! {
-        <h2 class="mb-4 text-xl font-semibold text-ink">{children()}</h2>
-    }
-}

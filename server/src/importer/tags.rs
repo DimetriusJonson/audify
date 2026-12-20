@@ -142,10 +142,3 @@ fn codec_name(file_type: FileType) -> String {
         _ => "unknown".into(),
     }
 }
-
-/// Year extraction from a free-form tag string ("1999", "1999-05", "Best of 2001").
-pub fn year_from_text(text: Option<&str>) -> Option<u16> {
-    let digits: String = text?.chars().filter(char::is_ascii_digit).collect();
-    let year: u16 = digits.get(..4)?.parse().ok()?;
-    is_plausible_year(&year).then_some(year)
-}

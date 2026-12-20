@@ -1,29 +1,6 @@
 //! Genre families (plan §5.5): normalizes a raw genre tag (RU/EN aliases)
 //! into one of the fixed families used by smart-playlist filters.
 
-pub const FAMILIES: &[&str] = &[
-    "pop",
-    "rock",
-    "metal",
-    "electronic",
-    "hiphop",
-    "rnb",
-    "jazz",
-    "classical",
-    "folk",
-    "country",
-    "reggae",
-    "latin",
-    "blues",
-    "soul",
-    "funk",
-    "ambient",
-    "soundtrack",
-    "vocal",
-    "children",
-    "unknown",
-];
-
 /// Alias table: lowercase tag fragment → family. Matched as substrings after
 /// normalization; longer aliases first where overlap matters («heavy metal»
 /// must not fall into the «метал» branch before its own row).

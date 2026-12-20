@@ -14,7 +14,6 @@ axum = { version = "0.8", features = ["macros"] }
 async-stream = "0.3"
 blake3 = "1"
 base64 = "0.22"
-bytes = "1"
 chrono = { version = "0.4", features = ["clock", "std"] }
 console_error_panic_hook = "0.1"
 dirs = "6"
@@ -26,7 +25,6 @@ gloo-net = { version = "0.7", features = ["http"] }
 gloo-storage = "0.4"
 gloo-timers = { version = "0.3", features = ["futures"] }
 http = "1"
-http-body = "1"
 # Только декодеры нужных форматов + JPEG/WebP-энкодеры для preview-обложек.
 image = { version = "0.25", default-features = false, features = ["jpeg", "png", "webp", "bmp", "gif", "tiff"] }
 log = "0.4"

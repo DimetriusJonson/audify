@@ -707,10 +707,6 @@ pub(crate) enum FileOutcome {
     Failed(String),
 }
 
-pub fn audio_extensions() -> &'static [&'static str] {
-    AUDIO_EXTS
-}
-
 pub fn media_path_for(paths: &AppPaths, rel_path: &str) -> Option<PathBuf> {
     paths.resolve_rel(rel_path)
 }

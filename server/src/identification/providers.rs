@@ -45,12 +45,6 @@ pub enum ProviderError {
     Transient(String),
 }
 
-impl ProviderError {
-    pub fn is_invalid_key(&self) -> bool {
-        matches!(self, ProviderError::InvalidKey)
-    }
-}
-
 #[async_trait]
 pub trait MetadataProvider: Send + Sync {
     async fn lookup(&self, req: &LookupRequest) -> Result<Option<LookupResult>, ProviderError>;

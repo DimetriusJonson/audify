@@ -30,25 +30,6 @@ pub struct QueuedTrack {
     pub duration_s: Option<i64>,
 }
 
-/// The fields missing *right now* (plan §5.1) plus whether a cover is absent.
-pub struct TrackState {
-    pub track_id: i64,
-    pub file_stem: String,
-    pub title: Option<String>,
-    pub artist: Option<String>,
-    pub album: Option<String>,
-    pub year: Option<i32>,
-    pub genre: Option<String>,
-    pub track_no: Option<i32>,
-    pub disc_no: Option<i32>,
-    /// `albums.cover_path` of the track's album.
-    pub album_cover: Option<String>,
-    /// Whether the file itself carries an embedded picture.
-    pub embedded_picture: bool,
-    pub locked: bool,
-    pub missing_json: String,
-}
-
 /// Atomically claims the next pending track (`pending → running`, plan §9.2).
 pub async fn claim_next(pool: &DbPool, version: i64) -> Result<Option<QueuedTrack>, AppError> {
     let now = now_rfc3339();

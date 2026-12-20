@@ -33,14 +33,6 @@ pub async fn get_job(pool: &DbPool, id: i64) -> Result<ImportJob, AppError> {
     .ok_or_else(|| AppError::not_found(format!("задача импорта {id}")))
 }
 
-pub async fn list_jobs(pool: &DbPool) -> Result<Vec<ImportJob>, AppError> {
-    Ok(sqlx::query_as(crate::sqlsafe::safe(format!(
-        "SELECT {JOB_COLUMNS} FROM import_jobs ORDER BY id DESC LIMIT 50"
-    )))
-    .fetch_all(pool)
-    .await?)
-}
-
 /// The first unfinished job, if any. The server refuses to start a second import
 /// while one is running.
 pub async fn active_job(pool: &DbPool) -> Result<Option<ImportJob>, AppError> {
