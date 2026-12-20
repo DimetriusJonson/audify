@@ -12,7 +12,7 @@ pub fn ToastHost(toasts: std::sync::Arc<ToastStore>) -> impl IntoView {
     let list = toasts.toasts();
 
     view! {
-        <div class="pointer-events-none fixed bottom-4 right-4 z-[60] flex w-[min(92vw,360px)] flex-col gap-2">
+        <div class="pointer-events-none fixed bottom-4 right-4 z-[80] flex w-[min(92vw,360px)] flex-col gap-2">
             {move || {
                 list.get()
                     .into_iter()

@@ -27,6 +27,29 @@ fn initials_of(name: &str) -> String {
         .collect()
 }
 
+/// Which cover resolution to request. `Preview` is the small derivative served
+/// by default; `Full` is the original (the fullscreen player's big cover).
+#[derive(Clone, Copy, Default, PartialEq, Eq)]
+pub enum CoverSize {
+    #[default]
+    Preview,
+    Full,
+}
+
+/// Appends the cache-busting suffix to a cover URL: `?v=` when the URL has no
+/// query yet, `&v=` when it already carries one (`?size=full`). A nonce > 0
+/// (the in-session upload signal) wins over the stored cover key.
+fn with_cache_bust(url: &str, nonce: i64, cover_key: Option<&str>) -> String {
+    let sep = if url.contains('?') { "&" } else { "?" };
+    if nonce > 0 {
+        format!("{url}{sep}v={nonce}")
+    } else if let Some(key) = cover_key.filter(|key| !key.is_empty()) {
+        format!("{url}{sep}v={key}")
+    } else {
+        url.to_string()
+    }
+}
+
 /// A square cover. `kind` is `artist|album|playlist`; a missing cover (404) leaves
 /// the initials placeholder visible. `on_play` shows the centred Play button on
 /// hover and fires with it. `zoomable` turns the cover into a click target that
@@ -47,6 +70,7 @@ pub fn Cover(
     #[prop(optional)] cover_v: Option<RwSignal<i64>>,
     #[prop(optional)] cover_key: Option<String>,
     #[prop(optional)] zoomable: bool,
+    #[prop(optional)] size: CoverSize,
 ) -> impl IntoView {
     let i18n = use_i18n();
     let hue = hue_of(&name);
@@ -78,15 +102,12 @@ pub fn Cover(
     let image = view! {
         <img
             src=move || {
-                let url = cover_url(kind, id);
+                let url = match size {
+                    CoverSize::Full => cover_full_url(kind, id),
+                    CoverSize::Preview => cover_url(kind, id),
+                };
                 let nonce = cover_v.map(|v| v.get()).unwrap_or(0);
-                if nonce > 0 {
-                    format!("{url}?v={nonce}")
-                } else if let Some(key) = image_key.as_deref().filter(|key| !key.is_empty()) {
-                    format!("{url}?v={key}")
-                } else {
-                    url
-                }
+                with_cache_bust(&url, nonce, image_key.as_deref())
             }
             alt=name.clone()
             loading="lazy"
@@ -146,13 +167,11 @@ pub fn Cover(
                 // the original on demand. The same cache-busting nonce as the
                 // preview keeps a freshly uploaded original from being served
                 // from the browser cache.
-                let mut src = cover_full_url(kind, id);
-                let nonce = cover_v.map(|v| v.get()).unwrap_or(0);
-                if nonce > 0 {
-                    src.push_str(&format!("&v={nonce}"));
-                } else if let Some(key) = cover_key.as_deref().filter(|key| !key.is_empty()) {
-                    src.push_str(&format!("&v={key}"));
-                }
+                let src = with_cache_bust(
+                    &cover_full_url(kind, id),
+                    cover_v.map(|v| v.get()).unwrap_or(0),
+                    cover_key.as_deref(),
+                );
                 view! {
                     <Lightbox src=src alt=name.clone() on_close=Callback::new(move |_| set_zoomed.set(false)) />
                 }

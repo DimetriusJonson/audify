@@ -9,6 +9,7 @@ use leptos_router::components::{A, Outlet, ParentRoute, Route, Router, Routes};
 use leptos_router::path;
 
 use crate::components::create_playlist::{CreatePlaylistHost, CreatePlaylistStore};
+use crate::components::fullscreen::FullscreenPlayer;
 use crate::components::import::ImportProgress;
 use crate::components::layout::Header;
 use crate::components::library_settings::{LibraryBanner, LibraryMoveCard};
@@ -145,6 +146,7 @@ fn AppShell() -> impl IntoView {
                 </main>
 
                 <PlayerPanel player=player.clone() />
+                <FullscreenPlayer player=player.clone() />
                 <ImportProgress imports=imports.clone() />
                 <LibraryMoveCard library=library.clone() toasts=toasts.clone() />
                 <CreatePlaylistHost store=dialog toasts=toasts.clone() />

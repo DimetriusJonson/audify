@@ -683,6 +683,10 @@ pub struct PlayerState {
     pub panel_visible: RwSignal<bool>,
     pub panel_x: RwSignal<i32>,
     pub panel_y: RwSignal<i32>,
+    /// The fullscreen player modal (plan `doc/fullscreen-player-plan.md`):
+    /// opened by the player's fullscreen button, closed by its X / `Escape` /
+    /// `close_panel`. Never persisted — a fresh start is always closed.
+    pub fullscreen_open: RwSignal<bool>,
     /// The extended player mode shows the equalizer block.
     pub eq_expanded: RwSignal<bool>,
     pub eq_enabled: RwSignal<bool>,
@@ -794,6 +798,7 @@ impl PlayerState {
             panel_visible: RwSignal::new(false),
             panel_x: RwSignal::new(panel_x),
             panel_y: RwSignal::new(panel_y),
+            fullscreen_open: RwSignal::new(false),
             eq_expanded: RwSignal::new(eq_expanded),
             eq_enabled: RwSignal::new(eq_enabled),
             eq_preset: RwSignal::new(eq_preset),
@@ -860,10 +865,18 @@ impl PlayerState {
             cb.forget();
         }
 
-        // Keyboard: Space toggles playback, arrows seek ±5 s (never inside an input).
+        // Keyboard: Escape closes the fullscreen modal, Space toggles playback,
+        // arrows seek ±5 s (never inside an input).
         if let Some(window) = web_sys::window() {
             let st = Arc::clone(&self);
             let cb = Closure::wrap(Box::new(move |e: web_sys::KeyboardEvent| {
+                // Escape is checked before the input guard: the fullscreen modal
+                // hosts range sliders, and its close must work with them focused.
+                if e.key() == "Escape" && st.fullscreen_open.get_untracked() {
+                    e.prevent_default();
+                    st.close_fullscreen();
+                    return;
+                }
                 let in_field = e
                     .target()
                     .and_then(|t| t.dyn_into::<web_sys::HtmlElement>().ok())
@@ -1070,6 +1083,27 @@ impl PlayerState {
         self.current_memo
     }
 
+    /// Opens the fullscreen player modal (plan `doc/fullscreen-player-plan.md`).
+    pub fn open_fullscreen(&self) {
+        self.fullscreen_open.set(true);
+    }
+
+    /// Closes the fullscreen modal without touching playback — unlike
+    /// [`Self::close_panel`], the music keeps going.
+    pub fn close_fullscreen(&self) {
+        self.fullscreen_open.set(false);
+    }
+
+    /// Jumps to a concrete queue position (a click on the fullscreen queue
+    /// table). The current queue order is kept as-is — no reshuffle happens.
+    pub fn play_queue_index(&self, index: usize) {
+        if index >= self.queue.get_untracked().len() {
+            return;
+        }
+        self.index.set(Some(index));
+        self.load_and_play();
+    }
+
     // -- controls --------------------------------------------------------------
 
     /// Sets the queue and starts (or stops) at `start`. `source` names where the
@@ -1273,6 +1307,8 @@ impl PlayerState {
     pub fn close_panel(&self) {
         self.panel_visible.set(false);
         let _ = LocalStorage::set(PANEL_VISIBLE_KEY, false);
+        // The fullscreen modal belongs to the panel: closing the panel closes it too.
+        self.close_fullscreen();
         // Closing the panel stops the music, not just hides the controls.
         if let Some(audio) = self.audio.get() {
             let _ = audio.pause();

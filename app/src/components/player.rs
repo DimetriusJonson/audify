@@ -11,8 +11,8 @@ use wasm_bindgen::JsCast;
 use crate::api::TrackView;
 use crate::components::equalizer::EqualizerPanel;
 use crate::components::icons::{
-    IconClose, IconEq, IconMusic, IconNext, IconNormalize, IconPause, IconPlay, IconPrev,
-    IconRepeat, IconRepeatOne, IconShuffle, IconVolume, IconVolumeMute,
+    IconClose, IconEq, IconFullscreen, IconMusic, IconNext, IconNormalize, IconPause, IconPlay,
+    IconPrev, IconRepeat, IconRepeatOne, IconShuffle, IconVolume, IconVolumeMute,
 };
 use crate::components::ui::IconButton;
 use crate::i18n::{t_string, use_i18n};
@@ -83,7 +83,6 @@ pub fn PlayerPanel(player: Arc<PlayerState>) -> impl IntoView {
     let i18n = use_i18n();
     let visible = player.panel_visible;
     let current = player.current();
-    let is_playing = player.is_playing;
 
     let on_drag = drag_panel(player.clone());
     let drag_down = on_drag.clone();
@@ -92,13 +91,9 @@ pub fn PlayerPanel(player: Arc<PlayerState>) -> impl IntoView {
     let drag_cancel = on_drag.clone();
 
     let eq_expanded = player.eq_expanded;
-    let eq_panel_player = player.clone();
 
     let style_player = player.clone();
     let close_player = player.clone();
-    let prev_player = player.clone();
-    let toggle_player = player.clone();
-    let next_player = player.clone();
 
     let panel = view! {
         <div
@@ -132,6 +127,47 @@ pub fn PlayerPanel(player: Arc<PlayerState>) -> impl IntoView {
                 </button>
             </div>
 
+            <PlayerControls player=player.clone() show_fullscreen_button=true />
+        </div>
+    };
+
+    panel
+}
+
+/// The transport + sound controls shared by the floating panel and the
+/// fullscreen modal (plan `doc/fullscreen-player-plan.md`): seekbar, transport,
+/// the sound row (volume / normalization / EQ / fullscreen) and the equalizer
+/// block in the expanded mode.
+///
+/// `always_expanded` keeps the sound row visible without hover (fullscreen);
+/// `show_fullscreen_button` adds the fullscreen toggle (floating panel only).
+#[component]
+pub fn PlayerControls(
+    player: Arc<PlayerState>,
+    #[prop(optional)] always_expanded: bool,
+    #[prop(optional)] show_fullscreen_button: bool,
+) -> impl IntoView {
+    let i18n = use_i18n();
+    let is_playing = player.is_playing;
+    let eq_expanded = player.eq_expanded;
+
+    let prev_player = player.clone();
+    let toggle_player = player.clone();
+    let next_player = player.clone();
+    let eq_panel_player = player.clone();
+
+    // The floating panel hides the sound row until hover (`.player-sound-row`
+    // + `.group:hover`); the fullscreen mode keeps it always open. The
+    // grid-rows 0fr ↔ 1fr trick needs the single `overflow-hidden` wrapper
+    // below to clip mid-animation.
+    let sound_row_class = if always_expanded {
+        "player-sound-row player-sound-row-open mt-2"
+    } else {
+        "player-sound-row mt-2"
+    };
+
+    view! {
+        <div class="w-full">
             <Seekbar player=player.clone() />
 
             <div class="mt-2 flex items-center justify-center gap-1">
@@ -163,12 +199,9 @@ pub fn PlayerPanel(player: Arc<PlayerState>) -> impl IntoView {
                 <RepeatToggle player=player.clone() />
             </div>
 
-            // Sound row: volume on the left edge, normalization/equalizer
-            // buttons on the right. Shown only while the pointer is over the
-            // player; the expand/collapse is animated (see `.player-sound-row`
-            // in style/tailwind.css — the grid-rows 0fr ↔ 1fr trick needs the
-            // single `overflow-hidden` wrapper below to clip mid-animation).
-            <div class="player-sound-row mt-2">
+            // Sound row: volume on the left edge, normalization/equalizer/
+            // fullscreen buttons on the right.
+            <div class=sound_row_class>
                 <div class="overflow-hidden">
                     <div class="flex items-center justify-between gap-2">
                         <div class="flex min-w-0 items-center gap-1.5">
@@ -177,6 +210,8 @@ pub fn PlayerPanel(player: Arc<PlayerState>) -> impl IntoView {
                         <div class="flex items-center gap-1">
                             <NormalizeToggle player=player.clone() />
                             <EqToggle player=player.clone() />
+                            {show_fullscreen_button
+                                .then(|| view! { <FullscreenToggle player=player.clone() /> })}
                         </div>
                     </div>
                 </div>
@@ -185,9 +220,23 @@ pub fn PlayerPanel(player: Arc<PlayerState>) -> impl IntoView {
             // Extended mode: the equalizer block.
             {move || eq_expanded.get().then(|| view! { <EqualizerPanel player=eq_panel_player.clone() /> })}
         </div>
-    };
+    }
+}
 
-    panel
+/// «Во весь экран»: opens the fullscreen player modal.
+#[component]
+fn FullscreenToggle(player: Arc<PlayerState>) -> impl IntoView {
+    let i18n = use_i18n();
+    view! {
+        <button
+            class="inline-flex h-9 w-9 items-center justify-center rounded-full text-ink-muted transition-colors hover:bg-surface-alt hover:text-ink"
+            title=move || t_string!(i18n, player_fullscreen).to_string()
+            aria-label=move || t_string!(i18n, player_fullscreen).to_string()
+            on:click=move |_| player.open_fullscreen()
+        >
+            <IconFullscreen class="h-4 w-4"/>
+        </button>
+    }
 }
 
 #[component]
