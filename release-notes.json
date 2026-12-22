@@ -34,5 +34,9 @@
   "0.2.1": {
     "en": "Fix: after updating through the in-app banner on Windows the app no longer shows the old frontend — the embedded server disables HTTP caching of the app assets, which the WebView2 cache used to keep across restarts; added playback of AAC audio in M4A containers.",
     "ru": "Исправление: после обновления через баннер в приложении на Windows больше не показывается старый фронтенд — встроенный сервер отключает HTTP-кэширование ресурсов приложения, которое кэш WebView2 сохранял между перезапусками; добавлено воспроизведение AAC-звука в контейнере M4A."
+  },
+  "0.3.0": {
+    "en": "Track covers: embedded artwork is extracted at import and shown in a cover column with a play/pause overlay in all track tables, the queue and the mini-player; covers are also looked up in subfolders next to the audio file. Fullscreen player: a fullscreen button and a glass modal with «About track» and «Queue» tabs. Playlists and smart selections are normalized per track. Artist and album search runs through FTS5, so Cyrillic case no longer breaks results. Fixes: glass-modal blur, the language picker on Linux and fullscreen player animations; dead code and unused dependencies removed.",
+    "ru": "Обложки треков: встроенные изображения извлекаются при импорте и показываются в колонке обложек с оверлеем play/pause во всех таблицах треков, очереди и мини-плеере; обложки также ищутся в подпапках рядом с аудиофайлом. Полноэкранный плеер: кнопка «во весь экран» и гласс-модалка с вкладками «О треке» и «Очередь». Плейлисты и умные подборки нормализуются по каждому треку. Поиск артистов и альбомов работает через FTS5 — регистр кириллицы больше не ломает результаты. Исправления: размытие гласс-модалки, выбор языка на Linux, анимации полноэкранного плеера; удалены мёртвый код и неиспользуемые зависимости."
   }
 }
