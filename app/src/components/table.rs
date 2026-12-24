@@ -28,12 +28,16 @@ pub fn clicked_link(e: &web_sys::MouseEvent) -> bool {
 }
 
 /// The track list: clicking anywhere plays the track from that row.
+///
+/// `on_delete` is optional: when provided, the row's "⋯" menu gains a destructive
+/// "Удалить" entry (the album page passes it to delete the track from the library).
 #[component]
 pub fn TrackTable(
     player: Arc<PlayerState>,
     toasts: Arc<ToastStore>,
     tracks: Vec<TrackView>,
     #[prop(optional)] show_album: bool,
+    #[prop(optional)] on_delete: Option<Arc<dyn Fn(TrackView) + Send + Sync>>,
 ) -> impl IntoView {
     let i18n = use_i18n();
     if tracks.is_empty() {
@@ -45,24 +49,47 @@ pub fn TrackTable(
         .into_any();
     }
 
-    let rows: Vec<_> = tracks
-        .iter()
-        .cloned()
-        .enumerate()
-        .map(|(i, track)| {
-            view! {
-                <TrackRow
-                    player=player.clone()
-                    toasts=toasts.clone()
-                    track=track
-                    all=tracks.clone()
-                    index=i
-                    show_album=show_album
-                />
-            }
-            .into_any()
-        })
-        .collect();
+    // Leptos cannot pass an optional prop conditionally, so the two row shapes
+    // (with and without the delete callback) are built as separate views.
+    let rows: Vec<_> = match on_delete.clone() {
+        Some(on_delete) => tracks
+            .iter()
+            .cloned()
+            .enumerate()
+            .map(|(i, track)| {
+                view! {
+                    <TrackRow
+                        player=player.clone()
+                        toasts=toasts.clone()
+                        track=track
+                        all=tracks.clone()
+                        index=i
+                        show_album=show_album
+                        on_delete=on_delete.clone()
+                    />
+                }
+                .into_any()
+            })
+            .collect(),
+        None => tracks
+            .iter()
+            .cloned()
+            .enumerate()
+            .map(|(i, track)| {
+                view! {
+                    <TrackRow
+                        player=player.clone()
+                        toasts=toasts.clone()
+                        track=track
+                        all=tracks.clone()
+                        index=i
+                        show_album=show_album
+                    />
+                }
+                .into_any()
+            })
+            .collect(),
+    };
 
     view! {
         <div class="overflow-hidden rounded-xl border border-line">
@@ -98,9 +125,29 @@ fn TrackRow(
     all: Vec<TrackView>,
     index: usize,
     show_album: bool,
+    #[prop(optional)] on_delete: Option<Arc<dyn Fn(TrackView) + Send + Sync>>,
 ) -> impl IntoView {
     let i18n = use_i18n();
     let current = player.current();
+
+    // Row-level delete closure for the "⋯" menu: bound to this row's track.
+    let row_delete: Option<Arc<dyn Fn() + Send + Sync>> = on_delete.clone().map(|on_delete| {
+        let track = track.clone();
+        let callback: Arc<dyn Fn() + Send + Sync> = Arc::new(move || on_delete(track.clone()));
+        callback
+    });
+
+    // Leptos cannot pass an optional prop conditionally, so the two menu shapes
+    // (with and without the delete entry) are built as separate views.
+    let menu: AnyView = match row_delete {
+        Some(on_delete) => {
+            view! { <TrackMenu toasts=toasts.clone() track=track.clone() on_delete=on_delete /> }
+                .into_any()
+        }
+        None => {
+            view! { <TrackMenu toasts=toasts.clone() track=track.clone() /> }.into_any()
+        }
+    };
 
     let is_current = move || current.get().as_ref().map(|t| t.id == track.id).unwrap_or(false);
 
@@ -204,8 +251,16 @@ fn TrackRow(
             })}
             <td class="px-3 py-2 text-right">
                 <div class="flex items-center justify-end gap-1.5">
-                    <span class="opacity-0 transition-opacity group-hover:opacity-100">
-                        <TrackMenu toasts=toasts.clone() track=track.clone() />
+                    {/* The wrapper swallows clicks from the "⋯" menu and its dialogs:
+                        confirming a delete removes the dialog synchronously, so the
+                        card-level stop_propagation may be gone before the click
+                        bubbles up to the row — this stable ancestor always stops it
+                        before the row's play handler sees it. */}
+                    <span
+                        class="opacity-0 transition-opacity group-hover:opacity-100"
+                        on:click=move |e| e.stop_propagation()
+                    >
+                        {menu}
                     </span>
                     <span class="tabular-nums text-ink-muted">
                         {crate::api::format_duration(track.duration_ms)}

@@ -399,6 +399,23 @@ pub async fn album_tracks(pool: &DbPool, album_id: i64) -> Result<Vec<TrackView>
     .await?)
 }
 
+/// Deletes a single track from the library: playlist memberships, play history,
+/// analysis and identification rows cascade away, and the FTS trigger cleans the
+/// search index. The track's cover file stays on disk — cover names are a hash of
+/// the image bytes, so tracks with the same cover share one file.
+///
+/// Returns the data-dir-relative audio path so the caller can remove it from disk.
+pub async fn delete_track(pool: &DbPool, id: i64) -> Result<Vec<String>, AppError> {
+    let track: (String,) = sqlx::query_as("SELECT path FROM tracks WHERE id = ?")
+        .bind(id)
+        .fetch_optional(pool)
+        .await?
+        .ok_or_else(|| AppError::not_found(format!("трек {id}")))?;
+
+    sqlx::query("DELETE FROM tracks WHERE id = ?").bind(id).execute(pool).await?;
+    Ok(vec![track.0])
+}
+
 /// Deletes an artist together with all their albums and tracks (the schema cascades).
 ///
 /// Returns the data-dir-relative paths of every file that belonged to the artist —

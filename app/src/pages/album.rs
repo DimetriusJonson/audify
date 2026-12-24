@@ -5,7 +5,7 @@ use std::sync::Arc;
 use leptos::prelude::*;
 use leptos_router::components::A;
 
-use crate::api::{self, AlbumDetail, ApiError};
+use crate::api::{self, AlbumDetail, ApiError, TrackView};
 use crate::components::gallery::AlbumGallery;
 use crate::components::table::TrackTable;
 use crate::components::ui::Spinner;
@@ -25,6 +25,8 @@ pub fn AlbumPage(player: Arc<PlayerState>, toasts: Arc<ToastStore>) -> impl Into
     // leave the app entirely when the page was opened directly or by a link,
     // so navigate to the library instead (CODE_REVIEW №30).
     let (deleted, set_deleted) = signal(false);
+    // Bumped after a track deletion so the fetch effect reloads the album.
+    let (reload_tick, set_reload_tick) = signal(0u32);
     let navigate = leptos_router::hooks::use_navigate();
     Effect::new(move |_| {
         if !deleted.get() {
@@ -42,6 +44,8 @@ pub fn AlbumPage(player: Arc<PlayerState>, toasts: Arc<ToastStore>) -> impl Into
             )));
             return;
         };
+        // Reading the tick registers the reload dependency.
+        let _ = reload_tick.get();
         let (set_data, set_error) = (set_data, set_error);
         wasm_bindgen_futures::spawn_local(async move {
             match api::get_album(id).await {
@@ -116,6 +120,24 @@ pub fn AlbumPage(player: Arc<PlayerState>, toasts: Arc<ToastStore>) -> impl Into
                             })
                         };
 
+                        // Track deletion from the row context menu: the server
+                        // removes the audio file, then the album reloads.
+                        let on_delete_track: Arc<dyn Fn(TrackView) + Send + Sync> = {
+                            let toasts = toasts.clone();
+                            Arc::new(move |track: TrackView| {
+                                let toasts = toasts.clone();
+                                wasm_bindgen_futures::spawn_local(async move {
+                                    match api::delete_track(track.id).await {
+                                        Ok(()) => {
+                                            toasts.success(t_string!(i18n, track_deleted));
+                                            set_reload_tick.update(|tick| *tick += 1);
+                                        }
+                                        Err(err) => toasts.error(err.localize(i18n)),
+                                    }
+                                });
+                            })
+                        };
+
                         // The gallery shows every imported image except the main
                         // cover, which already sits on the left of the header.
                         let cover_path = album.cover_path.clone();
@@ -155,7 +177,13 @@ pub fn AlbumPage(player: Arc<PlayerState>, toasts: Arc<ToastStore>) -> impl Into
                                 {(!year.is_empty()).then(|| view! { <span class="ml-2">{format!("· {year}")}</span> })}
                             </p>
 
-                            <TrackTable player=player.clone() toasts=toasts.clone() tracks=tracks show_album=false />
+                            <TrackTable
+                                player=player.clone()
+                                toasts=toasts.clone()
+                                tracks=tracks
+                                show_album=false
+                                on_delete=on_delete_track
+                            />
                         }
                         .into_any()
                     }

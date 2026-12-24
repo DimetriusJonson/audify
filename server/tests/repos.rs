@@ -140,6 +140,65 @@ async fn delete_playlist_leaves_library_intact() {
 }
 
 #[tokio::test]
+async fn delete_track_removes_the_row_and_reports_the_audio_path() {
+    let pool = pool().await;
+
+    sqlx::query("INSERT INTO artists (name) VALUES ('Артист')").execute(&pool).await.unwrap();
+    let artist_id: (i64,) = sqlx::query_as("SELECT id FROM artists WHERE name = 'Артист'")
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+    let album_id: (i64,) =
+        sqlx::query_as("INSERT INTO albums (artist_id, title) VALUES (?, 'Альбом') RETURNING id")
+            .bind(artist_id.0)
+            .fetch_one(&pool)
+            .await
+            .unwrap();
+    sqlx::query(
+        "INSERT INTO tracks (artist_id, album_id, title, duration_ms, path, file_hash, added_at) \
+         VALUES (?, ?, 'Трек', 1000, 'media/a.mp3', 'h1', ?)",
+    )
+    .bind(artist_id.0)
+    .bind(album_id.0)
+    .bind(models::now_rfc3339())
+    .execute(&pool)
+    .await
+    .unwrap();
+    let track_id: (i64,) =
+        sqlx::query_as("SELECT id FROM tracks LIMIT 1").fetch_one(&pool).await.unwrap();
+
+    // Peripheral rows cascade away with the track.
+    let playlist = repo::playlists::create(&pool, "Челл", None, None).await.unwrap();
+    repo::playlists::add_track(&pool, playlist.id, track_id.0).await.unwrap();
+    sqlx::query("INSERT INTO play_history (track_id, played_at) VALUES (?, ?)")
+        .bind(track_id.0)
+        .bind(models::now_rfc3339())
+        .execute(&pool)
+        .await
+        .unwrap();
+
+    let files = repo::library::delete_track(&pool, track_id.0).await.unwrap();
+    assert_eq!(files, vec!["media/a.mp3".to_string()]);
+
+    let tracks: (i64,) = sqlx::query_as("SELECT COUNT(*) FROM tracks").fetch_one(&pool).await.unwrap();
+    let memberships: (i64,) =
+        sqlx::query_as("SELECT COUNT(*) FROM playlist_tracks").fetch_one(&pool).await.unwrap();
+    let history: (i64,) =
+        sqlx::query_as("SELECT COUNT(*) FROM play_history").fetch_one(&pool).await.unwrap();
+    let fts: (i64,) = sqlx::query_as("SELECT COUNT(*) FROM tracks_fts").fetch_one(&pool).await.unwrap();
+    assert_eq!((tracks.0, memberships.0, history.0, fts.0), (0, 0, 0, 0));
+
+    // The album and the playlist itself survive.
+    let albums: (i64,) = sqlx::query_as("SELECT COUNT(*) FROM albums").fetch_one(&pool).await.unwrap();
+    let playlists: (i64,) =
+        sqlx::query_as("SELECT COUNT(*) FROM playlists").fetch_one(&pool).await.unwrap();
+    assert_eq!((albums.0, playlists.0), (1, 1));
+
+    // Deleting the same track again is a 404.
+    assert!(repo::library::delete_track(&pool, track_id.0).await.is_err());
+}
+
+#[tokio::test]
 async fn search_finds_tracks_artists_albums() {
     let pool = pool().await;
 

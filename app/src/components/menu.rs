@@ -131,10 +131,20 @@ pub fn ActionsMenu(
 /// submenu listing the playlists. Picking a playlist adds the track to it — the
 /// server upserts (`INSERT OR IGNORE` on the `(playlist_id, track_id)` primary
 /// key), so a track can never end up twice in one playlist.
+///
+/// `on_delete` is optional: when provided, a destructive "Удалить" entry appears
+/// at the bottom of the menu, guarded by an in-app confirmation dialog (the
+/// album page passes it to delete the track from the library).
 #[component]
-pub fn TrackMenu(toasts: Arc<ToastStore>, track: TrackView) -> impl IntoView {
+pub fn TrackMenu(
+    toasts: Arc<ToastStore>,
+    track: TrackView,
+    #[prop(optional)]
+    on_delete: Option<Arc<dyn Fn() + Send + Sync>>,
+) -> impl IntoView {
     let i18n = use_i18n();
     let (open, set_open) = signal(false);
+    let (confirming, set_confirming) = signal(false);
     // Menu anchor: top/left of the viewport, computed from the button's rect.
     let (pos, set_pos) = signal((0.0f64, 0.0f64));
     let (sub_open, set_sub_open) = signal(false);
@@ -205,8 +215,11 @@ pub fn TrackMenu(toasts: Arc<ToastStore>, track: TrackView) -> impl IntoView {
         }
     };
 
-    // Extracted before the view: the menu's reactive closure moves `track`.
+    // Extracted before the view: the menu's reactive closure moves `track`,
+    // and the confirmation overlay below needs its own handle of `on_delete`.
     let track_id_dialog = track.id;
+    let track_title_dialog = track.title.clone();
+    let on_delete_confirm = on_delete.clone();
 
     view! {
         <button
@@ -369,6 +382,22 @@ pub fn TrackMenu(toasts: Arc<ToastStore>, track: TrackView) -> impl IntoView {
                         >
                             {move || t_display!(i18n, settings_tab_metadata).to_string()}
                         </button>
+                        {on_delete.clone().is_some().then(|| view! {
+                            <>
+                                <div class="my-1 border-t border-line"></div>
+                                <button
+                                    class="flex w-full items-center gap-2 px-3 py-2 text-left text-sm text-danger transition-colors hover:bg-danger-bg"
+                                    on:click=move |e| {
+                                        e.stop_propagation();
+                                        close();
+                                        set_confirming.set(true);
+                                    }
+                                >
+                                    <IconTrash class="h-4 w-4"/>
+                                    {move || t_display!(i18n, menu_delete).to_string()}
+                                </button>
+                            </>
+                        })}
                     </div>
                 </>
             }
@@ -391,6 +420,54 @@ pub fn TrackMenu(toasts: Arc<ToastStore>, track: TrackView) -> impl IntoView {
                         toasts=toasts_dialog.clone()
                         on_close=on_close
                     />
+                }
+                .into_any())
+            }
+        }
+        {
+            // Track-deletion confirmation: the delete only runs after an explicit
+            // click, mirroring the page-level ActionsMenu overlay.
+            move || {
+                if !confirming.get() {
+                    return Option::<AnyView>::None;
+                }
+                let on_delete = on_delete_confirm.clone()?;
+                Some(view! {
+                    <div class="fixed inset-0 z-50 flex items-center justify-center bg-black/50 p-4"
+                         on:click=move |e| {
+                             e.stop_propagation();
+                             set_confirming.set(false);
+                         }>
+                        <div
+                            class="fade-in w-full max-w-sm rounded-2xl border border-line bg-surface p-5 shadow-panel"
+                            on:click=move |e| e.stop_propagation()
+                        >
+                            <p class="text-base font-semibold text-ink">
+                                {move || t_display!(i18n, menu_confirm_delete).to_string()}
+                            </p>
+                            <p class="mt-2 text-sm text-ink-muted">
+                                {t_string!(i18n, track_delete_msg, title = track_title_dialog.clone()).to_string()}
+                            </p>
+                            <div class="mt-5 flex justify-end gap-2">
+                                <button
+                                    class="rounded-lg border border-line px-4 py-2 text-sm text-ink-muted transition-colors hover:bg-surface-alt hover:text-ink"
+                                    on:click=move |_| set_confirming.set(false)
+                                >
+                                    {move || t_display!(i18n, common_cancel).to_string()}
+                                </button>
+                                <button
+                                    class="inline-flex items-center gap-1.5 rounded-lg bg-danger px-4 py-2 text-sm font-medium text-white transition-colors hover:opacity-90"
+                                    on:click=move |_| {
+                                        set_confirming.set(false);
+                                        on_delete();
+                                    }
+                                >
+                                    <IconTrash class="h-4 w-4"/>
+                                    {move || t_display!(i18n, menu_delete).to_string()}
+                                </button>
+                            </div>
+                        </div>
+                    </div>
                 }
                 .into_any())
             }

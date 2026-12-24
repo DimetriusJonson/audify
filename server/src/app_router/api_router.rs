@@ -114,7 +114,7 @@ pub fn build_api_router() -> Router<AppState> {
         .route("/search", get(search))
         .route("/recent", get(recent))
         .route("/tracks", get(list_tracks))
-        .route("/tracks/{id}", get(get_track))
+        .route("/tracks/{id}", get(get_track).delete(delete_track))
         .route("/tracks/{id}/played", post(mark_played))
         .route("/tracks/{id}/features", get(get_features).patch(patch_features))
         .route("/analysis/status", get(analysis_status))
@@ -525,6 +525,18 @@ async fn set_artist_cover(
             let _ = tokio::fs::remove_file(&path).await;
         }
     }
+    Ok(StatusCode::NO_CONTENT)
+}
+
+/// `DELETE /api/tracks/{id}` — removes a single track from the library:
+/// the audio file goes away with it, playlist memberships, play history and
+/// analysis/identification rows cascade in the database.
+async fn delete_track(
+    State(state): State<AppState>,
+    Path(id): Path<i64>,
+) -> Result<StatusCode, ApiError> {
+    let files = repo::library::delete_track(&state.pool, id).await?;
+    remove_files(&state, files).await;
     Ok(StatusCode::NO_CONTENT)
 }
 

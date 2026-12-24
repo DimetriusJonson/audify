@@ -221,6 +221,8 @@
   "playlist_name_placeholder": "Playlist name",
   "album_not_found": "Album not found",
   "album_deleted": "Album deleted",
+  "track_deleted": "Track deleted",
+  "track_delete_msg": "Track \"{{ title }}\" will be permanently deleted from the library.",
   "album_delete_msg": "Album «{{ name }}» and all its tracks will be permanently deleted.",
   "artist_not_found": "Artist not found",
   "artist_delete_confirm": "Artist \"{{ name }}\" and all of their tracks and albums will be permanently deleted.",

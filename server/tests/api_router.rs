@@ -126,6 +126,30 @@ async fn playlist_create_get_update_delete_roundtrip() {
 }
 
 #[tokio::test]
+async fn delete_track_removes_the_track() {
+    let (state, _dir) = env("delete_track").await;
+    let track = add_track(&state.pool, "Трек", "media/x.mp3", false).await;
+
+    // Delete → 204, then the track is gone.
+    let req = router!(state.clone())
+        .clone()
+        .oneshot(Request::delete(format!("/tracks/{track}")).body(Body::empty()).unwrap())
+        .await
+        .unwrap();
+    assert_eq!(req.status(), StatusCode::NO_CONTENT);
+    let resp = get(state.clone(), &format!("/tracks/{track}")).await;
+    assert_eq!(resp.status(), StatusCode::NOT_FOUND);
+
+    // Repeating the delete is a 404.
+    let req = router!(state)
+        .clone()
+        .oneshot(Request::delete(format!("/tracks/{track}")).body(Body::empty()).unwrap())
+        .await
+        .unwrap();
+    assert_eq!(req.status(), StatusCode::NOT_FOUND);
+}
+
+#[tokio::test]
 async fn mark_played_records_context_and_bumps_counters() {
     let (state, _dir) = env("played").await;
     let track = add_track(&state.pool, "Трек", "media/x.mp3", false).await;

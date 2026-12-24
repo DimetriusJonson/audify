@@ -379,6 +379,11 @@ pub async fn delete_album(id: i64) -> Result<(), ApiError> {
     send_empty("DELETE", &format!("/albums/{id}")).await
 }
 
+/// Removes a single track from the library (the server also deletes the audio file).
+pub async fn delete_track(id: i64) -> Result<(), ApiError> {
+    send_empty("DELETE", &format!("/tracks/{id}")).await
+}
+
 pub async fn list_playlists() -> Result<Vec<PlaylistSummary>, ApiError> {
     get_json("/playlists").await
 }

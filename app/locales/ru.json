@@ -221,6 +221,8 @@
   "playlist_name_placeholder": "Название плейлиста",
   "album_not_found": "Альбом не найден",
   "album_deleted": "Альбом удалён",
+  "track_deleted": "Трек удалён",
+  "track_delete_msg": "Трек «{{ title }}» будет безвозвратно удалён из библиотеки.",
   "album_delete_msg": "Альбом «{{ name }}» и все его треки будут удалены безвозвратно.",
   "artist_not_found": "Артист не найден",
   "artist_delete_confirm": "Артист «{{ name }}» и все его треки и альбомы будут удалены безвозвратно.",
