@@ -457,7 +457,7 @@ async fn delete_artist(
     Path(id): Path<i64>,
 ) -> Result<StatusCode, ApiError> {
     let files = repo::library::delete_artist(&state.pool, id).await?;
-    remove_files(&state, files).await;
+    remove_files(&state, files).await?;
     Ok(StatusCode::NO_CONTENT)
 }
 
@@ -536,7 +536,7 @@ async fn delete_track(
     Path(id): Path<i64>,
 ) -> Result<StatusCode, ApiError> {
     let files = repo::library::delete_track(&state.pool, id).await?;
-    remove_files(&state, files).await;
+    remove_files(&state, files).await?;
     Ok(StatusCode::NO_CONTENT)
 }
 
@@ -545,7 +545,7 @@ async fn delete_album(
     Path(id): Path<i64>,
 ) -> Result<StatusCode, ApiError> {
     let files = repo::library::delete_album(&state.pool, id).await?;
-    remove_files(&state, files).await;
+    remove_files(&state, files).await?;
     Ok(StatusCode::NO_CONTENT)
 }
 
@@ -556,18 +556,24 @@ async fn delete_playlist(
     // Only the playlist's own database rows and its own cover file are removed;
     // the library (artists, albums, tracks and their files) stays untouched.
     let files = repo::playlists::delete(&state.pool, id).await?;
-    remove_files(&state, files).await;
+    remove_files(&state, files).await?;
     Ok(StatusCode::NO_CONTENT)
 }
 
 /// Removes data-dir-relative files whose database rows are already gone; a file
-/// that is missing on disk is not an error.
-async fn remove_files(state: &AppState, rel_paths: Vec<String>) {
+/// that is missing on disk is not an error. Other I/O failures are returned so
+/// the API does not report a successful deletion when cleanup failed.
+async fn remove_files(state: &AppState, rel_paths: Vec<String>) -> Result<(), AppError> {
     for rel in rel_paths {
         if let Some(path) = crate::importer::media_path_for(&state.paths, &rel) {
-            let _ = tokio::fs::remove_file(&path).await;
+            match tokio::fs::remove_file(&path).await {
+                Ok(()) => {}
+                Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
+                Err(e) => return Err(AppError::Io(e)),
+            }
         }
     }
+    Ok(())
 }
 
 async fn add_playlist_track(

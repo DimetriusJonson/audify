@@ -128,15 +128,19 @@ async fn playlist_create_get_update_delete_roundtrip() {
 #[tokio::test]
 async fn delete_track_removes_the_track() {
     let (state, _dir) = env("delete_track").await;
+    let audio_path = state.paths.media_dir().join("x.mp3");
+    tokio::fs::write(&audio_path, b"audio").await.unwrap();
     let track = add_track(&state.pool, "Трек", "media/x.mp3", false).await;
+    assert!(audio_path.exists());
 
-    // Delete → 204, then the track is gone.
+    // Delete → 204, then the track and its audio file are gone.
     let req = router!(state.clone())
         .clone()
         .oneshot(Request::delete(format!("/tracks/{track}")).body(Body::empty()).unwrap())
         .await
         .unwrap();
     assert_eq!(req.status(), StatusCode::NO_CONTENT);
+    assert!(!audio_path.exists());
     let resp = get(state.clone(), &format!("/tracks/{track}")).await;
     assert_eq!(resp.status(), StatusCode::NOT_FOUND);
 
@@ -147,6 +151,25 @@ async fn delete_track_removes_the_track() {
         .await
         .unwrap();
     assert_eq!(req.status(), StatusCode::NOT_FOUND);
+}
+
+#[tokio::test]
+async fn delete_track_reports_file_removal_errors() {
+    let (state, _dir) = env("delete_track_remove_error").await;
+    // A directory cannot be removed by `remove_file`, so this reliably exercises
+    // an I/O error rather than the tolerated missing-file case.
+    let audio_path = state.paths.media_dir().join("x.mp3");
+    tokio::fs::create_dir(&audio_path).await.unwrap();
+    let track = add_track(&state.pool, "Трек", "media/x.mp3", false).await;
+
+    let resp = router!(state)
+        .oneshot(Request::delete(format!("/tracks/{track}")).body(Body::empty()).unwrap())
+        .await
+        .unwrap();
+    assert_eq!(resp.status(), StatusCode::INTERNAL_SERVER_ERROR);
+    let problem: Problem = serde_json::from_slice(&body_bytes(resp).await).unwrap();
+    assert_eq!(problem.status, 500);
+    assert_eq!(problem.code, "io_error");
 }
 
 #[tokio::test]
