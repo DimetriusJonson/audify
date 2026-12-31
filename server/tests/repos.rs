@@ -757,11 +757,45 @@ async fn add_queued_track(pool: &db::DbPool, title: &str) -> i64 {
     track_id.0
 }
 
+async fn add_identification_track(pool: &db::DbPool, title: &str) -> i64 {
+    let track_id = add_queued_track(pool, title).await;
+    sqlx::query("INSERT INTO track_identification (track_id, status, version) VALUES (?, 'pending', 0)")
+        .bind(track_id)
+        .execute(pool)
+        .await
+        .unwrap();
+    track_id
+}
+
+/// status, attempts, retry time, claim owner, claim token, manual lock.
+async fn identification_row(
+    pool: &db::DbPool,
+    track_id: i64,
+) -> (String, i64, Option<String>, Option<i64>, i64, i64) {
+    sqlx::query_as(
+        "SELECT status, attempts, next_attempt_at, claim_job_id, claim_token, locked \
+         FROM track_identification WHERE track_id = ?",
+    )
+    .bind(track_id)
+    .fetch_one(pool)
+    .await
+    .unwrap()
+}
+
 /// The full `save_result` argument list minus the track id/attempts/version.
-async fn save_result_ok(pool: &db::DbPool, track_id: i64, attempts: i64, version: i64) -> bool {
+async fn save_result_ok(
+    pool: &db::DbPool,
+    track_id: i64,
+    job_id: i64,
+    claim_token: i64,
+    attempts: i64,
+    version: i64,
+) -> bool {
     repo::analysis::save_result(
         pool,
         track_id,
+        job_id,
+        claim_token,
         attempts,
         version,
         200_000,
@@ -811,12 +845,15 @@ async fn claim_next_hands_each_track_out_once() {
     let pool = pool().await;
     let t1 = add_queued_track(&pool, "Один").await;
     let t2 = add_queued_track(&pool, "Два").await;
+    let job = repo::analysis::create_job(&pool, "manual", 2).await.unwrap();
 
-    let first = repo::analysis::claim_next(&pool, 1).await.unwrap().expect("t1");
+    let first = repo::analysis::claim_next(&pool, job.id, 1).await.unwrap().expect("t1");
     assert_eq!(first.attempts, 1, "claim bumps attempts");
-    let second = repo::analysis::claim_next(&pool, 1).await.unwrap().expect("t2");
+    assert_eq!(first.job_id, job.id);
+    assert_eq!(first.claim_token, 1);
+    let second = repo::analysis::claim_next(&pool, job.id, 1).await.unwrap().expect("t2");
     assert_ne!(second.track_id, first.track_id, "the same track went out twice");
-    assert!(repo::analysis::claim_next(&pool, 1).await.unwrap().is_none(), "queue must drain");
+    assert!(repo::analysis::claim_next(&pool, job.id, 1).await.unwrap().is_none(), "queue must drain");
 
     for id in [t1, t2] {
         let (status, _, attempts, _, _) = analysis_row(&pool, id).await;
@@ -832,58 +869,53 @@ async fn claim_next_hands_each_track_out_once() {
 async fn stale_workers_cannot_write_results() {
     let pool = pool().await;
     let id = add_queued_track(&pool, "Трек").await;
+    let job_a = repo::analysis::create_job(&pool, "manual", 1).await.unwrap();
 
-    // Worker A claims (attempts → 1)…
-    let claim_a = repo::analysis::claim_next(&pool, 1).await.unwrap().unwrap();
+    // Worker A claims (attempts → 1, token → 1)…
+    let claim_a = repo::analysis::claim_next(&pool, job_a.id, 1).await.unwrap().unwrap();
     assert_eq!(claim_a.attempts, 1);
 
-    // …a cancel resets it to pending…
-    repo::analysis::reset_running_tracks(&pool).await.unwrap();
-    // …worker B re-claims (attempts → 2)…
-    let claim_b = repo::analysis::claim_next(&pool, 1).await.unwrap().unwrap();
-    assert_eq!(claim_b.attempts, 2);
+    // Cancel A and reset only A's claim. Force re-queueing resets attempts to
+    // zero, so B's new claim has the same attempt number as A's old claim.
+    repo::analysis::set_status(&pool, job_a.id, "canceled").await.unwrap();
+    repo::analysis::reset_running_for_job(&pool, job_a.id).await.unwrap();
+    repo::analysis::queue_tracks(&pool, &[id], true, 1).await.unwrap();
+    let job_b = repo::analysis::create_job(&pool, "manual", 1).await.unwrap();
+    let claim_b = repo::analysis::claim_next(&pool, job_b.id, 1).await.unwrap().unwrap();
+    assert_eq!(claim_b.attempts, claim_a.attempts);
+    assert_ne!(claim_b.claim_token, claim_a.claim_token);
 
-    // Worker A's late result is dropped…
-    assert!(!save_result_ok(&pool, id, claim_a.attempts, 1).await);
+    // A canceled job cannot claim, and its late result is dropped even though
+    // the attempt number matches B's fresh claim.
+    assert!(repo::analysis::claim_next(&pool, job_a.id, 1).await.unwrap().is_none());
+    assert!(!save_result_ok(&pool, id, job_a.id, claim_a.claim_token, claim_a.attempts, 1).await);
     let (status, _, attempts, _, bpm) = analysis_row(&pool, id).await;
     assert_eq!(status, "running", "stale save must not touch the row");
-    assert_eq!(attempts, 2);
+    assert_eq!(attempts, claim_b.attempts);
     assert!(bpm.is_none());
-    assert!(!repo::analysis::save_skipped(&pool, id, claim_a.attempts, 1, "codec").await.unwrap());
-    assert!(!repo::analysis::save_failed(&pool, id, claim_a.attempts, "boom").await.unwrap());
+    assert!(!repo::analysis::save_skipped(&pool, id, job_a.id, claim_a.claim_token, claim_a.attempts, 1, "codec").await.unwrap());
+    assert!(!repo::analysis::save_failed(&pool, id, job_a.id, claim_a.claim_token, claim_a.attempts, "boom").await.unwrap());
 
     // The current claim lands fine.
-    assert!(save_result_ok(&pool, id, claim_b.attempts, 1).await);
+    assert!(save_result_ok(&pool, id, job_b.id, claim_b.claim_token, claim_b.attempts, 1).await);
     let (status, version, _, _, bpm) = analysis_row(&pool, id).await;
     assert_eq!(status, "done");
     assert_eq!(version, 1);
     assert_eq!(bpm, Some(120.0));
 
     // A finished row accepts nothing more.
-    assert!(!repo::analysis::save_skipped(&pool, id, claim_b.attempts, 1, "codec").await.unwrap());
-    assert!(!repo::analysis::save_failed(&pool, id, claim_b.attempts, "boom").await.unwrap());
+    assert!(!repo::analysis::save_skipped(&pool, id, job_b.id, claim_b.claim_token, claim_b.attempts, 1, "codec").await.unwrap());
+    assert!(!repo::analysis::save_failed(&pool, id, job_b.id, claim_b.claim_token, claim_b.attempts, "boom").await.unwrap());
 }
 
-/// Failed attempts walk the ladder 1 min → 10 min → 1 h, then the track is
-/// terminally `failed` and never claimed again.
+/// Failed attempts walk the ladder 1 min → 10 min, then the third failure is
+/// terminally `failed` and the track is never claimed again.
 #[tokio::test]
 async fn save_failed_walks_the_retry_ladder() {
     let pool = pool().await;
     let id = add_queued_track(&pool, "Трек").await;
+    let job = repo::analysis::create_job(&pool, "manual", 1).await.unwrap();
 
-    let set_running = |attempts: i64| {
-        let pool = pool.clone();
-        async move {
-            sqlx::query(
-                "UPDATE track_analysis SET status = 'running', attempts = ?, next_attempt_at = NULL, error = NULL WHERE track_id = ?",
-            )
-            .bind(attempts)
-            .bind(id)
-            .execute(&pool)
-            .await
-            .unwrap();
-        }
-    };
     let next_in_secs = || {
         let pool = pool.clone();
         async move {
@@ -895,49 +927,53 @@ async fn save_failed_walks_the_retry_ladder() {
         }
     };
 
-    // Attempt 1 → pending, +60 s.
-    set_running(1).await;
-    assert!(repo::analysis::save_failed(&pool, id, 1, "decode").await.unwrap());
-    let (status, _, _, _, _) = analysis_row(&pool, id).await;
-    assert_eq!(status, "pending");
-    let secs = next_in_secs().await;
-    assert!((55..=65).contains(&secs), "delay {secs}s, expected ~60s");
+    // The first two failures return to pending with 1 min and 10 min.
+    for (index, expected) in [60, 600].into_iter().enumerate() {
+        let claim = repo::analysis::claim_next(&pool, job.id, 1).await.unwrap().unwrap();
+        assert_eq!(claim.attempts, index as i64 + 1);
+        assert!(repo::analysis::save_failed(
+            &pool,
+            id,
+            job.id,
+            claim.claim_token,
+            claim.attempts,
+            "decode",
+        )
+        .await
+        .unwrap());
+        let (status, _, _, _, _) = analysis_row(&pool, id).await;
+        assert_eq!(status, "pending");
+        let secs = next_in_secs().await;
+        assert!((expected - 5..=expected + 5).contains(&secs), "delay {secs}s, expected ~{expected}s");
 
-    // Attempt 2 → +600 s.
-    set_running(2).await;
-    assert!(repo::analysis::save_failed(&pool, id, 2, "decode").await.unwrap());
-    let secs = next_in_secs().await;
-    assert!((595..=605).contains(&secs), "delay {secs}s, expected ~600s");
+        // Simulate that the retry delay has elapsed.
+        sqlx::query("UPDATE track_analysis SET next_attempt_at = NULL WHERE track_id = ?")
+            .bind(id)
+            .execute(&pool)
+            .await
+            .unwrap();
+    }
 
-    // Attempt 3 → terminal failure, no retry, never claimed again.
-    set_running(3).await;
-    assert!(repo::analysis::save_failed(&pool, id, 3, "decode").await.unwrap());
+    // The third failure is terminal and cannot be claimed again.
+    let claim = repo::analysis::claim_next(&pool, job.id, 1).await.unwrap().unwrap();
+    assert_eq!(claim.attempts, 3);
+    assert!(repo::analysis::save_failed(
+        &pool,
+        id,
+        job.id,
+        claim.claim_token,
+        claim.attempts,
+        "decode",
+    )
+    .await
+    .unwrap());
     let (status, _, _, next, _) = analysis_row(&pool, id).await;
     assert_eq!(status, "failed");
     assert!(next.is_none());
-    assert!(repo::analysis::claim_next(&pool, 1).await.unwrap().is_none());
+    assert!(repo::analysis::claim_next(&pool, job.id, 1).await.unwrap().is_none());
 
-    // A stale attempt number changes nothing.
-    set_running(1).await;
-    sqlx::query("UPDATE track_analysis SET error = 'keep' WHERE track_id = ?")
-        .bind(id)
-        .execute(&pool)
-        .await
-        .unwrap();
-    assert!(!repo::analysis::save_failed(&pool, id, 2, "clobber").await.unwrap());
-    let (_, _, _, _, error): (String, i64, i64, Option<String>, Option<String>) =
-        sqlx::query_as("SELECT status, version, attempts, next_attempt_at, error FROM track_analysis WHERE track_id = ?")
-            .bind(id)
-            .fetch_one(&pool)
-            .await
-            .unwrap();
-    let _ = error;
-    let err: (String,) = sqlx::query_as("SELECT error FROM track_analysis WHERE track_id = ?")
-        .bind(id)
-        .fetch_one(&pool)
-        .await
-        .unwrap();
-    assert_eq!(err.0, "keep");
+    // A stale token/attempt number cannot overwrite the terminal row.
+    assert!(!repo::analysis::save_failed(&pool, id, job.id, claim.claim_token + 1, claim.attempts, "clobber").await.unwrap());
 }
 
 /// `claim_next` skips locked rows, rows whose retry delay has not elapsed and
@@ -950,6 +986,7 @@ async fn claim_next_respects_locks_delays_and_version() {
     let current = add_queued_track(&pool, "Current").await;
     let fresh = add_queued_track(&pool, "Fresh").await;
     let retried = add_queued_track(&pool, "Retried").await;
+    let job = repo::analysis::create_job(&pool, "manual", 5).await.unwrap();
 
     sqlx::query("UPDATE track_analysis SET locked = 1 WHERE track_id = ?")
         .bind(locked)
@@ -976,9 +1013,9 @@ async fn claim_next_respects_locks_delays_and_version() {
         .unwrap();
 
     // Never-tried `fresh` goes before the twice-retried `retried`.
-    assert_eq!(repo::analysis::claim_next(&pool, 1).await.unwrap().unwrap().track_id, fresh);
-    assert_eq!(repo::analysis::claim_next(&pool, 1).await.unwrap().unwrap().track_id, retried);
-    assert!(repo::analysis::claim_next(&pool, 1).await.unwrap().is_none());
+    assert_eq!(repo::analysis::claim_next(&pool, job.id, 1).await.unwrap().unwrap().track_id, fresh);
+    assert_eq!(repo::analysis::claim_next(&pool, job.id, 1).await.unwrap().unwrap().track_id, retried);
+    assert!(repo::analysis::claim_next(&pool, job.id, 1).await.unwrap().is_none());
 
     // Locked / delayed / current-version rows stay untouched.
     for id in [locked, delayed, current] {
@@ -1054,6 +1091,99 @@ async fn update_job_is_frozen_after_cancel() {
     assert_eq!((job.processed, job.failed), (2, 0), "counters must stay frozen");
 }
 
+/// A live claim is not reset by force re-queueing, and every outcome respects
+/// the manual lock. Recovery also leaves locked rows untouched.
+#[tokio::test]
+async fn live_and_locked_claims_are_not_clobbered() {
+    let pool = pool().await;
+    let id = add_queued_track(&pool, "Трек").await;
+    let job = repo::analysis::create_job(&pool, "manual", 1).await.unwrap();
+    let claim = repo::analysis::claim_next(&pool, job.id, 1).await.unwrap().unwrap();
+
+    assert_eq!(repo::analysis::queue_tracks(&pool, &[id], true, 1).await.unwrap(), 0);
+    let (status,): (String,) =
+        sqlx::query_as("SELECT status FROM track_analysis WHERE track_id = ?")
+            .bind(id)
+            .fetch_one(&pool)
+            .await
+            .unwrap();
+    assert_eq!(status, "running", "re-queueing must not reset a live claim");
+
+    sqlx::query("UPDATE track_analysis SET locked = 1 WHERE track_id = ?")
+        .bind(id)
+        .execute(&pool)
+        .await
+        .unwrap();
+    assert!(!save_result_ok(&pool, id, job.id, claim.claim_token, claim.attempts, 1).await);
+    assert!(!repo::analysis::save_skipped(&pool, id, job.id, claim.claim_token, claim.attempts, 1, "codec").await.unwrap());
+    assert!(!repo::analysis::save_failed(&pool, id, job.id, claim.claim_token, claim.attempts, "boom").await.unwrap());
+
+    repo::analysis::reset_running_tracks(&pool).await.unwrap();
+    let (status,): (String,) =
+        sqlx::query_as("SELECT status FROM track_analysis WHERE track_id = ?")
+            .bind(id)
+            .fetch_one(&pool)
+            .await
+            .unwrap();
+    assert_eq!(status, "running", "locked rows are not reset by recovery");
+}
+
+/// A new claim gets a new token even if force re-queueing reset attempts to the
+/// same value. This is the same-job stale-worker case, not just a different-job
+/// cancellation case.
+#[tokio::test]
+async fn reclaimed_row_cannot_reuse_an_old_claim_token() {
+    let pool = pool().await;
+    let id = add_queued_track(&pool, "Трек").await;
+    let job = repo::analysis::create_job(&pool, "manual", 1).await.unwrap();
+    let old = repo::analysis::claim_next(&pool, job.id, 1).await.unwrap().unwrap();
+
+    repo::analysis::reset_running_tracks(&pool).await.unwrap();
+    repo::analysis::queue_tracks(&pool, &[id], true, 1).await.unwrap();
+    let fresh = repo::analysis::claim_next(&pool, job.id, 1).await.unwrap().unwrap();
+    assert_eq!(fresh.attempts, old.attempts);
+    assert_ne!(fresh.claim_token, old.claim_token);
+
+    assert!(!save_result_ok(&pool, id, job.id, old.claim_token, old.attempts, 1).await);
+    assert!(save_result_ok(&pool, id, job.id, fresh.claim_token, fresh.attempts, 1).await);
+}
+
+/// Retries remain backlog rather than processed tracks. The job total is
+/// `processed + backlog`, and newly queued rows are added only once.
+#[tokio::test]
+async fn retry_and_new_backlog_keep_job_total_consistent() {
+    let pool = pool().await;
+    let first = add_queued_track(&pool, "Первый").await;
+    let job = repo::analysis::create_job(&pool, "manual", 99).await.unwrap();
+    assert_eq!(job.total, 1, "creation must use the actual backlog, not a stale total");
+
+    let claim = repo::analysis::claim_next(&pool, job.id, 1).await.unwrap().unwrap();
+    assert_eq!(claim.track_id, first);
+    assert!(repo::analysis::save_failed(&pool, first, job.id, claim.claim_token, claim.attempts, "decode").await.unwrap());
+    let job = repo::analysis::get_job(&pool, job.id).await.unwrap();
+    assert_eq!((job.processed, job.total, job.failed), (0, 1, 0));
+
+    sqlx::query("UPDATE track_analysis SET next_attempt_at = NULL WHERE track_id = ?")
+        .bind(first)
+        .execute(&pool)
+        .await
+        .unwrap();
+    let claim = repo::analysis::claim_next(&pool, job.id, 1).await.unwrap().unwrap();
+    assert!(save_result_ok(&pool, first, job.id, claim.claim_token, claim.attempts, 1).await);
+    let job = repo::analysis::get_job(&pool, job.id).await.unwrap();
+    assert_eq!((job.processed, job.total, job.analyzed), (1, 1, 1));
+
+    add_queued_track(&pool, "Второй").await;
+    repo::analysis::refresh_job_total(&pool, job.id).await.unwrap();
+    let job = repo::analysis::get_job(&pool, job.id).await.unwrap();
+    assert_eq!((job.processed, job.total), (1, 2), "new backlog must not be double-counted");
+
+    let claim = repo::analysis::claim_next(&pool, job.id, 1).await.unwrap().unwrap();
+    assert!(repo::analysis::save_skipped(&pool, first + 1, job.id, claim.claim_token, claim.attempts, 1, "codec").await.unwrap());
+    let job = repo::analysis::get_job(&pool, job.id).await.unwrap();
+    assert_eq!((job.processed, job.total, job.skipped), (2, 2, 1));
+}
+
 /// CODE_REVIEW №9: `JobOutcome::Nothing` («трек уже размечен») — это
 /// обработанный трек, а не пропуск: `processed` растёт, `skipped` нет.
 #[tokio::test]
@@ -1084,11 +1214,11 @@ async fn finish_if_drained_never_clobbers_a_live_running_claim() {
     let pool = pool().await;
     let t1 = add_queued_track(&pool, "А1").await;
     let t2 = add_queued_track(&pool, "А2").await;
-    let claim = repo::analysis::claim_next(&pool, 1).await.unwrap().expect("т1");
+    let analysis_job = repo::analysis::create_job(&pool, "manual", 2).await.unwrap();
+    let claim = repo::analysis::claim_next(&pool, analysis_job.id, 1).await.unwrap().expect("т1");
     assert_eq!(claim.track_id, t1);
 
-    let job = repo::analysis::create_job(&pool, "manual", 2).await.unwrap();
-    assert!(!repo::analysis::finish_if_drained(&pool, job.id).await.unwrap());
+    assert!(!repo::analysis::finish_if_drained(&pool, analysis_job.id).await.unwrap());
     let (status,): (String,) =
         sqlx::query_as("SELECT status FROM track_analysis WHERE track_id = ?").bind(t1).fetch_one(&pool).await.unwrap();
     assert_eq!(status, "running", "взятый воркером трек не должен терять claim");
@@ -1101,9 +1231,12 @@ async fn finish_if_drained_never_clobbers_a_live_running_claim() {
             .await
             .unwrap();
     }
-    let claim = repo::identification::claim_next(&pool, 0).await.unwrap().expect("t1");
-    let job = repo::identification::create_job(&pool, "manual", 2).await.unwrap();
-    assert!(!repo::identification::finish_if_drained(&pool, job.id).await.unwrap());
+    let identification_job = repo::identification::create_job(&pool, "manual", 2).await.unwrap();
+    let claim = repo::identification::claim_next(&pool, identification_job.id, 1)
+        .await
+        .unwrap()
+        .expect("t1");
+    assert!(!repo::identification::finish_if_drained(&pool, identification_job.id).await.unwrap());
     let (status,): (String,) = sqlx::query_as("SELECT status FROM track_identification WHERE track_id = ?")
         .bind(claim.track_id)
         .fetch_one(&pool)
@@ -1117,13 +1250,34 @@ async fn finish_if_drained_never_clobbers_a_live_running_claim() {
         .execute(&pool)
         .await
         .unwrap();
-    sqlx::query("UPDATE track_identification SET status = 'done' WHERE status = 'running'")
+    sqlx::query("UPDATE track_identification SET status = 'done'")
         .execute(&pool)
         .await
         .unwrap();
-    assert!(repo::analysis::finish_if_drained(&pool, job.id).await.unwrap());
-    let job = repo::analysis::get_job(&pool, job.id).await.unwrap();
+    // The test moved the rows directly to terminal states, so account for both
+    // outcomes explicitly before expecting the job's counter invariant to hold.
+    for _ in 0..2 {
+        repo::analysis::update_job(
+            &pool,
+            analysis_job.id,
+            None,
+            JobOutcome::Analyzed,
+        )
+        .await
+        .unwrap();
+        repo::identification::update_job(
+            &pool,
+            identification_job.id,
+            None,
+            repo::identification::JobOutcome::Nothing,
+        )
+        .await
+        .unwrap();
+    }
+    assert!(repo::analysis::finish_if_drained(&pool, analysis_job.id).await.unwrap());
+    let job = repo::analysis::get_job(&pool, analysis_job.id).await.unwrap();
     assert_eq!(job.status, "done");
+    assert!(repo::identification::finish_if_drained(&pool, identification_job.id).await.unwrap());
 }
 
 /// CODE_REVIEW №14: `requeue_unavailable` увеличивает `total` активного
@@ -1153,6 +1307,310 @@ async fn requeue_unavailable_grows_active_job_total() {
     assert_eq!(requeued, 0);
     let job = repo::identification::get_job(&pool, job.id).await.unwrap();
     assert_eq!(job.total, 2);
+}
+
+/// Identification uses the same per-row generation token. Re-queueing can reset
+/// `attempts`, so an active-job `EXISTS` check alone cannot reject a stale worker.
+#[tokio::test]
+async fn identification_reclaimed_row_cannot_reuse_old_token() {
+    let pool = pool().await;
+    let id = add_identification_track(&pool, "Трек").await;
+    let job = repo::identification::create_job(&pool, "manual", 1).await.unwrap();
+    let old = repo::identification::claim_next(&pool, job.id, 1).await.unwrap().unwrap();
+
+    repo::identification::reset_running_for_job(&pool, job.id).await.unwrap();
+    repo::identification::queue_tracks(&pool, &[id], true, false, false, 1)
+        .await
+        .unwrap();
+    let fresh = repo::identification::claim_next(&pool, job.id, 1).await.unwrap().unwrap();
+    assert_eq!(fresh.attempts, old.attempts);
+    assert_ne!(fresh.claim_token, old.claim_token);
+
+    let result = server::identification::providers::LookupResult::default();
+    assert!(!repo::identification::save_result(
+        &pool,
+        id,
+        job.id,
+        old.claim_token,
+        old.attempts,
+        1,
+        &result,
+        "done",
+    )
+    .await
+    .unwrap());
+    assert!(!repo::identification::save_done_empty(
+        &pool,
+        id,
+        job.id,
+        old.claim_token,
+        old.attempts,
+        1,
+    )
+    .await
+    .unwrap());
+    assert!(!repo::identification::save_skipped(
+        &pool,
+        id,
+        job.id,
+        old.claim_token,
+        old.attempts,
+        1,
+        "codec",
+    )
+    .await
+    .unwrap());
+    assert!(!repo::identification::save_failed(
+        &pool,
+        id,
+        job.id,
+        old.claim_token,
+        old.attempts,
+        "boom",
+    )
+    .await
+    .unwrap());
+    assert!(!repo::identification::save_fingerprint(
+        &pool,
+        id,
+        job.id,
+        old.claim_token,
+        old.attempts,
+        "fp",
+        "hash",
+        1,
+        200,
+    )
+    .await
+    .unwrap());
+
+    let (status, _, _, owner, _, _) = identification_row(&pool, id).await;
+    assert_eq!(status, "running");
+    assert_eq!(owner, Some(job.id), "a stale save must not touch the fresh claim");
+    assert!(repo::identification::save_done_empty(
+        &pool,
+        id,
+        job.id,
+        fresh.claim_token,
+        fresh.attempts,
+        1,
+    )
+    .await
+    .unwrap());
+    let (status, _, _, owner, _, _) = identification_row(&pool, id).await;
+    assert_eq!(status, "done");
+    assert_eq!(owner, None);
+}
+
+/// Cancellation is atomic and job-scoped: it resets only the canceled job's
+/// unlocked claims and cannot reset a newer job's live claim.
+#[tokio::test]
+async fn identification_cancel_preserves_newer_job_claim() {
+    let pool = pool().await;
+    let t1 = add_identification_track(&pool, "Первый").await;
+    let t2 = add_identification_track(&pool, "Второй").await;
+    let job_a = repo::identification::create_job(&pool, "manual", 2).await.unwrap();
+    let claim_a = repo::identification::claim_next(&pool, job_a.id, 1).await.unwrap().unwrap();
+    assert_eq!(claim_a.track_id, t1);
+
+    // Simulate competing repository jobs to verify the owner predicate. The
+    // manager normally keeps one active job, but recovery must still be safe if
+    // an older worker survives into a newer job's ownership generation.
+    let job_b: (i64,) = sqlx::query_as(
+        "INSERT INTO identification_jobs (\"trigger\", status, total, started_at) \
+         VALUES ('manual', 'running', 2, ?) RETURNING id",
+    )
+    .bind(models::now_rfc3339())
+    .fetch_one(&pool)
+    .await
+    .unwrap();
+    let claim_b = repo::identification::claim_next(&pool, job_b.0, 1).await.unwrap().unwrap();
+    assert_eq!(claim_b.track_id, t2);
+
+    assert!(repo::identification::cancel_job(&pool, job_a.id).await.unwrap());
+    let (status, _, _, owner, _, _) = identification_row(&pool, t1).await;
+    assert_eq!((status.as_str(), owner), ("pending", None));
+    let (status, _, _, owner, _, _) = identification_row(&pool, t2).await;
+    assert_eq!((status.as_str(), owner), ("running", Some(job_b.0)));
+
+    assert!(!repo::identification::save_done_empty(
+        &pool,
+        t1,
+        job_a.id,
+        claim_a.claim_token,
+        claim_a.attempts,
+        1,
+    )
+    .await
+    .unwrap());
+    repo::identification::update_job(
+        &pool,
+        job_a.id,
+        None,
+        repo::identification::JobOutcome::Failed,
+    )
+    .await
+    .unwrap();
+    let old_job = repo::identification::get_job(&pool, job_a.id).await.unwrap();
+    assert_eq!((old_job.status.as_str(), old_job.processed, old_job.failed), ("canceled", 0, 0));
+
+    assert!(repo::identification::save_done_empty(
+        &pool,
+        t2,
+        job_b.0,
+        claim_b.claim_token,
+        claim_b.attempts,
+        1,
+    )
+    .await
+    .unwrap());
+    let new_job = repo::identification::get_job(&pool, job_b.0).await.unwrap();
+    assert_eq!((new_job.processed, new_job.total), (1, 2));
+}
+
+/// Identification retries use 60 s then 600 s, the third failure is terminal,
+/// and retries/new pending rows keep `total = processed + backlog`.
+#[tokio::test]
+async fn identification_retry_and_backlog_totals() {
+    let pool = pool().await;
+    let first = add_identification_track(&pool, "Первый").await;
+    let job = repo::identification::create_job(&pool, "manual", 99).await.unwrap();
+    assert_eq!(job.total, 1, "creation must use the actual backlog, not a stale total");
+
+    for (index, expected) in [60, 600].into_iter().enumerate() {
+        let claim = repo::identification::claim_next(&pool, job.id, 1).await.unwrap().unwrap();
+        assert_eq!(claim.attempts, index as i64 + 1);
+        assert!(repo::identification::save_failed(
+            &pool,
+            first,
+            job.id,
+            claim.claim_token,
+            claim.attempts,
+            "decode",
+        )
+        .await
+        .unwrap());
+        let (status, _, next, _, _, _) = identification_row(&pool, first).await;
+        assert_eq!(status, "pending");
+        let next = next.expect("retry delay must be scheduled");
+        let delay = chrono::DateTime::parse_from_rfc3339(&next).unwrap().timestamp()
+            - chrono::Utc::now().timestamp();
+        assert!((expected - 5..=expected + 5).contains(&delay));
+        let current = repo::identification::get_job(&pool, job.id).await.unwrap();
+        assert_eq!((current.processed, current.total, current.failed), (0, 1, 0));
+
+        sqlx::query("UPDATE track_identification SET next_attempt_at = NULL WHERE track_id = ?")
+            .bind(first)
+            .execute(&pool)
+            .await
+            .unwrap();
+    }
+
+    let claim = repo::identification::claim_next(&pool, job.id, 1).await.unwrap().unwrap();
+    assert_eq!(claim.attempts, 3);
+    assert!(repo::identification::save_failed(
+        &pool,
+        first,
+        job.id,
+        claim.claim_token,
+        claim.attempts,
+        "decode",
+    )
+    .await
+    .unwrap());
+    let (status, _, next, _, _, _) = identification_row(&pool, first).await;
+    assert_eq!((status.as_str(), next), ("failed", None));
+    let current = repo::identification::get_job(&pool, job.id).await.unwrap();
+    assert_eq!((current.processed, current.total, current.failed), (1, 1, 1));
+    assert!(!repo::identification::save_failed(
+        &pool,
+        first,
+        job.id,
+        claim.claim_token + 1,
+        claim.attempts,
+        "clobber",
+    )
+    .await
+    .unwrap());
+
+    let second = add_identification_track(&pool, "Второй").await;
+    repo::identification::refresh_job_total(&pool, job.id).await.unwrap();
+    let current = repo::identification::get_job(&pool, job.id).await.unwrap();
+    assert_eq!((current.processed, current.total), (1, 2));
+
+    let claim = repo::identification::claim_next(&pool, job.id, 1).await.unwrap().unwrap();
+    assert_eq!(claim.track_id, second);
+    assert!(repo::identification::save_skipped(
+        &pool,
+        second,
+        job.id,
+        claim.claim_token,
+        claim.attempts,
+        1,
+        "codec",
+    )
+    .await
+    .unwrap());
+    let current = repo::identification::get_job(&pool, job.id).await.unwrap();
+    assert_eq!((current.processed, current.total, current.skipped), (2, 2, 1));
+    assert!(repo::identification::finish_if_drained(&pool, job.id).await.unwrap());
+    assert_eq!(repo::identification::get_job(&pool, job.id).await.unwrap().status, "done");
+}
+
+/// Re-queueing cannot reset a live identification claim, and manual locks make
+/// every outcome and recovery leave that row authoritative.
+#[tokio::test]
+async fn identification_locked_and_live_claims_are_not_clobbered() {
+    let pool = pool().await;
+    let id = add_identification_track(&pool, "Трек").await;
+    let job = repo::identification::create_job(&pool, "manual", 1).await.unwrap();
+    let claim = repo::identification::claim_next(&pool, job.id, 1).await.unwrap().unwrap();
+
+    assert_eq!(
+        repo::identification::queue_tracks(&pool, &[id], true, false, false, 1)
+            .await
+            .unwrap(),
+        0
+    );
+    let (status, _, _, owner, _, _) = identification_row(&pool, id).await;
+    assert_eq!((status.as_str(), owner), ("running", Some(job.id)));
+
+    sqlx::query("UPDATE track_identification SET locked = 1 WHERE track_id = ?")
+        .bind(id)
+        .execute(&pool)
+        .await
+        .unwrap();
+    let result = server::identification::providers::LookupResult::default();
+    assert!(!repo::identification::save_result(
+        &pool, id, job.id, claim.claim_token, claim.attempts, 1, &result, "done",
+    )
+    .await
+    .unwrap());
+    assert!(!repo::identification::save_done_empty(
+        &pool, id, job.id, claim.claim_token, claim.attempts, 1,
+    )
+    .await
+    .unwrap());
+    assert!(!repo::identification::save_skipped(
+        &pool, id, job.id, claim.claim_token, claim.attempts, 1, "codec",
+    )
+    .await
+    .unwrap());
+    assert!(!repo::identification::save_failed(
+        &pool, id, job.id, claim.claim_token, claim.attempts, "boom",
+    )
+    .await
+    .unwrap());
+    assert!(!repo::identification::save_fingerprint(
+        &pool, id, job.id, claim.claim_token, claim.attempts, "fp", "hash", 1, 200,
+    )
+    .await
+    .unwrap());
+
+    repo::identification::reset_running_for_job(&pool, job.id).await.unwrap();
+    repo::identification::reset_running(&pool).await.unwrap();
+    let (status, _, _, _, _, locked) = identification_row(&pool, id).await;
+    assert_eq!((status.as_str(), locked), ("running", 1));
 }
 
 /// `mark_played` records the listener's local-time context and the shared
@@ -1268,4 +1726,300 @@ async fn fallback_candidates_enforce_duration_bounds() {
     // The capped COUNT twin agrees with the rows themselves.
     let count = repo::smart::fallback_count(&pool, "day", 10).await.unwrap();
     assert_eq!(count, 2);
+}
+
+/// Two terminal workers and a drain may run concurrently. The row save and the
+/// job counter are one write transaction, so a drain cannot finish between them.
+#[tokio::test]
+async fn concurrent_terminal_saves_and_drain_keep_analysis_counters_atomic() {
+    let pool = pool().await;
+    let t1 = add_queued_track(&pool, "Concurrent 1").await;
+    let t2 = add_queued_track(&pool, "Concurrent 2").await;
+    let job = repo::analysis::create_job(&pool, "manual", 2).await.unwrap();
+    let c1 = repo::analysis::claim_next(&pool, job.id, 1).await.unwrap().unwrap();
+    let c2 = repo::analysis::claim_next(&pool, job.id, 1).await.unwrap().unwrap();
+    assert_ne!(c1.track_id, c2.track_id);
+
+    let (saved1, saved2, drained) = tokio::join!(
+        save_result_ok(&pool, t1, job.id, c1.claim_token, c1.attempts, 1),
+        save_result_ok(&pool, t2, job.id, c2.claim_token, c2.attempts, 1),
+        repo::analysis::finish_if_drained(&pool, job.id),
+    );
+    let drained = drained.unwrap();
+    assert!(saved1 && saved2);
+
+    let current = repo::analysis::get_job(&pool, job.id).await.unwrap();
+    assert_eq!((current.processed, current.total, current.analyzed), (2, 2, 2));
+    assert_eq!(repo::analysis::backlog_count(&pool).await.unwrap(), 0);
+    // If the concurrent drain did not finish the job, the next worker's drain
+    // finishes it. If it already finished the job, the follow-up is a no-op.
+    if !drained {
+        assert!(repo::analysis::finish_if_drained(&pool, job.id).await.unwrap());
+    }
+    assert_eq!(repo::analysis::get_job(&pool, job.id).await.unwrap().status, "done");
+    assert!(!drained || current.status == "done");
+}
+
+/// The same atomic save/drain invariant applies to identification.
+#[tokio::test]
+async fn concurrent_identification_saves_and_drain_keep_counters_atomic() {
+    let pool = pool().await;
+    let t1 = add_identification_track(&pool, "ID 1").await;
+    let t2 = add_identification_track(&pool, "ID 2").await;
+    let job = repo::identification::create_job(&pool, "manual", 2).await.unwrap();
+    let c1 = repo::identification::claim_next(&pool, job.id, 1).await.unwrap().unwrap();
+    let c2 = repo::identification::claim_next(&pool, job.id, 1).await.unwrap().unwrap();
+
+    let (saved1, saved2, drained) = tokio::join!(
+        repo::identification::save_done_empty(&pool, t1, job.id, c1.claim_token, c1.attempts, 1),
+        repo::identification::save_done_empty(&pool, t2, job.id, c2.claim_token, c2.attempts, 1),
+        repo::identification::finish_if_drained(&pool, job.id),
+    );
+    let saved1 = saved1.unwrap();
+    let saved2 = saved2.unwrap();
+    let drained = drained.unwrap();
+    assert!(saved1 && saved2);
+    let current = repo::identification::get_job(&pool, job.id).await.unwrap();
+    assert_eq!((current.processed, current.total), (2, 2));
+    assert_eq!(repo::identification::backlog_count(&pool).await.unwrap(), 0);
+    if !drained {
+        assert!(repo::identification::finish_if_drained(&pool, job.id).await.unwrap());
+    }
+    assert_eq!(repo::identification::get_job(&pool, job.id).await.unwrap().status, "done");
+    assert!(!drained || current.status == "done");
+}
+
+/// Start and drain are atomic with queueing. Depending on which write wins, the
+/// old job is either finished and replaced, or remains active with the new backlog.
+#[tokio::test]
+async fn analysis_start_and_drain_preserve_new_backlog() {
+    let pool = pool().await;
+    let old = add_queued_track(&pool, "Old").await;
+    let job = repo::analysis::create_job(&pool, "manual", 1).await.unwrap();
+    let claim = repo::analysis::claim_next(&pool, job.id, 1).await.unwrap().unwrap();
+    assert!(save_result_ok(&pool, old, job.id, claim.claim_token, claim.attempts, 1).await);
+
+    let new = add_queued_track(&pool, "New").await;
+    sqlx::query("UPDATE track_analysis SET status = 'done', version = 1 WHERE track_id = ?")
+        .bind(new)
+        .execute(&pool)
+        .await
+        .unwrap();
+
+    let new_ids = [new];
+    let (drained, started) = tokio::join!(
+        repo::analysis::finish_if_drained(&pool, job.id),
+        repo::analysis::start_job(&pool, "manual", &new_ids, true, 1),
+    );
+    let drained = drained.unwrap();
+    let started = started.unwrap();
+    let old_job = repo::analysis::get_job(&pool, job.id).await.unwrap();
+    let backlog = repo::analysis::backlog_count(&pool).await.unwrap();
+    assert_eq!(backlog, 1);
+    assert_eq!(started.processed + backlog, started.total);
+    if drained {
+        assert_eq!(old_job.status, "done");
+        assert_ne!(started.id, job.id);
+        assert!(started.is_active());
+        assert_eq!(started.total, 1);
+    } else {
+        assert!(old_job.is_active());
+        assert_eq!(started.id, job.id);
+        assert_eq!(started.total, 2);
+    }
+}
+
+/// Identification has the same start-versus-drain race.
+#[tokio::test]
+async fn identification_start_and_drain_preserve_new_backlog() {
+    let pool = pool().await;
+    let old = add_identification_track(&pool, "Old ID").await;
+    let job = repo::identification::create_job(&pool, "manual", 1).await.unwrap();
+    let claim = repo::identification::claim_next(&pool, job.id, 1).await.unwrap().unwrap();
+    assert!(repo::identification::save_done_empty(&pool, old, job.id, claim.claim_token, claim.attempts, 1)
+        .await
+        .unwrap());
+
+    let new = add_identification_track(&pool, "New ID").await;
+    sqlx::query("UPDATE track_identification SET status = 'done', version = 1 WHERE track_id = ?")
+        .bind(new)
+        .execute(&pool)
+        .await
+        .unwrap();
+
+    let new_ids = [new];
+    let (drained, started) = tokio::join!(
+        repo::identification::finish_if_drained(&pool, job.id),
+        repo::identification::start_job(&pool, "manual", &new_ids, true, false, false, 1),
+    );
+    let drained = drained.unwrap();
+    let started = started.unwrap();
+    let old_job = repo::identification::get_job(&pool, job.id).await.unwrap();
+    let backlog = repo::identification::backlog_count(&pool).await.unwrap();
+    assert_eq!(backlog, 1);
+    assert_eq!(started.processed + backlog, started.total);
+    if drained {
+        assert_eq!(old_job.status, "done");
+        assert_ne!(started.id, job.id);
+        assert!(started.is_active());
+        assert_eq!(started.total, 1);
+    } else {
+        assert!(old_job.is_active());
+        assert_eq!(started.id, job.id);
+        assert_eq!(started.total, 2);
+    }
+}
+
+/// Manual feature edits, rejection, and locking cannot overwrite a live claim.
+#[tokio::test]
+async fn manual_mutations_reject_live_claims() {
+    let pool = pool().await;
+    let analysis_id = add_queued_track(&pool, "Analysis live").await;
+    let analysis_job = repo::analysis::create_job(&pool, "manual", 1).await.unwrap();
+    repo::analysis::claim_next(&pool, analysis_job.id, 1).await.unwrap().unwrap();
+    let patch = models::TrackFeaturesPatch {
+        bpm: Some(99.0),
+        energy: None,
+        valence: None,
+        danceability: None,
+        acousticness: None,
+        instrumentalness: None,
+        genre_family: None,
+        mood_tags: None,
+        activity_tags: None,
+        locked: None,
+    };
+    assert!(repo::analysis::patch_features(&pool, analysis_id, &patch).await.is_err());
+    let (status, _, _, _, bpm) = analysis_row(&pool, analysis_id).await;
+    assert_eq!((status.as_str(), bpm), ("running", None));
+
+    let id = add_identification_track(&pool, "Identification live").await;
+    let job = repo::identification::create_job(&pool, "manual", 1).await.unwrap();
+    let claim = repo::identification::claim_next(&pool, job.id, 1).await.unwrap().unwrap();
+    assert!(repo::identification::set_lock(&pool, id, true).await.is_err());
+    assert!(repo::identification::reject_track(&pool, id).await.is_err());
+    let (status, _, _, owner, _, locked) = identification_row(&pool, id).await;
+    assert_eq!((status.as_str(), owner, locked), ("running", Some(job.id), 0));
+    assert_eq!(claim.attempts, 1);
+}
+
+/// Locking the last pending row refreshes the active job instead of leaving a
+/// stale total that can never satisfy `processed = total`.
+#[tokio::test]
+async fn locking_last_pending_row_refreshes_job_total() {
+    let pool = pool().await;
+    let id = add_identification_track(&pool, "Only pending").await;
+    let job = repo::identification::create_job(&pool, "manual", 1).await.unwrap();
+    assert_eq!(job.total, 1);
+    repo::identification::set_lock(&pool, id, true).await.unwrap();
+    let current = repo::identification::get_job(&pool, job.id).await.unwrap();
+    assert_eq!((current.processed, current.total), (0, 0));
+    assert_eq!(repo::identification::backlog_count(&pool).await.unwrap(), 0);
+    assert!(repo::identification::finish_if_drained(&pool, job.id).await.unwrap());
+
+    repo::identification::set_lock(&pool, id, false).await.unwrap();
+    let current = repo::identification::get_job(&pool, job.id).await.unwrap();
+    assert_eq!(current.status, "done", "a done job is frozen; unlocking must not revive it");
+}
+
+/// Deleting a pending track cascades its queue rows; both active jobs must
+/// recompute `total` from the remaining backlog so a drain can still finish.
+#[tokio::test]
+async fn deleting_pending_tracks_refreshes_active_job_totals() {
+    let pool = pool().await;
+    let first = add_identification_track(&pool, "Delete pending 1").await;
+    let second = add_identification_track(&pool, "Delete pending 2").await;
+    let analysis_job = repo::analysis::create_job(&pool, "manual", 0).await.unwrap();
+    let identification_job = repo::identification::create_job(&pool, "manual", 0).await.unwrap();
+    assert_eq!((analysis_job.total, identification_job.total), (2, 2));
+
+    repo::library::delete_track(&pool, first).await.unwrap();
+    let analysis_job = repo::analysis::get_job(&pool, analysis_job.id).await.unwrap();
+    let identification_job = repo::identification::get_job(&pool, identification_job.id).await.unwrap();
+    assert_eq!((analysis_job.processed, analysis_job.total), (0, 1));
+    assert_eq!((identification_job.processed, identification_job.total), (0, 1));
+
+    repo::library::delete_track(&pool, second).await.unwrap();
+    let analysis_job = repo::analysis::get_job(&pool, analysis_job.id).await.unwrap();
+    let identification_job = repo::identification::get_job(&pool, identification_job.id).await.unwrap();
+    assert_eq!((analysis_job.processed, analysis_job.total), (0, 0));
+    assert_eq!((identification_job.processed, identification_job.total), (0, 0));
+    assert!(repo::analysis::finish_if_drained(&pool, analysis_job.id).await.unwrap());
+    assert!(repo::identification::finish_if_drained(&pool, identification_job.id).await.unwrap());
+}
+
+/// A forced job-counter write error rolls back the terminal row and returns the
+/// exact claim to pending; a newer token cannot be recovered accidentally.
+#[tokio::test]
+async fn analysis_counter_write_failure_recovers_claim() {
+    let pool = pool().await;
+    let id = add_queued_track(&pool, "Counter failure").await;
+    let job = repo::analysis::create_job(&pool, "manual", 1).await.unwrap();
+    let claim = repo::analysis::claim_next(&pool, job.id, 1).await.unwrap().unwrap();
+    sqlx::query(
+        "CREATE TRIGGER fail_analysis_counter BEFORE UPDATE ON analysis_jobs \
+         BEGIN SELECT RAISE(ABORT, 'forced counter failure'); END",
+    )
+    .execute(&pool)
+    .await
+    .unwrap();
+    let result = repo::analysis::save_skipped(
+        &pool, id, job.id, claim.claim_token, claim.attempts, 1, "codec",
+    )
+    .await;
+    assert!(result.is_err());
+    let (status, _, attempts, _, _) = analysis_row(&pool, id).await;
+    assert_eq!((status.as_str(), attempts), ("pending", 1));
+    let owner: (Option<i64>,) = sqlx::query_as("SELECT claim_job_id FROM track_analysis WHERE track_id = ?")
+        .bind(id)
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+    assert_eq!(owner.0, None);
+    let current = repo::analysis::get_job(&pool, job.id).await.unwrap();
+    assert_eq!((current.processed, current.skipped, current.total), (0, 0, 1));
+
+    sqlx::query("DROP TRIGGER fail_analysis_counter").execute(&pool).await.unwrap();
+    let fresh = repo::analysis::claim_next(&pool, job.id, 1).await.unwrap().unwrap();
+    assert_ne!(fresh.claim_token, claim.claim_token);
+    assert!(repo::analysis::save_skipped(&pool, id, job.id, fresh.claim_token, fresh.attempts, 1, "codec")
+        .await
+        .unwrap());
+    let current = repo::analysis::get_job(&pool, job.id).await.unwrap();
+    assert_eq!((current.processed, current.skipped, current.total), (1, 1, 1));
+}
+
+/// Identification counter failures have the same exact-claim recovery behavior.
+#[tokio::test]
+async fn identification_counter_write_failure_recovers_claim() {
+    let pool = pool().await;
+    let id = add_identification_track(&pool, "ID counter failure").await;
+    let job = repo::identification::create_job(&pool, "manual", 1).await.unwrap();
+    let claim = repo::identification::claim_next(&pool, job.id, 1).await.unwrap().unwrap();
+    sqlx::query(
+        "CREATE TRIGGER fail_identification_counter BEFORE UPDATE ON identification_jobs \
+         BEGIN SELECT RAISE(ABORT, 'forced counter failure'); END",
+    )
+    .execute(&pool)
+    .await
+    .unwrap();
+    let result = repo::identification::save_skipped(
+        &pool, id, job.id, claim.claim_token, claim.attempts, 1, "codec",
+    )
+    .await;
+    assert!(result.is_err());
+    let (status, attempts, _, owner, token, _) = identification_row(&pool, id).await;
+    assert_eq!((status.as_str(), attempts, owner), ("pending", 1, None));
+    assert_eq!(token, claim.claim_token + 1);
+    let current = repo::identification::get_job(&pool, job.id).await.unwrap();
+    assert_eq!((current.processed, current.skipped, current.total), (0, 0, 1));
+
+    sqlx::query("DROP TRIGGER fail_identification_counter").execute(&pool).await.unwrap();
+    let fresh = repo::identification::claim_next(&pool, job.id, 1).await.unwrap().unwrap();
+    assert_ne!(fresh.claim_token, claim.claim_token);
+    assert!(repo::identification::save_skipped(&pool, id, job.id, fresh.claim_token, fresh.attempts, 1, "codec")
+        .await
+        .unwrap());
+    let current = repo::identification::get_job(&pool, job.id).await.unwrap();
+    assert_eq!((current.processed, current.skipped, current.total), (1, 1, 1));
 }

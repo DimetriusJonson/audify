@@ -1,9 +1,9 @@
 //! Persistence for metadata identification: the `track_identification` rows
 //! and the `identification_jobs` progress rows (plan §9.1).
 //!
-//! Mirrors `repo/analysis.rs`: one atomic claim per track, attempt-guarded
-//! saves so a stale worker can never overwrite a re-queued track, and the same
-//! exponential retry ladder (1 min → 10 min → 1 h).
+//! Mirrors `repo/analysis.rs`: one atomic, job-owned claim per track, token-
+//! and attempt-guarded saves so a stale worker cannot overwrite a re-queued
+//! track, and the same retry ladder (1 min → 10 min → terminal third failure).
 
 use sqlx::Row;
 
@@ -16,12 +16,16 @@ use crate::models::{IdentificationJob, IdentificationStatus, TrackIdentification
 /// A track claimed by a worker: what the pipeline needs to identify it.
 pub struct QueuedTrack {
     pub track_id: i64,
+    /// The job that made this claim. All automatic saves, including the apply
+    /// transaction, are restricted to this owner and token.
+    pub job_id: i64,
     pub title: String,
     pub path: String,
-    /// The `attempts` value this claim wrote: the save queries carry it so a
-    /// track that cancel/reset re-queued (bumping `attempts`) cannot be
-    /// overwritten by the stale worker's result.
+    /// The `attempts` value this claim wrote.
     pub attempts: i64,
+    /// A per-row generation token; unlike `attempts`, it never resets when a
+    /// track is re-queued.
+    pub claim_token: i64,
     /// The fingerprint stored on the row, when one was computed before: a
     /// retry never re-decodes the file.
     pub fingerprint: Option<String>,
@@ -30,41 +34,56 @@ pub struct QueuedTrack {
     pub duration_s: Option<i64>,
 }
 
-/// Atomically claims the next pending track (`pending → running`, plan §9.2).
-pub async fn claim_next(pool: &DbPool, version: i64) -> Result<Option<QueuedTrack>, AppError> {
+/// Atomically claims the next pending track for one active job
+/// (`pending → running`, plan §9.2). The job predicate closes the
+/// cancellation/claim race, and the token distinguishes every claim even when
+/// a reset restored the same attempt number.
+pub async fn claim_next(
+    pool: &DbPool,
+    job_id: i64,
+    version: i64,
+) -> Result<Option<QueuedTrack>, AppError> {
     let now = now_rfc3339();
     let row = sqlx::query(
         r#"
         UPDATE track_identification
-        SET status = 'running', attempts = attempts + 1, updated_at = ?
+        SET status = 'running', attempts = attempts + 1,
+            claim_job_id = ?, claim_token = claim_token + 1, updated_at = ?
         WHERE track_id = (
             SELECT track_id
             FROM track_identification
             WHERE status = 'pending'
               AND locked = 0
               AND (next_attempt_at IS NULL OR next_attempt_at <= ?)
-              -- `<=`: re-queued rows (skip→pending, retry ladder) keep the
-              -- current version stamp; only rows from a *newer* pipeline stay out.
+              -- `<=`: opted-in re-queued rows keep the current version stamp;
+              -- only rows from a newer pipeline stay out.
               AND version <= ?
+              AND EXISTS (
+                  SELECT 1 FROM identification_jobs
+                  WHERE id = ? AND status IN ('queued','running')
+              )
             ORDER BY
               CASE WHEN attempts = 0 THEN 0 ELSE 1 END,
               next_attempt_at,
               track_id
             LIMIT 1
         )
-        RETURNING track_id, attempts
+        RETURNING track_id, attempts, claim_token
         "#,
     )
+    .bind(job_id)
     .bind(&now)
     .bind(&now)
     .bind(version)
+    .bind(job_id)
     .fetch_optional(pool)
     .await?;
 
     let Some(track_id) = row.as_ref().map(|r| r.get::<i64, _>("track_id")) else {
         return Ok(None);
     };
-    let attempts = row.map(|r| r.get::<i64, _>("attempts")).unwrap_or(0);
+    let attempts = row.as_ref().map(|r| r.get::<i64, _>("attempts")).unwrap_or(0);
+    let claim_token = row.map(|r| r.get::<i64, _>("claim_token")).unwrap_or(0);
 
     let track = sqlx::query(
         r#"
@@ -81,9 +100,11 @@ pub async fn claim_next(pool: &DbPool, version: i64) -> Result<Option<QueuedTrac
 
     Ok(track.map(|r| QueuedTrack {
         track_id: r.get("track_id"),
+        job_id,
         title: r.get("title"),
         path: r.get("path"),
         attempts,
+        claim_token,
         fingerprint: r.get("fingerprint"),
         fingerprint_hash: r.get("fingerprint_hash"),
         fingerprint_algo: r.get("fingerprint_algo"),
@@ -91,22 +112,32 @@ pub async fn claim_next(pool: &DbPool, version: i64) -> Result<Option<QueuedTrac
     }))
 }
 
-/// Persists a computed fingerprint so a retry never re-decodes the file.
+/// Persists a computed fingerprint only while this exact claim is still live.
+/// A stale worker must not overwrite a fingerprint belonging to a newer claim.
+#[allow(clippy::too_many_arguments)]
 pub async fn save_fingerprint(
     pool: &DbPool,
     track_id: i64,
+    job_id: i64,
+    claim_token: i64,
+    attempts: i64,
     fingerprint_b64: &str,
     fingerprint_hash: &str,
     algo: i64,
     duration_s: i64,
-) -> Result<(), AppError> {
+) -> Result<bool, AppError> {
     let now = now_rfc3339();
-    sqlx::query(
+    let result = sqlx::query(
         r#"
         UPDATE track_identification
         SET fingerprint = ?, fingerprint_hash = ?, fingerprint_algo = ?,
             duration_s = ?, updated_at = ?
-        WHERE track_id = ?
+        WHERE track_id = ? AND claim_job_id = ? AND claim_token = ?
+          AND locked = 0 AND status = 'running' AND attempts = ?
+          AND EXISTS (
+              SELECT 1 FROM identification_jobs
+              WHERE id = ? AND status IN ('queued','running')
+          )
         "#,
     )
     .bind(fingerprint_b64)
@@ -115,17 +146,23 @@ pub async fn save_fingerprint(
     .bind(duration_s)
     .bind(&now)
     .bind(track_id)
+    .bind(job_id)
+    .bind(claim_token)
+    .bind(attempts)
+    .bind(job_id)
     .execute(pool)
     .await?;
-    Ok(())
+    Ok(result.rows_affected() > 0)
 }
 
-/// Stores a lookup result: status follows the thresholds (`review`/`done`),
-/// the candidate JSON is kept for the review UI. Only lands while the row is
-/// still this worker's claim (see [`crate::repo::analysis::save_result`]).
+/// Stores a lookup result only while the row is still this worker's claim.
+/// The candidate JSON is kept for the review UI.
+#[allow(clippy::too_many_arguments)]
 pub async fn save_result(
     pool: &DbPool,
     track_id: i64,
+    job_id: i64,
+    claim_token: i64,
     attempts: i64,
     version: i64,
     result: &LookupResult,
@@ -134,14 +171,27 @@ pub async fn save_result(
     let now = now_rfc3339();
     let candidate = serde_json::to_string(&result.candidate)
         .map_err(|e| AppError::invalid(format!("кандидат: {e}")))?;
+    let outcome = match status {
+        "done" => JobOutcome::Identified,
+        "review" => JobOutcome::Review,
+        "no_match" => JobOutcome::NoMatch,
+        _ => return Err(AppError::invalid(format!("неподдерживаемый статус: {status}"))),
+    };
+    let mut tx = pool.begin_with("BEGIN IMMEDIATE").await?;
 
     let row = sqlx::query(
         r#"
         UPDATE track_identification
         SET status = ?, version = ?, error = NULL, next_attempt_at = NULL,
             source = ?, acoustid_id = ?, release_group_mbid = ?, match_score = ?,
-            candidate = ?, identified_at = ?, updated_at = ?
-        WHERE track_id = ? AND locked = 0 AND status = 'running' AND attempts = ?
+            candidate = ?, identified_at = ?, updated_at = ?, claim_job_id = NULL,
+            claim_token = claim_token + 1, tags_written_at = NULL, tag_error = NULL
+        WHERE track_id = ? AND claim_job_id = ? AND claim_token = ?
+          AND locked = 0 AND status = 'running' AND attempts = ?
+          AND EXISTS (
+              SELECT 1 FROM identification_jobs
+              WHERE id = ? AND status IN ('queued','running')
+          )
         "#,
     )
     .bind(status)
@@ -154,67 +204,96 @@ pub async fn save_result(
     .bind(&now)
     .bind(&now)
     .bind(track_id)
+    .bind(job_id)
+    .bind(claim_token)
     .bind(attempts)
-    .execute(pool)
+    .bind(job_id)
+    .execute(&mut *tx)
     .await?;
-    Ok(row.rows_affected() > 0)
+    if row.rows_affected() == 0 {
+        tx.rollback().await?;
+        return Ok(false);
+    }
+    finish_save(tx, pool, track_id, job_id, claim_token, attempts, outcome).await?;
+    Ok(true)
 }
 
-/// Marks a track as permanently skipped (`disabled|no_key|no_consent|codec|too_short`).
+/// Marks a track permanently skipped, without touching a lock or another claim.
 pub async fn save_skipped(
     pool: &DbPool,
     track_id: i64,
+    job_id: i64,
+    claim_token: i64,
     attempts: i64,
     version: i64,
     reason: &str,
 ) -> Result<bool, AppError> {
     let now = now_rfc3339();
+    let mut tx = pool.begin_with("BEGIN IMMEDIATE").await?;
     let result = sqlx::query(
         r#"
         UPDATE track_identification
-        SET status = 'skipped', version = ?, error = ?, updated_at = ?
-        WHERE track_id = ? AND status = 'running' AND attempts = ?
+        SET status = 'skipped', version = ?, error = ?, updated_at = ?, claim_job_id = NULL,
+            claim_token = claim_token + 1, tags_written_at = NULL, tag_error = NULL
+        WHERE track_id = ? AND claim_job_id = ? AND claim_token = ?
+          AND locked = 0 AND status = 'running' AND attempts = ?
+          AND EXISTS (
+              SELECT 1 FROM identification_jobs
+              WHERE id = ? AND status IN ('queued','running')
+          )
         "#,
     )
     .bind(version)
     .bind(reason)
     .bind(&now)
     .bind(track_id)
+    .bind(job_id)
+    .bind(claim_token)
     .bind(attempts)
-    .execute(pool)
+    .bind(job_id)
+    .execute(&mut *tx)
     .await?;
-    Ok(result.rows_affected() > 0)
+    if result.rows_affected() == 0 {
+        tx.rollback().await?;
+        return Ok(false);
+    }
+    finish_save(tx, pool, track_id, job_id, claim_token, attempts, JobOutcome::Skipped).await?;
+    Ok(true)
 }
 
-/// Records a failed attempt: back to `pending` with the retry ladder
-/// (1 min → 10 min → 1 h) before the third failure, terminally `failed` after.
+/// Records a failed attempt: first two failures return to `pending` with delays
+/// of 1 min and 10 min; the third failure is terminal.
 pub async fn save_failed(
     pool: &DbPool,
     track_id: i64,
+    job_id: i64,
+    claim_token: i64,
     attempts: i64,
     error: &str,
 ) -> Result<bool, AppError> {
     let now = now_rfc3339();
-    let (next_status, delay_secs) = if attempts < 3 {
-        let delay = match attempts {
-            1 => 60,
-            2 => 600,
-            _ => 3600,
-        };
-        ("pending", Some(delay))
-    } else {
-        ("failed", None)
+    let (next_status, delay_secs) = match attempts {
+        1 => ("pending", Some(60)),
+        2 => ("pending", Some(600)),
+        _ => ("failed", None),
     };
-
     let next = delay_secs.and_then(|s| {
         chrono::DateTime::from_timestamp(chrono::Utc::now().timestamp() + s, 0)
             .map(|d| d.to_rfc3339_opts(chrono::SecondsFormat::Millis, true))
     });
+    let outcome = if attempts <= 2 { JobOutcome::Retry } else { JobOutcome::Failed };
+    let mut tx = pool.begin_with("BEGIN IMMEDIATE").await?;
     let result = sqlx::query(
         r#"
         UPDATE track_identification
-        SET status = ?, error = ?, next_attempt_at = ?, updated_at = ?
-        WHERE track_id = ? AND status = 'running' AND attempts = ?
+        SET status = ?, error = ?, next_attempt_at = ?, updated_at = ?, claim_job_id = NULL,
+            claim_token = claim_token + 1, tags_written_at = NULL, tag_error = NULL
+        WHERE track_id = ? AND claim_job_id = ? AND claim_token = ?
+          AND locked = 0 AND status = 'running' AND attempts = ?
+          AND EXISTS (
+              SELECT 1 FROM identification_jobs
+              WHERE id = ? AND status IN ('queued','running')
+          )
         "#,
     )
     .bind(next_status)
@@ -222,36 +301,61 @@ pub async fn save_failed(
     .bind(&next)
     .bind(&now)
     .bind(track_id)
+    .bind(job_id)
+    .bind(claim_token)
     .bind(attempts)
-    .execute(pool)
+    .bind(job_id)
+    .execute(&mut *tx)
     .await?;
-    Ok(result.rows_affected() > 0)
+    if result.rows_affected() == 0 {
+        tx.rollback().await?;
+        return Ok(false);
+    }
+    finish_save(tx, pool, track_id, job_id, claim_token, attempts, outcome).await?;
+    Ok(true)
 }
 
-/// Marks a track `done` with no changes (nothing was missing / nothing applicable).
+/// Marks a track `done` with no changes, only if its claim is still live.
 pub async fn save_done_empty(
     pool: &DbPool,
     track_id: i64,
+    job_id: i64,
+    claim_token: i64,
     attempts: i64,
     version: i64,
 ) -> Result<bool, AppError> {
     let now = now_rfc3339();
+    let mut tx = pool.begin_with("BEGIN IMMEDIATE").await?;
     let result = sqlx::query(
         r#"
         UPDATE track_identification
         SET status = 'done', version = ?, error = NULL, next_attempt_at = NULL,
-            identified_at = ?, updated_at = ?
-        WHERE track_id = ? AND status = 'running' AND attempts = ?
+            identified_at = ?, updated_at = ?, claim_job_id = NULL,
+            claim_token = claim_token + 1, tags_written_at = NULL, tag_error = NULL
+        WHERE track_id = ? AND claim_job_id = ? AND claim_token = ?
+          AND locked = 0 AND status = 'running' AND attempts = ?
+          AND EXISTS (
+              SELECT 1 FROM identification_jobs
+              WHERE id = ? AND status IN ('queued','running')
+          )
         "#,
     )
     .bind(version)
     .bind(&now)
     .bind(&now)
     .bind(track_id)
+    .bind(job_id)
+    .bind(claim_token)
     .bind(attempts)
-    .execute(pool)
+    .bind(job_id)
+    .execute(&mut *tx)
     .await?;
-    Ok(result.rows_affected() > 0)
+    if result.rows_affected() == 0 {
+        tx.rollback().await?;
+        return Ok(false);
+    }
+    finish_save(tx, pool, track_id, job_id, claim_token, attempts, JobOutcome::Nothing).await?;
+    Ok(true)
 }
 
 // ---------------------------------------------------------------------------
@@ -479,20 +583,58 @@ pub async fn load_settings(pool: &DbPool) -> Result<IdentificationSettings, AppE
 pub async fn create_job(
     pool: &DbPool,
     trigger: &str,
-    total: i64,
+    _total: i64,
 ) -> Result<IdentificationJob, AppError> {
+    // The queue is shared, so concurrent starts must return the one active job
+    // rather than create two jobs describing the same backlog.
+    let mut tx = pool.begin_with("BEGIN IMMEDIATE").await?;
+    let existing = sqlx::query_as::<_, IdentificationJob>(
+        r#"
+        SELECT id, "trigger", status, total, processed, identified, review, no_match,
+               skipped, failed, current_track, error, started_at, finished_at
+        FROM identification_jobs
+        WHERE status IN ('queued','running')
+        ORDER BY id DESC LIMIT 1
+        "#,
+    )
+    .fetch_optional(&mut *tx)
+    .await?;
+    if let Some(job) = existing {
+        sqlx::query(
+            r#"
+            UPDATE identification_jobs
+            SET total = processed + (
+                SELECT COUNT(*) FROM track_identification
+                WHERE status IN ('pending','running') AND locked = 0
+            )
+            WHERE id = ?
+            "#,
+        )
+        .bind(job.id)
+        .execute(&mut *tx)
+        .await?;
+        tx.commit().await?;
+        return get_job(pool, job.id).await;
+    }
+
+    // Keep the public signature, but derive the persisted total from the actual
+    // backlog inside the same write transaction rather than trusting a stale argument.
     let result = sqlx::query(
         r#"
         INSERT INTO identification_jobs ("trigger", status, total, started_at)
-        VALUES (?, 'running', ?, ?)
+        VALUES (?, 'running', (
+            SELECT COUNT(*) FROM track_identification
+            WHERE status IN ('pending','running') AND locked = 0
+        ), ?)
         "#,
     )
     .bind(trigger)
-    .bind(total)
     .bind(now_rfc3339())
-    .execute(pool)
+    .execute(&mut *tx)
     .await?;
-    get_job(pool, result.last_insert_rowid()).await
+    let job_id = result.last_insert_rowid();
+    tx.commit().await?;
+    get_job(pool, job_id).await
 }
 
 pub async fn get_job(pool: &DbPool, job_id: i64) -> Result<IdentificationJob, AppError> {
@@ -543,6 +685,41 @@ pub async fn set_status(pool: &DbPool, job_id: i64, status: &str) -> Result<(), 
     Ok(())
 }
 
+/// Atomically cancels an active job and resets only its own unlocked claims.
+pub async fn cancel_job(pool: &DbPool, job_id: i64) -> Result<bool, AppError> {
+    let mut tx = pool.begin_with("BEGIN IMMEDIATE").await?;
+    let now = now_rfc3339();
+    let result = sqlx::query(
+        r#"
+        UPDATE identification_jobs
+        SET status = 'canceled', finished_at = ?
+        WHERE id = ? AND status IN ('queued','running')
+        "#,
+    )
+    .bind(&now)
+    .bind(job_id)
+    .execute(&mut *tx)
+    .await?;
+    if result.rows_affected() == 0 {
+        tx.rollback().await?;
+        return Ok(false);
+    }
+    sqlx::query(
+        r#"
+        UPDATE track_identification
+        SET status = 'pending', claim_job_id = NULL, claim_token = claim_token + 1, updated_at = ?
+        WHERE status = 'running' AND claim_job_id = ? AND locked = 0
+        "#,
+    )
+    .bind(&now)
+    .bind(job_id)
+    .execute(&mut *tx)
+    .await?;
+    refresh_active_job_totals_tx(&mut tx).await?;
+    tx.commit().await?;
+    Ok(true)
+}
+
 #[derive(Clone, Copy)]
 pub enum JobOutcome {
     /// Auto-applied (status `done`).
@@ -556,61 +733,261 @@ pub enum JobOutcome {
     Failed,
     /// Nothing to do: the track is fully tagged.
     Nothing,
+    /// A failed attempt remains pending for another retry.
+    Retry,
+    /// The save was rejected because the claim, lock, or job changed.
+    Ignored,
 }
 
-/// Adds one processed track to the job counters (canceled jobs are frozen).
+/// Applies one terminal outcome and keeps `total = processed + current backlog`.
+/// Retries and ignored stale saves are not processed tracks. The single UPDATE
+/// makes the counter and total changes atomic; inactive jobs are frozen.
 pub async fn update_job(
     pool: &DbPool,
     job_id: i64,
     current_track: Option<&str>,
     outcome: JobOutcome,
 ) -> Result<(), AppError> {
-    let (identified, review, no_match, skipped, failed) = match outcome {
-        JobOutcome::Identified => (1, 0, 0, 0, 0),
-        JobOutcome::Review => (0, 1, 0, 0, 0),
-        JobOutcome::NoMatch => (0, 0, 1, 0, 0),
-        JobOutcome::Skipped => (0, 0, 0, 1, 0),
-        // CODE_REVIEW №9: «трек уже размечен» — это обработанный трек, а не
-        // пропуск из-за настроек; `skipped` остаётся только для
-        // `disabled|no_key|no_consent|codec|too_short`.
-        JobOutcome::Nothing => (0, 0, 0, 0, 0),
-        JobOutcome::Failed => (0, 0, 0, 0, 1),
+    let mut tx = pool.begin_with("BEGIN IMMEDIATE").await?;
+    update_job_tx(&mut tx, job_id, current_track, None, outcome).await?;
+    tx.commit().await?;
+    Ok(())
+}
+
+/// Transactional counterpart used by terminal track saves and automatic apply.
+/// `track_id` supplies the current title without a second database read.
+pub(crate) async fn update_job_tx(
+    tx: &mut sqlx::Transaction<'_, sqlx::sqlite::Sqlite>,
+    job_id: i64,
+    current_track: Option<&str>,
+    track_id: Option<i64>,
+    outcome: JobOutcome,
+) -> Result<(), AppError> {
+    let (processed_delta, identified, review, no_match, skipped, failed) = match outcome {
+        JobOutcome::Identified => (1, 1, 0, 0, 0, 0),
+        JobOutcome::Review => (1, 0, 1, 0, 0, 0),
+        JobOutcome::NoMatch => (1, 0, 0, 1, 0, 0),
+        JobOutcome::Skipped => (1, 0, 0, 0, 1, 0),
+        // A fully tagged track is processed, not a settings-driven skip.
+        JobOutcome::Nothing => (1, 0, 0, 0, 0, 0),
+        JobOutcome::Failed => (1, 0, 0, 0, 0, 1),
+        JobOutcome::Retry | JobOutcome::Ignored => (0, 0, 0, 0, 0, 0),
     };
     sqlx::query(
         r#"
         UPDATE identification_jobs
-        SET processed = processed + 1,
+        SET processed = processed + ?,
+            total = processed + ? + (
+                SELECT COUNT(*) FROM track_identification
+                WHERE status IN ('pending','running') AND locked = 0
+            ),
             identified = identified + ?,
             review = review + ?,
             no_match = no_match + ?,
             skipped = skipped + ?,
             failed = failed + ?,
-            current_track = COALESCE(?, current_track)
-        WHERE id = ? AND status != 'canceled'
+            current_track = COALESCE(?, (SELECT title FROM tracks WHERE id = ?), current_track)
+        WHERE id = ? AND status IN ('queued','running')
         "#,
     )
+    .bind(processed_delta)
+    .bind(processed_delta)
     .bind(identified)
     .bind(review)
     .bind(no_match)
     .bind(skipped)
     .bind(failed)
     .bind(current_track)
+    .bind(track_id)
+    .bind(job_id)
+    .execute(&mut **tx)
+    .await?;
+    Ok(())
+}
+
+/// Returns this exact claim to the queue if its transaction could not commit.
+/// The token predicate prevents recovery from touching a newer worker's claim.
+pub(crate) async fn recover_claim(
+    pool: &DbPool,
+    track_id: i64,
+    job_id: i64,
+    claim_token: i64,
+    attempts: i64,
+) -> Result<(), AppError> {
+    sqlx::query(
+        r#"
+        UPDATE track_identification
+        SET status = 'pending', claim_job_id = NULL, claim_token = claim_token + 1,
+            error = NULL, next_attempt_at = NULL, updated_at = ?
+        WHERE track_id = ? AND status = 'running' AND claim_job_id = ?
+          AND claim_token = ? AND attempts = ? AND locked = 0
+        "#,
+    )
+    .bind(now_rfc3339())
+    .bind(track_id)
+    .bind(job_id)
+    .bind(claim_token)
+    .bind(attempts)
+    .execute(pool)
+    .await?;
+    Ok(())
+}
+
+/// Commits a track save and its counter update atomically. A failed counter or
+/// commit recovers the exact claim instead of leaving it stuck in `running`.
+async fn finish_save(
+    mut tx: sqlx::Transaction<'_, sqlx::sqlite::Sqlite>,
+    pool: &DbPool,
+    track_id: i64,
+    job_id: i64,
+    claim_token: i64,
+    attempts: i64,
+    outcome: JobOutcome,
+) -> Result<(), AppError> {
+    if let Err(e) = update_job_tx(&mut tx, job_id, None, Some(track_id), outcome).await {
+        tx.rollback().await?;
+        recover_claim(pool, track_id, job_id, claim_token, attempts).await?;
+        return Err(e);
+    }
+    if let Err(e) = tx.commit().await {
+        recover_claim(pool, track_id, job_id, claim_token, attempts).await?;
+        return Err(AppError::Db(e));
+    }
+    Ok(())
+}
+
+/// Refresh all active jobs after a manual queue/lock change.
+pub(crate) async fn refresh_active_job_totals_tx(
+    tx: &mut sqlx::Transaction<'_, sqlx::sqlite::Sqlite>,
+) -> Result<(), AppError> {
+    sqlx::query(
+        r#"
+        UPDATE identification_jobs
+        SET total = processed + (
+            SELECT COUNT(*) FROM track_identification
+            WHERE status IN ('pending','running') AND locked = 0
+        )
+        WHERE status IN ('queued','running')
+        "#,
+    )
+    .execute(&mut **tx)
+    .await?;
+    Ok(())
+}
+
+/// Recomputes an active job's total after queue changes without double-counting
+/// rows that were already pending.
+pub async fn refresh_job_total(pool: &DbPool, job_id: i64) -> Result<(), AppError> {
+    sqlx::query(
+        r#"
+        UPDATE identification_jobs
+        SET total = processed + (
+            SELECT COUNT(*) FROM track_identification
+            WHERE status IN ('pending','running') AND locked = 0
+        )
+        WHERE id = ? AND status IN ('queued','running')
+        "#,
+    )
     .bind(job_id)
     .execute(pool)
     .await?;
     Ok(())
 }
 
-/// Marks the job done once its backlog is fully drained.
-///
-/// CODE_REVIEW №10: `COUNT` → сброс `running`→`pending` → статус задания
-/// выполняются в одной записи-транзакции (`BEGIN IMMEDIATE` у sqlx-sqlite).
-/// Иначе между `COUNT` и `UPDATE` новая строка очереди могла быть уже
-/// захвачена другим воркером (`claim_next`), а глобальный `UPDATE`
-/// возвращал бы её в `pending` — работа воркера терялась.
+/// Manual rejection is allowed only outside a live worker claim. The write
+/// transaction and owner predicate prevent a concurrent claim from being
+/// overwritten; the lock remains authoritative afterward.
+pub async fn reject_track(pool: &DbPool, track_id: i64) -> Result<(), AppError> {
+    let mut tx = pool.begin_with("BEGIN IMMEDIATE").await?;
+    let state = sqlx::query("SELECT status, claim_job_id FROM track_identification WHERE track_id = ?")
+        .bind(track_id)
+        .fetch_optional(&mut *tx)
+        .await?;
+    let Some(state) = state else {
+        tx.rollback().await?;
+        return Err(AppError::NotFound(format!("трек {track_id} не найден")));
+    };
+    let status: String = state.get("status");
+    let claim_job_id: Option<i64> = state.get("claim_job_id");
+    if status == "running" || claim_job_id.is_some() {
+        tx.rollback().await?;
+        return Err(AppError::InvalidInput(
+            "трек сейчас обрабатывается, повторите позже".into(),
+        ));
+    }
+
+    let result = sqlx::query(
+        r#"
+        UPDATE track_identification
+        SET status = 'no_match', locked = 1, claim_job_id = NULL,
+            claim_token = claim_token + 1, tags_written_at = NULL, tag_error = NULL,
+            updated_at = ?
+        WHERE track_id = ? AND status <> 'running' AND claim_job_id IS NULL
+        "#,
+    )
+    .bind(now_rfc3339())
+    .bind(track_id)
+    .execute(&mut *tx)
+    .await?;
+    if result.rows_affected() == 0 {
+        tx.rollback().await?;
+        return Err(AppError::InvalidInput("захват трека изменился".into()));
+    }
+    refresh_active_job_totals_tx(&mut tx).await?;
+    tx.commit().await?;
+    Ok(())
+}
+
+/// Manual lock/unlock never overwrites a live claim. Locking a review row also
+/// removes it from the review list; unlocking a pending row makes it eligible
+/// again and refreshes the active job's actual backlog.
+pub async fn set_lock(pool: &DbPool, track_id: i64, locked: bool) -> Result<(), AppError> {
+    let mut tx = pool.begin_with("BEGIN IMMEDIATE").await?;
+    let state = sqlx::query("SELECT status, claim_job_id FROM track_identification WHERE track_id = ?")
+        .bind(track_id)
+        .fetch_optional(&mut *tx)
+        .await?;
+    let Some(state) = state else {
+        tx.rollback().await?;
+        return Err(AppError::NotFound(format!("трек {track_id} не найден")));
+    };
+    let status: String = state.get("status");
+    let claim_job_id: Option<i64> = state.get("claim_job_id");
+    if status == "running" || claim_job_id.is_some() {
+        tx.rollback().await?;
+        return Err(AppError::InvalidInput(
+            "трек сейчас обрабатывается, повторите позже".into(),
+        ));
+    }
+
+    let flag = i64::from(locked);
+    let result = sqlx::query(
+        r#"
+        UPDATE track_identification
+        SET locked = ?,
+            status = CASE WHEN ? = 1 AND status = 'review' THEN 'no_match' ELSE status END,
+            claim_job_id = NULL, claim_token = claim_token + 1, updated_at = ?
+        WHERE track_id = ? AND status <> 'running' AND claim_job_id IS NULL
+        "#,
+    )
+    .bind(flag)
+    .bind(flag)
+    .bind(now_rfc3339())
+    .bind(track_id)
+    .execute(&mut *tx)
+    .await?;
+    if result.rows_affected() == 0 {
+        tx.rollback().await?;
+        return Err(AppError::InvalidInput("захват трека изменился".into()));
+    }
+    refresh_active_job_totals_tx(&mut tx).await?;
+    tx.commit().await?;
+    Ok(())
+}
+
+/// Marks an active job done once its backlog is fully drained. Live `running`
+/// claims are never reset here; crash/cancel recovery handles them explicitly.
 pub async fn finish_if_drained(pool: &DbPool, job_id: i64) -> Result<bool, AppError> {
-    // `BEGIN IMMEDIATE`: write-lock с самого начала, чтобы между `COUNT` и
-    // сбросом `running` не вклинивался чужой `claim_next`.
     let mut tx = pool.begin_with("BEGIN IMMEDIATE").await?;
     let backlog: i64 = sqlx::query_scalar(
         "SELECT COUNT(*) FROM track_identification WHERE status IN ('pending','running') AND locked = 0",
@@ -621,21 +998,14 @@ pub async fn finish_if_drained(pool: &DbPool, job_id: i64) -> Result<bool, AppEr
         tx.rollback().await?;
         return Ok(false);
     }
+    // Do not finish between a terminal save and its counter update. Otherwise
+    // another worker could mark the job done with `processed` still too low.
     let now = now_rfc3339();
-    sqlx::query(
-        r#"
-        UPDATE track_identification SET status = 'pending', updated_at = ?
-        WHERE status = 'running'
-        "#,
-    )
-    .bind(&now)
-    .execute(&mut *tx)
-    .await?;
-    sqlx::query(
+    let result = sqlx::query(
         r#"
         UPDATE identification_jobs
-        SET status = 'done', finished_at = ?
-        WHERE id = ?
+        SET status = 'done', total = processed, finished_at = ?
+        WHERE id = ? AND status IN ('queued','running') AND processed = total
         "#,
     )
     .bind(&now)
@@ -643,7 +1013,7 @@ pub async fn finish_if_drained(pool: &DbPool, job_id: i64) -> Result<bool, AppEr
     .execute(&mut *tx)
     .await?;
     tx.commit().await?;
-    Ok(true)
+    Ok(result.rows_affected() > 0)
 }
 
 /// Tracks waiting to be (or currently being) identified.
@@ -656,13 +1026,15 @@ pub async fn backlog_count(pool: &DbPool) -> Result<i64, AppError> {
     Ok(count)
 }
 
-/// `running` tracks go back to `pending` (crash/cancel recovery).
+/// Crash recovery: unlocked `running` tracks go back to `pending` and their
+/// ownership is cleared. Locked rows remain manually managed.
 pub async fn reset_running_tracks(pool: &DbPool) -> Result<(), AppError> {
     let now = now_rfc3339();
     sqlx::query(
         r#"
-        UPDATE track_identification SET status = 'pending', updated_at = ?
-        WHERE status = 'running'
+        UPDATE track_identification
+        SET status = 'pending', claim_job_id = NULL, claim_token = claim_token + 1, updated_at = ?
+        WHERE status = 'running' AND locked = 0
         "#,
     )
     .bind(&now)
@@ -671,15 +1043,44 @@ pub async fn reset_running_tracks(pool: &DbPool) -> Result<(), AppError> {
     Ok(())
 }
 
-/// App crash recovery: `running` tracks go back to `pending`, stale jobs canceled.
+/// Cancellation recovery is scoped to the canceled job; it must not reset a
+/// newer job's live claims.
+pub async fn reset_running_for_job(pool: &DbPool, job_id: i64) -> Result<(), AppError> {
+    sqlx::query(
+        r#"
+        UPDATE track_identification
+        SET status = 'pending', claim_job_id = NULL, claim_token = claim_token + 1, updated_at = ?
+        WHERE status = 'running' AND claim_job_id = ? AND locked = 0
+        "#,
+    )
+    .bind(now_rfc3339())
+    .bind(job_id)
+    .execute(pool)
+    .await?;
+    Ok(())
+}
+
+/// App crash recovery, atomic with cancellation of stale jobs.
 pub async fn reset_running(pool: &DbPool) -> Result<(), AppError> {
-    reset_running_tracks(pool).await?;
+    let mut tx = pool.begin_with("BEGIN IMMEDIATE").await?;
+    let now = now_rfc3339();
+    sqlx::query(
+        r#"
+        UPDATE track_identification
+        SET status = 'pending', claim_job_id = NULL, claim_token = claim_token + 1, updated_at = ?
+        WHERE status = 'running' AND locked = 0
+        "#,
+    )
+    .bind(&now)
+    .execute(&mut *tx)
+    .await?;
     sqlx::query(
         "UPDATE identification_jobs SET status = 'canceled', finished_at = ? WHERE status IN ('queued','running')",
     )
-    .bind(now_rfc3339())
-    .execute(pool)
+    .bind(&now)
+    .execute(&mut *tx)
     .await?;
+    tx.commit().await?;
     Ok(())
 }
 
@@ -688,7 +1089,8 @@ pub async fn reset_versions(pool: &DbPool, version: i64) -> Result<u64, AppError
     let result = sqlx::query(
         r#"
         UPDATE track_identification
-        SET status = 'pending', attempts = 0, next_attempt_at = NULL, updated_at = ?
+        SET status = 'pending', attempts = 0, next_attempt_at = NULL,
+            claim_job_id = NULL, claim_token = claim_token + 1, updated_at = ?
         WHERE version < ? AND locked = 0 AND status IN ('done','failed','skipped','review','no_match')
         "#,
     )
@@ -702,10 +1104,10 @@ pub async fn reset_versions(pool: &DbPool, version: i64) -> Result<u64, AppError
 /// Re-queues tracks for identification (plan §10.2). `force` resets
 /// `done/review/no_match`; `retry_no_match`/`retry_failed` opt those states
 /// back in individually. Empty `track_ids` means the whole library.
-/// `locked` rows are never touched.
+/// `locked` and live `running` rows are never touched.
 #[allow(clippy::too_many_arguments)]
-pub async fn queue_tracks(
-    pool: &DbPool,
+async fn queue_tracks_tx(
+    tx: &mut sqlx::Transaction<'_, sqlx::sqlite::Sqlite>,
     track_ids: &[i64],
     force: bool,
     retry_no_match: bool,
@@ -713,8 +1115,6 @@ pub async fn queue_tracks(
     version: i64,
 ) -> Result<u64, AppError> {
     let now = now_rfc3339();
-
-    // Terminal states the caller wants reset, depending on the flags.
     let mut states: Vec<&str> = Vec::new();
     if force {
         states.extend(["done", "review", "no_match"]);
@@ -725,15 +1125,13 @@ pub async fn queue_tracks(
     if retry_failed {
         states.push("failed");
     }
-
     let set_clause = if force {
-        "status = 'pending', version = 0, attempts = 0, next_attempt_at = NULL, error = NULL, updated_at = ?"
+        "status = 'pending', version = 0, attempts = 0, next_attempt_at = NULL, error = NULL,
+         claim_job_id = NULL, claim_token = claim_token + 1, updated_at = ?"
     } else {
-        "status = 'pending', attempts = 0, next_attempt_at = NULL, error = NULL, updated_at = ?"
+        "status = 'pending', attempts = 0, next_attempt_at = NULL, error = NULL,
+         claim_job_id = NULL, claim_token = claim_token + 1, updated_at = ?"
     };
-
-    // Without force only the opted-in states (or rows with an outdated
-    // version) are eligible; with force everything except `locked` is reset.
     let mut conditions: Vec<String> = vec![format!("version < {version}")];
     for state in &states {
         conditions.push(format!("status = '{state}'"));
@@ -743,58 +1141,136 @@ pub async fn queue_tracks(
     let mut count = 0;
     if track_ids.is_empty() {
         let sql =
-            format!("UPDATE track_identification SET {set_clause} WHERE locked = 0{eligibility}");
-        count =
-            sqlx::query(crate::sqlsafe::safe(sql)).bind(&now).execute(pool).await?.rows_affected();
+            format!("UPDATE track_identification SET {set_clause} WHERE locked = 0 AND status <> 'running'{eligibility}");
+        count = sqlx::query(crate::sqlsafe::safe(sql))
+            .bind(&now)
+            .execute(&mut **tx)
+            .await?
+            .rows_affected();
         return Ok(count);
     }
-
     for chunk in track_ids.chunks(400) {
         let placeholders = vec!["?"; chunk.len()].join(",");
-        // Built from a fixed placeholder list only — ids are bind parameters.
         let sql = format!(
             "UPDATE track_identification SET {set_clause} \
-             WHERE locked = 0 AND track_id IN ({placeholders}){eligibility}"
+             WHERE locked = 0 AND status <> 'running' AND track_id IN ({placeholders}){eligibility}"
         );
         let mut query = sqlx::query(crate::sqlsafe::safe(sql)).bind(&now);
         for id in chunk {
             query = query.bind(id);
         }
-        count += query.execute(pool).await?.rows_affected();
+        count += query.execute(&mut **tx).await?.rows_affected();
     }
     Ok(count)
+}
+
+pub async fn queue_tracks(
+    pool: &DbPool,
+    track_ids: &[i64],
+    force: bool,
+    retry_no_match: bool,
+    retry_failed: bool,
+    version: i64,
+) -> Result<u64, AppError> {
+    let mut tx = pool.begin_with("BEGIN IMMEDIATE").await?;
+    let count = queue_tracks_tx(&mut tx, track_ids, force, retry_no_match, retry_failed, version).await?;
+    refresh_active_job_totals_tx(&mut tx).await?;
+    tx.commit().await?;
+    Ok(count)
+}
+
+/// Atomically queues tracks and selects/creates the active identification job.
+pub async fn start_job(
+    pool: &DbPool,
+    trigger: &str,
+    track_ids: &[i64],
+    force: bool,
+    retry_no_match: bool,
+    retry_failed: bool,
+    version: i64,
+) -> Result<IdentificationJob, AppError> {
+    let mut tx = pool.begin_with("BEGIN IMMEDIATE").await?;
+    queue_tracks_tx(&mut tx, track_ids, force, retry_no_match, retry_failed, version).await?;
+    let existing = sqlx::query_as::<_, IdentificationJob>(
+        r#"
+        SELECT id, "trigger", status, total, processed, identified, review, no_match,
+               skipped, failed, current_track, error, started_at, finished_at
+        FROM identification_jobs
+        WHERE status IN ('queued','running')
+        ORDER BY id DESC LIMIT 1
+        "#,
+    )
+    .fetch_optional(&mut *tx)
+    .await?;
+    if let Some(job) = existing {
+        sqlx::query(
+            r#"
+            UPDATE identification_jobs
+            SET total = processed + (
+                SELECT COUNT(*) FROM track_identification
+                WHERE status IN ('pending','running') AND locked = 0
+            )
+            WHERE id = ?
+            "#,
+        )
+        .bind(job.id)
+        .execute(&mut *tx)
+        .await?;
+        tx.commit().await?;
+        return get_job(pool, job.id).await;
+    }
+    let result = sqlx::query(
+        r#"
+        INSERT INTO identification_jobs ("trigger", status, total, started_at)
+        VALUES (?, 'running', (
+            SELECT COUNT(*) FROM track_identification
+            WHERE status IN ('pending','running') AND locked = 0
+        ), ?)
+        "#,
+    )
+    .bind(trigger)
+    .bind(now_rfc3339())
+    .execute(&mut *tx)
+    .await?;
+    let job_id = result.last_insert_rowid();
+    tx.commit().await?;
+    get_job(pool, job_id).await
 }
 
 /// Re-queues rows skipped due to `disabled`/`no_key`/`no_consent` once the
 /// feature is enabled again (plan §7.6).
 pub async fn requeue_unavailable(pool: &DbPool) -> Result<u64, AppError> {
+    let mut tx = pool.begin_with("BEGIN IMMEDIATE").await?;
+    let now = now_rfc3339();
     let requeued = sqlx::query(
         r#"
         UPDATE track_identification
-        SET status = 'pending', attempts = 0, next_attempt_at = NULL, error = NULL, updated_at = ?
-        WHERE status = 'skipped' AND error IN ('disabled', 'no_key', 'no_consent')
+        SET status = 'pending', attempts = 0, next_attempt_at = NULL, error = NULL,
+            claim_job_id = NULL, claim_token = claim_token + 1, updated_at = ?
+        WHERE status = 'skipped' AND locked = 0
+          AND error IN ('disabled', 'no_key', 'no_consent')
         "#,
     )
-    .bind(now_rfc3339())
-    .execute(pool)
+    .bind(&now)
+    .execute(&mut *tx)
     .await?
     .rows_affected();
 
-    // CODE_REVIEW №14: возвращённые в очередь треки увеличивают объём активной
-    // работы — иначе `processed` обгонит `total` (`processed <= total` —
-    // контракт SSE-кадров и ответа `POST /metadata/run`).
-    if requeued > 0 {
-        sqlx::query(
-            r#"
-            UPDATE identification_jobs
-            SET total = total + ?
-            WHERE status IN ('pending', 'running')
-            "#,
+    // Derive the total from the actual backlog instead of adding `requeued` to
+    // the old total: rows already pending must not be counted twice.
+    sqlx::query(
+        r#"
+        UPDATE identification_jobs
+        SET total = processed + (
+            SELECT COUNT(*) FROM track_identification
+            WHERE status IN ('pending','running') AND locked = 0
         )
-        .bind(requeued as i64)
-        .execute(pool)
-        .await?;
-    }
+        WHERE status IN ('queued','running')
+        "#,
+    )
+    .execute(&mut *tx)
+    .await?;
+    tx.commit().await?;
     Ok(requeued)
 }
 

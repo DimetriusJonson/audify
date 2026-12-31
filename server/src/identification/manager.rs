@@ -192,25 +192,12 @@ impl IdentificationManager {
                 "сначала дождитесь окончания переноса библиотеки",
             ));
         }
-        // An in-flight job already consumes the pending backlog — appending
-        // tracks and returning the current job is enough. The kick matters:
-        // idle workers would otherwise sleep up to 60 s before noticing.
-        if let Some(job) = identification::active_job(&self.pool).await? {
-            identification::queue_tracks(
-                &self.pool,
-                track_ids,
-                options.force,
-                options.retry_no_match,
-                options.retry_failed,
-                IDENTIFICATION_VERSION,
-            )
-            .await?;
-            self.kick();
-            return Ok(job);
-        }
-
-        identification::queue_tracks(
+        // Queueing and active-job selection are one transaction. If draining
+        // wins just before this call, a replacement job is created for the new
+        // backlog instead of returning an already-drained job.
+        let job = identification::start_job(
             &self.pool,
+            trigger,
             track_ids,
             options.force,
             options.retry_no_match,
@@ -218,23 +205,19 @@ impl IdentificationManager {
             IDENTIFICATION_VERSION,
         )
         .await?;
-        let backlog = identification::backlog_count(&self.pool).await?;
-        let job = identification::create_job(&self.pool, trigger, backlog).await?;
         self.spawn_workers();
         self.kick();
         Ok(job)
     }
 
-    /// Cancels the active job. The worker notices between tracks; a track
-    /// being processed is reset back to the queue, and its late result is
-    /// dropped by the `running`+`attempts` guard in the save queries.
+    /// Cancels the active job. Status change and recovery of this job's claims
+    /// are atomic; a late result is dropped by the job/token/`running` guards.
     pub async fn cancel(&self, job_id: i64) -> Result<(), AppError> {
         let job = identification::get_job(&self.pool, job_id).await?;
         if !job.is_active() {
             return Ok(());
         }
-        identification::set_status(&self.pool, job_id, "canceled").await?;
-        identification::reset_running_tracks(&self.pool).await?;
+        identification::cancel_job(&self.pool, job_id).await?;
         self.publish_job(job_id).await;
         self.kick();
         Ok(())
@@ -253,7 +236,8 @@ impl IdentificationManager {
         let row = sqlx::query(
             r#"
             SELECT t.id AS track_id, t.title, t.path,
-                   ti.attempts, ti.fingerprint, ti.fingerprint_hash,
+                   ti.attempts, ti.claim_job_id, ti.claim_token,
+                   ti.fingerprint, ti.fingerprint_hash,
                    ti.fingerprint_algo, ti.duration_s,
                    ti.candidate, ti.locked, ti.status, ti.match_score, ti.source
             FROM tracks t
@@ -286,9 +270,13 @@ impl IdentificationManager {
 
         let track = QueuedTrack {
             track_id: row.get("track_id"),
+            // Manual apply is not an automatic claim; `apply` uses these fields
+            // only for the automatic path.
+            job_id: row.get::<Option<i64>, _>("claim_job_id").unwrap_or(0),
             title: row.get("title"),
             path: row.get("path"),
             attempts: row.get("attempts"),
+            claim_token: row.get("claim_token"),
             fingerprint: row.get("fingerprint"),
             fingerprint_hash: row.get("fingerprint_hash"),
             fingerprint_algo: row.get("fingerprint_algo"),
@@ -306,22 +294,24 @@ impl IdentificationManager {
             candidate,
         };
 
-        self.apply(&track, &result, &settings, Some(fields)).await.map_err(AppError::InvalidInput)
+        self.apply(&track, &result, &settings, Some(fields))
+            .await
+            .map_err(AppError::InvalidInput)?;
+        // A manual apply can remove a pending row from the automatic backlog.
+        self.kick();
+        if let Some(job) = identification::active_job(&self.pool).await? {
+            self.publish_job(job.id).await;
+        }
+        Ok(())
     }
 
     /// "Это не тот трек" (plan §8.2): `no_match` + `locked` so neither the
     /// worker nor a later scan touches the track again.
     pub async fn reject(&self, track_id: i64) -> Result<(), AppError> {
-        let result = sqlx::query(
-            "UPDATE track_identification SET status = 'no_match', locked = 1, updated_at = ? \
-             WHERE track_id = ?",
-        )
-        .bind(crate::models::now_rfc3339())
-        .bind(track_id)
-        .execute(&self.pool)
-        .await?;
-        if result.rows_affected() == 0 {
-            return Err(AppError::NotFound(format!("трек {track_id} не найден")));
+        identification::reject_track(&self.pool, track_id).await?;
+        self.kick();
+        if let Some(job) = identification::active_job(&self.pool).await? {
+            self.publish_job(job.id).await;
         }
         Ok(())
     }
@@ -329,23 +319,10 @@ impl IdentificationManager {
     /// "Не трогать автоматически" (plan §10.5). `locked=true` also moves a
     /// `review` track to `no_match` so it leaves the review list.
     pub async fn set_locked(&self, track_id: i64, locked: bool) -> Result<(), AppError> {
-        let now = crate::models::now_rfc3339();
-        let flag = i64::from(locked);
-        let result = sqlx::query(
-            "UPDATE track_identification \
-             SET locked = ?, \
-                 status = CASE WHEN ? = 1 AND status = 'review' THEN 'no_match' ELSE status END, \
-                 updated_at = ? \
-             WHERE track_id = ?",
-        )
-        .bind(flag)
-        .bind(flag)
-        .bind(&now)
-        .bind(track_id)
-        .execute(&self.pool)
-        .await?;
-        if result.rows_affected() == 0 {
-            return Err(AppError::NotFound(format!("трек {track_id} не найден")));
+        identification::set_lock(&self.pool, track_id, locked).await?;
+        self.kick();
+        if let Some(job) = identification::active_job(&self.pool).await? {
+            self.publish_job(job.id).await;
         }
         Ok(())
     }
@@ -373,16 +350,25 @@ impl IdentificationManager {
     async fn run_worker(&self) {
         let mut since_publish = std::time::Instant::now();
         loop {
+            // Register before the database check. `notify_waiters` does not store
+            // a permit, so a kick between the check and the wait must not be lost.
+            let wake = self.notify.notified();
+            tokio::pin!(wake);
+            wake.as_mut().enable();
+
             // Idle until there is an active job.
             let job = match identification::active_job(&self.pool).await {
                 Ok(Some(job)) if job.is_active() => job,
                 _ => {
-                    self.wait().await;
+                    tokio::select! {
+                        _ = wake.as_mut() => {}
+                        _ = tokio::time::sleep(std::time::Duration::from_secs(60)) => {}
+                    }
                     continue;
                 }
             };
 
-            match identification::claim_next(&self.pool, IDENTIFICATION_VERSION).await {
+            match identification::claim_next(&self.pool, job.id, IDENTIFICATION_VERSION).await {
                 Ok(None) => {
                     // Backlog drained (or nothing eligible right now — failed
                     // retries wake up via the 60 s poll).
@@ -390,19 +376,15 @@ impl IdentificationManager {
                     {
                         self.publish_job(job.id).await;
                     }
-                    self.wait().await;
+                    tokio::select! {
+                        _ = wake.as_mut() => {}
+                        _ = tokio::time::sleep(std::time::Duration::from_secs(60)) => {}
+                    }
                 }
                 Ok(Some(track)) => {
-                    let outcome = self.process(&track).await;
-                    if let Err(e) =
-                        identification::update_job(&self.pool, job.id, Some(&track.title), outcome)
-                            .await
-                    {
-                        // The track outcome is already persisted; a failed
-                        // counter write must not kill the worker and strand
-                        // the job as `running` forever.
-                        tracing::warn!("identification update_job failed: {e}");
-                    }
+                    // The terminal save and its counter update are atomic. A
+                    // separate counter write would double-count the track.
+                    let _ = self.process(&track).await;
                     // Throttled progress broadcast: every 500 ms or every 10th
                     // track (read *before* this track finished, so the track
                     // just done is `processed + 1`).
@@ -421,93 +403,126 @@ impl IdentificationManager {
         }
     }
 
-    async fn wait(&self) {
-        tokio::select! {
-            _ = self.notify.notified() => {}
-            _ = tokio::time::sleep(std::time::Duration::from_secs(60)) => {}
+    /// Identifies one track end-to-end, persisting the outcome.
+    async fn fail(&self, track: &QueuedTrack, message: &str) -> JobOutcome {
+        match identification::save_failed(
+            &self.pool,
+            track.track_id,
+            track.job_id,
+            track.claim_token,
+            track.attempts,
+            message,
+        )
+        .await
+        {
+            Ok(true) => failure_outcome(track.attempts),
+            Ok(false) => JobOutcome::Ignored,
+            Err(e) => {
+                tracing::warn!(track_id = track.track_id, "save_failed failed: {e}");
+                JobOutcome::Ignored
+            }
         }
     }
 
-    /// Identifies one track end-to-end, persisting the outcome.
-    async fn process(&self, track: &QueuedTrack) -> JobOutcome {
-        let title = track.title.clone();
-        let track_id = track.track_id;
+    async fn skip(&self, track: &QueuedTrack, reason: &str) -> JobOutcome {
+        match identification::save_skipped(
+            &self.pool,
+            track.track_id,
+            track.job_id,
+            track.claim_token,
+            track.attempts,
+            IDENTIFICATION_VERSION,
+            reason,
+        )
+        .await
+        {
+            Ok(true) => JobOutcome::Skipped,
+            Ok(false) => JobOutcome::Ignored,
+            Err(e) => {
+                tracing::warn!(track_id = track.track_id, "save_skipped failed: {e}");
+                JobOutcome::Ignored
+            }
+        }
+    }
 
+    async fn done_empty(&self, track: &QueuedTrack) -> JobOutcome {
+        match identification::save_done_empty(
+            &self.pool,
+            track.track_id,
+            track.job_id,
+            track.claim_token,
+            track.attempts,
+            IDENTIFICATION_VERSION,
+        )
+        .await
+        {
+            Ok(true) => JobOutcome::Nothing,
+            Ok(false) => JobOutcome::Ignored,
+            Err(e) => {
+                tracing::warn!(track_id = track.track_id, "save_done_empty failed: {e}");
+                JobOutcome::Ignored
+            }
+        }
+    }
+
+    async fn save_lookup(
+        &self,
+        track: &QueuedTrack,
+        result: &LookupResult,
+        status: &str,
+        outcome: JobOutcome,
+    ) -> JobOutcome {
+        match identification::save_result(
+            &self.pool,
+            track.track_id,
+            track.job_id,
+            track.claim_token,
+            track.attempts,
+            IDENTIFICATION_VERSION,
+            result,
+            status,
+        )
+        .await
+        {
+            Ok(true) => outcome,
+            Ok(false) => JobOutcome::Ignored,
+            Err(e) => {
+                tracing::warn!(track_id = track.track_id, "save_result failed: {e}");
+                JobOutcome::Ignored
+            }
+        }
+    }
+
+    async fn process(&self, track: &QueuedTrack) -> JobOutcome {
         let settings = self.settings().await;
 
         // Missing fields are recomputed from the *current* data (the worker
         // may run long after the row was queued).
         let state = match self.track_tags(track).await {
             Ok(Some(state)) => state,
-            Ok(None) => {
-                // Track row vanished (deleted between claim and now).
-                let _ = identification::save_done_empty(
-                    &self.pool,
-                    track_id,
-                    track.attempts,
-                    IDENTIFICATION_VERSION,
-                )
-                .await;
-                return JobOutcome::Nothing;
-            }
-            Err(e) => {
-                let _ = identification::save_failed(
-                    &self.pool,
-                    track_id,
-                    track.attempts,
-                    &e.to_string(),
-                )
-                .await;
-                return JobOutcome::Failed;
-            }
+            Ok(None) => return self.done_empty(track).await,
+            Err(e) => return self.fail(track, &e.to_string()).await,
         };
 
         let missing = missing_from_json(&state.missing_json);
         if missing.is_empty() {
-            let _ = identification::save_done_empty(
-                &self.pool,
-                track_id,
-                track.attempts,
-                IDENTIFICATION_VERSION,
-            )
-            .await;
-            return JobOutcome::Nothing;
+            return self.done_empty(track).await;
         }
 
         // Feature gates (plan §7.6): no network calls without key/consent.
         if let Some(reason) = settings.disabled_reason() {
-            let _ = identification::save_skipped(
-                &self.pool,
-                track_id,
-                track.attempts,
-                IDENTIFICATION_VERSION,
-                &reason,
-            )
-            .await;
-            return JobOutcome::Skipped;
+            return self.skip(track, &reason).await;
         }
 
         // Fingerprint: reuse the stored one when present (retry never
         // re-decodes), else decode + Chromaprint in a blocking task.
         let fp = match self.fingerprint_for(track, &settings).await {
             Ok(fp) => fp,
-            Err(FpError::Skipped(reason)) => {
-                let _ = identification::save_skipped(
-                    &self.pool,
-                    track_id,
-                    track.attempts,
-                    IDENTIFICATION_VERSION,
-                    reason,
-                )
-                .await;
-                tracing::debug!(track = %title, "skipped: {reason}");
-                return JobOutcome::Skipped;
-            }
+            Err(FpError::Stale) => return JobOutcome::Ignored,
+            Err(FpError::Skipped(reason)) => return self.skip(track, reason).await,
             Err(FpError::Failed(message)) => {
-                let _ = identification::save_failed(&self.pool, track_id, track.attempts, &message)
-                    .await;
-                tracing::warn!(track = %title, "fingerprint failed: {message}");
-                return JobOutcome::Failed;
+                tracing::warn!(track_id = track.track_id, "fingerprint failed: {message}");
+                return self.fail(track, &message).await;
             }
         };
 
@@ -519,43 +534,19 @@ impl IdentificationManager {
             existing: state.existing_tags(),
         };
 
-        let result = self.lookup(&fp, &request, &settings).await;
-        let result = match result {
+        let result = match self.lookup(&fp, &request, &settings).await {
             Ok(Some(result)) => result,
             Ok(None) => {
-                let _ = identification::save_result(
-                    &self.pool,
-                    track_id,
-                    track.attempts,
-                    IDENTIFICATION_VERSION,
-                    &empty_result(),
-                    "no_match",
-                )
-                .await;
-                return JobOutcome::NoMatch;
+                return self
+                    .save_lookup(track, &empty_result(), "no_match", JobOutcome::NoMatch)
+                    .await;
             }
             Err(ProviderError::InvalidKey) => {
-                // Stop hammering the API: the whole track goes back for retry,
-                // the user sees the key error in settings.
-                let _ = identification::save_failed(
-                    &self.pool,
-                    track_id,
-                    track.attempts,
-                    "неверный ключ AcoustID",
-                )
-                .await;
-                return JobOutcome::Failed;
+                return self.fail(track, "неверный ключ AcoustID").await;
             }
             Err(e) => {
-                let _ = identification::save_failed(
-                    &self.pool,
-                    track_id,
-                    track.attempts,
-                    &e.to_string(),
-                )
-                .await;
-                tracing::warn!(track = %title, "lookup failed: {e}");
-                return JobOutcome::Failed;
+                tracing::warn!(track_id = track.track_id, "lookup failed: {e}");
+                return self.fail(track, &e.to_string()).await;
             }
         };
 
@@ -568,35 +559,15 @@ impl IdentificationManager {
             Decision::AutoApply => match self.apply(track, &result, &settings, None).await {
                 Ok(()) => JobOutcome::Identified,
                 Err(e) => {
-                    let _ =
-                        identification::save_failed(&self.pool, track_id, track.attempts, &e).await;
-                    tracing::warn!(track = %title, "apply failed: {e}");
-                    JobOutcome::Failed
+                    tracing::warn!(track_id = track.track_id, "apply failed: {e}");
+                    self.fail(track, &e).await
                 }
             },
             Decision::Review => {
-                let _ = identification::save_result(
-                    &self.pool,
-                    track_id,
-                    track.attempts,
-                    IDENTIFICATION_VERSION,
-                    &result,
-                    "review",
-                )
-                .await;
-                JobOutcome::Review
+                self.save_lookup(track, &result, "review", JobOutcome::Review).await
             }
             Decision::NoMatch => {
-                let _ = identification::save_result(
-                    &self.pool,
-                    track_id,
-                    track.attempts,
-                    IDENTIFICATION_VERSION,
-                    &result,
-                    "no_match",
-                )
-                .await;
-                JobOutcome::NoMatch
+                self.save_lookup(track, &result, "no_match", JobOutcome::NoMatch).await
             }
         }
     }
@@ -674,17 +645,23 @@ impl IdentificationManager {
             .map_err(|e| FpError::Failed(format!("внутренняя ошибка: {e}")))?
             .map_err(map_fp_error)?;
 
-        let _ = identification::save_fingerprint(
+        match identification::save_fingerprint(
             &self.pool,
             track.track_id,
+            track.job_id,
+            track.claim_token,
+            track.attempts,
             &fp.base64,
             &fp.hash,
             i64::from(fp.algo),
             i64::from(fp.duration_s),
         )
-        .await;
-
-        Ok(fp)
+        .await
+        {
+            Ok(true) => Ok(fp),
+            Ok(false) => Err(FpError::Stale),
+            Err(e) => Err(FpError::Failed(format!("сохранение отпечатка: {e}"))),
+        }
     }
 
     /// AcoustID lookup (cached by fingerprint hash). Cover availability is
@@ -745,11 +722,23 @@ impl IdentificationManager {
 
         // 1–2. Re-read the values inside the transaction (race protection),
         // re-check `locked` and `missing_fields`.
-        let mut tx = self.pool.begin().await.map_err(|e| e.to_string())?;
+        // Take the SQLite write lock before checking ownership. Cancellation,
+        // re-queueing, or a newer claim cannot interleave with the apply.
+        let mut tx = self
+            .pool
+            .begin_with("BEGIN IMMEDIATE")
+            .await
+            .map_err(|e| e.to_string())?;
 
         let row = sqlx::query(
             r#"
             SELECT ti.locked, ti.missing_fields, ti.status,
+                   ti.claim_job_id, ti.claim_token, ti.attempts,
+                   EXISTS (
+                       SELECT 1 FROM identification_jobs j
+                       WHERE j.id = ti.claim_job_id
+                         AND j.status IN ('queued', 'running')
+                   ) AS claim_active,
                    t.title, t.artist_id, t.album_id, t.track_no, t.disc_no,
                    al.cover_path AS album_cover, al.id AS album_id,
                    ar.name AS artist_name
@@ -774,11 +763,24 @@ impl IdentificationManager {
         }
         let status: String = row.get("status");
         let manual = manual_fields.is_some();
-        if !manual && status != "running" {
-            tx.rollback().await.map_err(|e| e.to_string())?;
-            return Err(format!("трек в статусе {status}, применение отменено"));
-        }
-        if manual && status == "running" {
+        let manual_flag = i64::from(manual);
+        if !manual {
+            let claim_job_id = row.get::<Option<i64>, _>("claim_job_id");
+            let claim_token = row.get::<i64, _>("claim_token");
+            let attempts = row.get::<i64, _>("attempts");
+            let claim_active = row.get::<i64, _>("claim_active");
+            if status != "running"
+                || claim_job_id != Some(track.job_id)
+                || claim_token != track.claim_token
+                || attempts != track.attempts
+                || claim_active == 0
+            {
+                tx.rollback().await.map_err(|e| e.to_string())?;
+                return Err("захват трека изменился, автоматическое применение отменено".into());
+            }
+        } else if status == "running"
+            || row.get::<Option<i64>, _>("claim_job_id").is_some()
+        {
             tx.rollback().await.map_err(|e| e.to_string())?;
             return Err("трек сейчас обрабатывается, повторите позже".into());
         }
@@ -832,13 +834,26 @@ impl IdentificationManager {
             let now = crate::models::now_rfc3339();
             let candidate_json =
                 serde_json::to_string(candidate).map_err(|e| format!("кандидат: {e}"))?;
-            sqlx::query(
+            let updated = sqlx::query(
                 r#"
                 UPDATE track_identification
                 SET status = 'done', version = ?, source = ?, acoustid_id = ?,
                     release_group_mbid = ?, match_score = ?, candidate = ?,
-                    applied_fields = '[]', identified_at = ?, applied_at = ?, updated_at = ?
-                WHERE track_id = ?
+                    applied_fields = '[]', identified_at = ?, applied_at = ?, updated_at = ?,
+                    claim_job_id = NULL, claim_token = claim_token + 1,
+                    tags_written_at = NULL, tag_error = NULL,
+                    error = NULL, next_attempt_at = NULL
+                WHERE track_id = ? AND locked = 0 AND (
+                    (? = 1 AND claim_job_id IS NULL AND claim_token = ? AND status <> 'running')
+                    OR (
+                        ? = 0 AND claim_job_id = ? AND claim_token = ? AND attempts = ?
+                        AND status = 'running'
+                        AND EXISTS (
+                            SELECT 1 FROM identification_jobs j
+                            WHERE j.id = ? AND j.status IN ('queued', 'running')
+                        )
+                    )
+                )
                 "#,
             )
             .bind(IDENTIFICATION_VERSION)
@@ -851,10 +866,22 @@ impl IdentificationManager {
             .bind(&now)
             .bind(&now)
             .bind(track_id)
+            .bind(manual_flag)
+            .bind(track.claim_token)
+            .bind(manual_flag)
+            .bind(track.job_id)
+            .bind(track.claim_token)
+            .bind(track.attempts)
+            .bind(track.job_id)
             .execute(&mut *tx)
             .await
-            .map_err(|e| e.to_string())?;
-            tx.commit().await.map_err(|e| e.to_string())?;
+            .map_err(|e| e.to_string())?
+            .rows_affected();
+            if updated != 1 {
+                tx.rollback().await.map_err(|e| e.to_string())?;
+                return Err("захват трека изменился во время применения".into());
+            }
+            finish_apply(tx, &self.pool, track, manual, JobOutcome::Nothing).await?;
             return Ok(());
         }
 
@@ -1014,13 +1041,26 @@ impl IdentificationManager {
         let applied = missing_to_json(&fields);
         let candidate_json =
             serde_json::to_string(candidate).map_err(|e| format!("кандидат: {e}"))?;
-        sqlx::query(
+        let updated = sqlx::query(
             r#"
             UPDATE track_identification
             SET status = 'done', version = ?, source = ?, acoustid_id = ?,
                 release_group_mbid = ?, match_score = ?, candidate = ?,
-                applied_fields = ?, identified_at = ?, applied_at = ?, updated_at = ?
-            WHERE track_id = ?
+                applied_fields = ?, identified_at = ?, applied_at = ?, updated_at = ?,
+                claim_job_id = NULL, claim_token = claim_token + 1,
+                tags_written_at = NULL, tag_error = NULL,
+                error = NULL, next_attempt_at = NULL
+            WHERE track_id = ? AND locked = 0 AND (
+                (? = 1 AND claim_job_id IS NULL AND claim_token = ? AND status <> 'running')
+                OR (
+                    ? = 0 AND claim_job_id = ? AND claim_token = ? AND attempts = ?
+                    AND status = 'running'
+                    AND EXISTS (
+                        SELECT 1 FROM identification_jobs j
+                        WHERE j.id = ? AND j.status IN ('queued', 'running')
+                    )
+                )
+            )
             "#,
         )
         .bind(IDENTIFICATION_VERSION)
@@ -1034,9 +1074,21 @@ impl IdentificationManager {
         .bind(&now)
         .bind(&now)
         .bind(track_id)
+        .bind(manual_flag)
+        .bind(track.claim_token)
+        .bind(manual_flag)
+        .bind(track.job_id)
+        .bind(track.claim_token)
+        .bind(track.attempts)
+        .bind(track.job_id)
         .execute(&mut *tx)
         .await
-        .map_err(|e| e.to_string())?;
+        .map_err(|e| e.to_string())?
+        .rows_affected();
+        if updated != 1 {
+            tx.rollback().await.map_err(|e| e.to_string())?;
+            return Err("захват трека изменился во время применения".into());
+        }
 
         // 8. Empty placeholder cleanup (plan §8.3).
         sqlx::query(
@@ -1057,21 +1109,23 @@ impl IdentificationManager {
         .await
         .map_err(|e| e.to_string())?;
 
-        tx.commit().await.map_err(|e| e.to_string())?;
+        finish_apply(tx, &self.pool, track, manual, JobOutcome::Identified).await?;
 
         // Tag write-back happens *after* the commit: the UI already sees the
-        // correct data, and a failed file write is not a job failure.
+        // correct data, and a failed file write is not a job failure. The apply
+        // incremented the generation token, so later requeue/claim cannot make
+        // this write-back update a newer generation's metadata.
         if settings.write_tags {
-            self.write_back_tags(track, result, &fields, settings, cover_bytes).await;
-        } else {
-            sqlx::query(
-                "UPDATE track_identification SET tags_written_at = NULL, updated_at = ? WHERE track_id = ?",
-            )
-            .bind(&now)
-            .bind(track_id)
-            .execute(&self.pool)
-            .await
-            .map_err(|e| e.to_string())?;
+            self
+                .write_back_tags(
+                    track,
+                    result,
+                    &fields,
+                    settings,
+                    cover_bytes,
+                    track.claim_token + 1,
+                )
+                .await;
         }
 
         Ok(())
@@ -1080,6 +1134,11 @@ impl IdentificationManager {
     /// Writes the applied fields into the media file (plan §8.4). Errors are
     /// recorded in `tag_error`, never fail the job. `cover` is the already
     /// downloaded CAA cover, if any.
+    ///
+    /// The write lock is held from the generation check through the file write
+    /// and metadata commit. A requeue, lock, cancellation, or newer claim cannot
+    /// change the generation during the write. The file write itself is not a
+    /// database transaction, but its generation is stable for the whole sequence.
     async fn write_back_tags(
         &self,
         track: &QueuedTrack,
@@ -1087,9 +1146,60 @@ impl IdentificationManager {
         fields: &[MissingField],
         settings: &IdentificationSettings,
         cover: Option<Vec<u8>>,
+        generation: i64,
     ) {
+        let mut tx = match self.pool.begin_with("BEGIN IMMEDIATE").await {
+            Ok(tx) => tx,
+            Err(e) => {
+                tracing::warn!(track_id = track.track_id, "tag write transaction failed: {e}");
+                return;
+            }
+        };
+
+        let matches = sqlx::query_scalar::<_, i64>(
+            r#"
+            SELECT COUNT(*) FROM track_identification
+            WHERE track_id = ? AND status = 'done' AND version = ?
+              AND claim_token = ? AND claim_job_id IS NULL AND locked = 0
+            "#,
+        )
+        .bind(track.track_id)
+        .bind(IDENTIFICATION_VERSION)
+        .bind(generation)
+        .fetch_one(&mut *tx)
+        .await;
+        let matches = match matches {
+            Ok(count) => count == 1,
+            Err(e) => {
+                let _ = tx.rollback().await;
+                tracing::warn!(track_id = track.track_id, "generation check failed: {e}");
+                return;
+            }
+        };
+        if !matches {
+            if let Err(e) = tx.rollback().await {
+                tracing::warn!(track_id = track.track_id, "tag write rollback failed: {e}");
+            }
+            return;
+        }
+
         let Some(path) = crate::importer::media_path_for(&self.paths, &track.path) else {
-            let _ = self.record_tag_error(track.track_id, "файл вне библиотеки").await;
+            let message = "файл вне библиотеки";
+            let recorded = Self::record_tag_error_tx(&mut tx, track.track_id, generation, message).await;
+            match recorded {
+                Ok(true) => {
+                    if let Err(e) = tx.commit().await {
+                        tracing::warn!(track_id = track.track_id, "tag error commit failed: {e}");
+                    }
+                }
+                Ok(false) => {
+                    let _ = tx.rollback().await;
+                }
+                Err(e) => {
+                    let _ = tx.rollback().await;
+                    tracing::warn!(track_id = track.track_id, "tag error write failed: {e}");
+                }
+            }
             return;
         };
 
@@ -1126,48 +1236,113 @@ impl IdentificationManager {
         let outcome =
             tokio::task::spawn_blocking(move || writeback::write_tags(&path_cloned, &write)).await;
 
-        match outcome {
+        // Both metadata updates use the same transaction and generation guard.
+        // A failed metadata write rolls back without turning a file-write error
+        // into a failed identification job.
+        let metadata = match outcome {
             Ok(Ok(size)) => {
-                let now = crate::models::now_rfc3339();
-                // size_bytes refresh; file_hash deliberately untouched.
-                let _ =
-                    sqlx::query("UPDATE tracks SET size_bytes = ?, updated_at = ? WHERE id = ?")
-                        .bind(size as i64)
-                        .bind(&now)
-                        .bind(track.track_id)
-                        .execute(&self.pool)
-                        .await;
-                let _ = sqlx::query(
-                    "UPDATE track_identification SET tags_written_at = ?, tag_error = NULL, updated_at = ? WHERE track_id = ?",
-                )
-                .bind(&now)
-                .bind(&now)
-                .bind(track.track_id)
-                .execute(&self.pool)
-                .await;
+                Self::record_tag_success_tx(&mut tx, track.track_id, generation, size).await
             }
             Ok(Err(message)) => {
                 tracing::warn!(track_id = track.track_id, "tag write failed: {message}");
-                let _ = self.record_tag_error(track.track_id, &message).await;
+                Self::record_tag_error_tx(&mut tx, track.track_id, generation, &message).await
             }
             Err(e) => {
-                let _ =
-                    self.record_tag_error(track.track_id, &format!("внутренняя ошибка: {e}")).await;
+                let message = format!("внутренняя ошибка: {e}");
+                Self::record_tag_error_tx(&mut tx, track.track_id, generation, &message).await
+            }
+        };
+
+        match metadata {
+            Ok(true) => {
+                if let Err(e) = tx.commit().await {
+                    tracing::warn!(track_id = track.track_id, "tag metadata commit failed: {e}");
+                }
+            }
+            Ok(false) => {
+                if let Err(e) = tx.rollback().await {
+                    tracing::warn!(track_id = track.track_id, "tag metadata rollback failed: {e}");
+                }
+            }
+            Err(e) => {
+                if let Err(rollback) = tx.rollback().await {
+                    tracing::warn!(track_id = track.track_id, "tag metadata rollback failed: {rollback}");
+                }
+                tracing::warn!(track_id = track.track_id, "tag metadata write failed: {e}");
             }
         }
     }
 
-    async fn record_tag_error(&self, track_id: i64, message: &str) -> Result<(), AppError> {
+    /// Generation-scoped metadata helpers for the write-back transaction.
+    async fn record_tag_success_tx(
+        tx: &mut sqlx::Transaction<'_, sqlx::sqlite::Sqlite>,
+        track_id: i64,
+        generation: i64,
+        size: u64,
+    ) -> Result<bool, AppError> {
         let now = crate::models::now_rfc3339();
-        sqlx::query(
-            "UPDATE track_identification SET tag_error = ?, updated_at = ? WHERE track_id = ?",
+        let updated = sqlx::query(
+            r#"
+            UPDATE track_identification
+            SET tags_written_at = ?, tag_error = NULL, updated_at = ?
+            WHERE track_id = ? AND status = 'done' AND version = ?
+              AND claim_token = ? AND claim_job_id IS NULL AND locked = 0
+            "#,
+        )
+        .bind(&now)
+        .bind(&now)
+        .bind(track_id)
+        .bind(IDENTIFICATION_VERSION)
+        .bind(generation)
+        .execute(&mut **tx)
+        .await?;
+        if updated.rows_affected() != 1 {
+            return Ok(false);
+        }
+        // `file_hash` deliberately remains unchanged. Refresh size only through
+        // the same applied identification generation.
+        let sized = sqlx::query(
+            r#"
+            UPDATE tracks SET size_bytes = ?
+            WHERE id = ? AND EXISTS (
+                SELECT 1 FROM track_identification ti
+                WHERE ti.track_id = tracks.id AND ti.status = 'done'
+                  AND ti.version = ? AND ti.claim_token = ?
+                  AND ti.claim_job_id IS NULL AND ti.locked = 0
+            )
+            "#,
+        )
+        .bind(size as i64)
+        .bind(track_id)
+        .bind(IDENTIFICATION_VERSION)
+        .bind(generation)
+        .execute(&mut **tx)
+        .await?;
+        Ok(sized.rows_affected() == 1)
+    }
+
+    async fn record_tag_error_tx(
+        tx: &mut sqlx::Transaction<'_, sqlx::sqlite::Sqlite>,
+        track_id: i64,
+        generation: i64,
+        message: &str,
+    ) -> Result<bool, AppError> {
+        let now = crate::models::now_rfc3339();
+        let updated = sqlx::query(
+            r#"
+            UPDATE track_identification SET tag_error = ?, updated_at = ?
+            WHERE track_id = ? AND status = 'done' AND version = ?
+              AND claim_token = ? AND claim_job_id IS NULL AND locked = 0
+            "#,
         )
         .bind(message)
         .bind(&now)
         .bind(track_id)
-        .execute(&self.pool)
+        .bind(IDENTIFICATION_VERSION)
+        .bind(generation)
+        .execute(&mut **tx)
         .await?;
-        Ok(())
+        Ok(updated.rows_affected() == 1)
     }
 
     async fn publish_job(&self, job_id: i64) {
@@ -1175,6 +1350,61 @@ impl IdentificationManager {
             self.events.publish(crate::models::IdentificationEvent { job });
         }
     }
+}
+
+/// Finishes an apply transaction with its job accounting. Automatic applies
+/// count exactly one terminal track; manual review applies only refresh the
+/// active job's backlog total and never count as worker progress. If an
+/// automatic counter write or commit fails, recover only the original claim.
+async fn finish_apply(
+    mut tx: sqlx::Transaction<'_, sqlx::sqlite::Sqlite>,
+    pool: &DbPool,
+    track: &QueuedTrack,
+    manual: bool,
+    outcome: JobOutcome,
+) -> Result<(), String> {
+    let accounting = if manual {
+        identification::refresh_active_job_totals_tx(&mut tx).await
+    } else {
+        identification::update_job_tx(
+            &mut tx,
+            track.job_id,
+            Some(&track.title),
+            Some(track.track_id),
+            outcome,
+        )
+        .await
+    };
+    if let Err(e) = accounting {
+        tx.rollback().await.map_err(|e| e.to_string())?;
+        if !manual {
+            identification::recover_claim(
+                pool,
+                track.track_id,
+                track.job_id,
+                track.claim_token,
+                track.attempts,
+            )
+            .await
+            .map_err(|e| e.to_string())?;
+        }
+        return Err(format!("apply accounting failed: {e}"));
+    }
+    if let Err(e) = tx.commit().await {
+        if !manual {
+            identification::recover_claim(
+                pool,
+                track.track_id,
+                track.job_id,
+                track.claim_token,
+                track.attempts,
+            )
+            .await
+            .map_err(|e| e.to_string())?;
+        }
+        return Err(format!("apply commit failed: {e}"));
+    }
+    Ok(())
 }
 
 /// The tag state of one track as the merge policy sees it.
@@ -1208,8 +1438,18 @@ impl TrackTags {
 }
 
 enum FpError {
+    Stale,
     Skipped(&'static str),
     Failed(String),
+}
+
+/// The first two failures stay in the backlog; the third is terminal.
+fn failure_outcome(attempts: i64) -> JobOutcome {
+    if (1..=2).contains(&attempts) {
+        JobOutcome::Retry
+    } else {
+        JobOutcome::Failed
+    }
 }
 
 fn map_fp_error(e: fingerprint::FingerprintError) -> FpError {
@@ -1249,4 +1489,487 @@ pub struct StartOptions {
     pub force: bool,
     pub retry_no_match: bool,
     pub retry_failed: bool,
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::identification::merge::missing_to_json;
+    use crate::models::MetadataCandidate;
+
+    fn candidate(title: &str) -> MetadataCandidate {
+        MetadataCandidate { title: Some(title.to_string()), ..MetadataCandidate::default() }
+    }
+
+    struct Env {
+        manager: IdentificationManager,
+        pool: DbPool,
+        paths: AppPaths,
+    }
+
+    async fn env(tag: &str) -> Env {
+        let dir = std::env::temp_dir().join(format!(
+            "audify-ident-{tag}-{}-{}",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap()
+                .as_nanos()
+        ));
+        let paths = AppPaths::build(dir.clone());
+        let pool = crate::db::create_pool(&paths).await.unwrap();
+        let manager = IdentificationManager::new(pool.clone(), paths.clone());
+        Env { manager, pool, paths }
+    }
+
+    fn wav_bytes() -> Vec<u8> {
+        let sample_rate = 44_100u32;
+        let frames = sample_rate as usize * 3;
+        let mut pcm = Vec::with_capacity(frames);
+        for i in 0..frames {
+            let sample =
+                (8000.0 * (2.0 * std::f32::consts::PI * 440.0 * i as f32 / sample_rate as f32).sin())
+                    as i16;
+            pcm.extend_from_slice(&sample.to_le_bytes());
+        }
+        let data_len = pcm.len() as u32;
+        let mut out = Vec::new();
+        out.extend_from_slice(b"RIFF");
+        out.extend_from_slice(&(data_len + 36).to_le_bytes());
+        out.extend_from_slice(b"WAVEfmt ");
+        out.extend_from_slice(&16u32.to_le_bytes());
+        out.extend_from_slice(&1u16.to_le_bytes());
+        out.extend_from_slice(&1u16.to_le_bytes());
+        out.extend_from_slice(&sample_rate.to_le_bytes());
+        out.extend_from_slice(&(sample_rate * 2).to_le_bytes());
+        out.extend_from_slice(&2u16.to_le_bytes());
+        out.extend_from_slice(&16u16.to_le_bytes());
+        out.extend_from_slice(b"data");
+        out.extend_from_slice(&data_len.to_le_bytes());
+        out.extend_from_slice(&pcm);
+        out
+    }
+
+    async fn add_track(
+        env: &Env,
+        name: &str,
+        title: &str,
+        status: &str,
+        missing: &[MissingField],
+        candidate: &LookupResult,
+    ) -> (i64, std::path::PathBuf) {
+        std::fs::create_dir_all(env.paths.media_dir()).unwrap();
+        let file = env.paths.media_dir().join(format!("{name}.wav"));
+        std::fs::write(&file, wav_bytes()).unwrap();
+        sqlx::query("INSERT OR IGNORE INTO artists (name) VALUES ('Unknown Artist')")
+            .execute(&env.pool)
+            .await
+            .unwrap();
+        let artist_id: (i64,) = sqlx::query_as("SELECT id FROM artists WHERE name = 'Unknown Artist'")
+            .fetch_one(&env.pool)
+            .await
+            .unwrap();
+        let rel_path = format!("media/{name}.wav");
+        let track_id: (i64,) = sqlx::query_as(
+            "INSERT INTO tracks (artist_id, title, duration_ms, path, file_hash, added_at) \
+             VALUES (?, ?, 3000, ?, ?, ?) RETURNING id",
+        )
+        .bind(artist_id.0)
+        .bind(title)
+        .bind(&rel_path)
+        .bind(format!("hash-{name}"))
+        .bind(crate::models::now_rfc3339())
+        .fetch_one(&env.pool)
+        .await
+        .unwrap();
+        let candidate_json = serde_json::to_string(&candidate.candidate).unwrap();
+        sqlx::query(
+            "INSERT INTO track_identification \
+             (track_id, status, version, missing_fields, candidate, match_score, source) \
+             VALUES (?, ?, ?, ?, ?, ?, ?)",
+        )
+        .bind(track_id.0)
+        .bind(status)
+        .bind(IDENTIFICATION_VERSION)
+        .bind(missing_to_json(missing))
+        .bind(candidate_json)
+        .bind(candidate.score)
+        .bind(&candidate.source)
+        .execute(&env.pool)
+        .await
+        .unwrap();
+        (track_id.0, file)
+    }
+
+    fn settings(write_tags: bool) -> IdentificationSettings {
+        IdentificationSettings {
+            enabled: true,
+            write_tags,
+            download_covers: false,
+            acoustid_key: "test-key".into(),
+            auto_apply_score: 0.85,
+            review_score: 0.65,
+            cache_days: 30,
+            has_consent: true,
+        }
+    }
+
+    fn result(title: &str) -> LookupResult {
+        LookupResult {
+            candidate: candidate(title),
+            acoustid_id: Some("acoustid-id".into()),
+            score: Some(0.95),
+            source: "acoustid".into(),
+            cover_available: false,
+        }
+    }
+
+    async fn track_title(pool: &DbPool, track_id: i64) -> String {
+        sqlx::query_scalar("SELECT title FROM tracks WHERE id = ?")
+            .bind(track_id)
+            .fetch_one(pool)
+            .await
+            .unwrap()
+    }
+
+    async fn identification_state(
+        pool: &DbPool,
+        track_id: i64,
+    ) -> (String, Option<i64>, i64, i64, String, Option<String>, Option<String>) {
+        sqlx::query_as(
+            "SELECT status, claim_job_id, claim_token, attempts, applied_fields, \
+                    tags_written_at, tag_error \
+             FROM track_identification WHERE track_id = ?",
+        )
+        .bind(track_id)
+        .fetch_one(pool)
+        .await
+        .unwrap()
+    }
+
+    async fn queued_for_manual(pool: &DbPool, track_id: i64) -> QueuedTrack {
+        let row = sqlx::query(
+            "SELECT t.title, t.path, ti.attempts, ti.claim_token \
+             FROM tracks t JOIN track_identification ti ON ti.track_id = t.id \
+             WHERE t.id = ?",
+        )
+        .bind(track_id)
+        .fetch_one(pool)
+        .await
+        .unwrap();
+        use sqlx::Row;
+        QueuedTrack {
+            track_id,
+            job_id: 0,
+            title: row.get("title"),
+            path: row.get("path"),
+            attempts: row.get("attempts"),
+            claim_token: row.get("claim_token"),
+            fingerprint: None,
+            fingerprint_hash: None,
+            fingerprint_algo: None,
+            duration_s: None,
+        }
+    }
+
+    #[tokio::test]
+    async fn automatic_apply_counts_identified_and_empty_as_processed() {
+        let env = env("auto-count").await;
+        let (normal_id, _) =
+            add_track(&env, "normal", "Unknown", "pending", &[MissingField::Title], &result("ID"))
+                .await;
+        let (empty_id, _) = add_track(
+            &env,
+            "empty",
+            "Already present",
+            "pending",
+            &[MissingField::Title],
+            &result("Should not overwrite"),
+        )
+        .await;
+        let job = identification::create_job(&env.pool, "manual", 0).await.unwrap();
+        let normal_claim =
+            identification::claim_next(&env.pool, job.id, IDENTIFICATION_VERSION).await.unwrap().unwrap();
+        let empty_claim =
+            identification::claim_next(&env.pool, job.id, IDENTIFICATION_VERSION).await.unwrap().unwrap();
+        assert_eq!((normal_claim.track_id, empty_claim.track_id), (normal_id, empty_id));
+
+        env.manager
+            .apply(&normal_claim, &result("Identified"), &settings(false), None)
+            .await
+            .unwrap();
+        let current = identification::get_job(&env.pool, job.id).await.unwrap();
+        assert_eq!(
+            (current.processed, current.total, current.identified, current.skipped),
+            (1, 2, 1, 0)
+        );
+
+        // Nothing applicable still completes the row as a processed track.
+        env.manager
+            .apply(&empty_claim, &result("Should not overwrite"), &settings(false), None)
+            .await
+            .unwrap();
+        let current = identification::get_job(&env.pool, job.id).await.unwrap();
+        assert_eq!(
+            (current.processed, current.total, current.identified, current.skipped),
+            (2, 2, 1, 0)
+        );
+        assert_eq!(track_title(&env.pool, normal_id).await, "Identified");
+        assert_eq!(track_title(&env.pool, empty_id).await, "Already present");
+        let (status, owner, _, _, applied, _, _) =
+            identification_state(&env.pool, normal_id).await;
+        assert_eq!((status.as_str(), owner, applied.as_str()), ("done", None, "[\"title\"]"));
+        let (status, owner, _, _, applied, _, _) = identification_state(&env.pool, empty_id).await;
+        assert_eq!((status.as_str(), owner, applied.as_str()), ("done", None, "[]"));
+        assert!(identification::finish_if_drained(&env.pool, job.id).await.unwrap());
+    }
+
+    #[tokio::test]
+    async fn automatic_apply_requires_live_claim() {
+        let env = env("auto-owner").await;
+        let (id, _) =
+            add_track(&env, "owner", "Unknown", "pending", &[MissingField::Title], &result("ID"))
+                .await;
+        let job = identification::create_job(&env.pool, "manual", 0).await.unwrap();
+        let claim =
+            identification::claim_next(&env.pool, job.id, IDENTIFICATION_VERSION).await.unwrap().unwrap();
+        assert!(identification::cancel_job(&env.pool, job.id).await.unwrap());
+
+        let err = env
+            .manager
+            .apply(&claim, &result("Stale apply"), &settings(false), None)
+            .await
+            .unwrap_err();
+        assert!(err.contains("захват"));
+        assert_eq!(track_title(&env.pool, id).await, "Unknown");
+        let (status, owner, token, _, applied, _, _) = identification_state(&env.pool, id).await;
+        assert_eq!(
+            (status.as_str(), owner, token, applied.as_str()),
+            ("pending", None, claim.claim_token + 1, "[]")
+        );
+        let current = identification::get_job(&env.pool, job.id).await.unwrap();
+        assert_eq!((current.status.as_str(), current.processed, current.identified), ("canceled", 0, 0));
+    }
+
+    #[tokio::test]
+    async fn automatic_apply_counter_failure_recovers_exact_claim() {
+        let env = env("auto-counter").await;
+        let (id, _) =
+            add_track(&env, "counter", "Unknown", "pending", &[MissingField::Title], &result("ID"))
+                .await;
+        let job = identification::create_job(&env.pool, "manual", 0).await.unwrap();
+        let claim =
+            identification::claim_next(&env.pool, job.id, IDENTIFICATION_VERSION).await.unwrap().unwrap();
+        sqlx::query(
+            "CREATE TRIGGER fail_identification_counter BEFORE UPDATE ON identification_jobs \
+             BEGIN SELECT RAISE(ABORT, 'forced counter failure'); END",
+        )
+        .execute(&env.pool)
+        .await
+        .unwrap();
+
+        let err = env
+            .manager
+            .apply(&claim, &result("Rolled back"), &settings(false), None)
+            .await
+            .unwrap_err();
+        assert!(err.contains("apply accounting failed"));
+        assert_eq!(track_title(&env.pool, id).await, "Unknown");
+        let (status, owner, token, attempts, applied, _, _) =
+            identification_state(&env.pool, id).await;
+        assert_eq!(
+            (status.as_str(), owner, token, attempts, applied.as_str()),
+            ("pending", None, claim.claim_token + 1, claim.attempts, "[]")
+        );
+        let current = identification::get_job(&env.pool, job.id).await.unwrap();
+        assert_eq!(
+            (current.processed, current.total, current.identified),
+            (0, 1, 0)
+        );
+
+        sqlx::query("DROP TRIGGER fail_identification_counter").execute(&env.pool).await.unwrap();
+        let fresh =
+            identification::claim_next(&env.pool, job.id, IDENTIFICATION_VERSION).await.unwrap().unwrap();
+        assert_ne!(fresh.claim_token, claim.claim_token);
+        env.manager
+            .apply(&fresh, &result("Recovered"), &settings(false), None)
+            .await
+            .unwrap();
+        let current = identification::get_job(&env.pool, job.id).await.unwrap();
+        assert_eq!(
+            (current.processed, current.total, current.identified),
+            (1, 1, 1)
+        );
+    }
+
+    #[tokio::test]
+    async fn manual_apply_refreshes_backlog_without_worker_progress() {
+        let env = env("manual-apply").await;
+        let (review_id, _) = add_track(
+            &env,
+            "review",
+            "Unknown",
+            "review",
+            &[MissingField::Title],
+            &result("Manual Title"),
+        )
+        .await;
+        let (pending_id, _) =
+            add_track(&env, "pending", "Unknown", "pending", &[MissingField::Title], &result("Pending"))
+                .await;
+        let job = identification::create_job(&env.pool, "manual", 0).await.unwrap();
+        assert_eq!(job.total, 1, "only the pending row is part of the backlog");
+        let manual = queued_for_manual(&env.pool, review_id).await;
+        env.manager
+            .apply(
+                &manual,
+                &result("Manual Title"),
+                &settings(false),
+                Some(&[MissingField::Title]),
+            )
+            .await
+            .unwrap();
+        assert_eq!(track_title(&env.pool, review_id).await, "Manual Title");
+        let (status, owner, token, _, applied, _, _) =
+            identification_state(&env.pool, review_id).await;
+        assert_eq!(
+            (status.as_str(), owner, token, applied.as_str()),
+            ("done", None, manual.claim_token + 1, "[\"title\"]")
+        );
+        let current = identification::get_job(&env.pool, job.id).await.unwrap();
+        assert_eq!(
+            (current.processed, current.total, current.identified, current.review),
+            (0, 1, 0, 0),
+            "manual apply must not count as worker progress"
+        );
+
+        let claimed =
+            identification::claim_next(&env.pool, job.id, IDENTIFICATION_VERSION).await.unwrap().unwrap();
+        assert_eq!(claimed.track_id, pending_id);
+        let err = env
+            .manager
+            .apply(
+                &claimed,
+                &result("Overwrite"),
+                &settings(false),
+                Some(&[MissingField::Title]),
+            )
+            .await
+            .unwrap_err();
+        assert!(err.contains("обрабатывается"));
+        let (status, owner, token, attempts, _, _, _) =
+            identification_state(&env.pool, pending_id).await;
+        assert_eq!(
+            (status.as_str(), owner, token, attempts),
+            ("running", Some(job.id), claimed.claim_token, claimed.attempts)
+        );
+        assert_eq!(track_title(&env.pool, pending_id).await, "Unknown");
+    }
+
+    #[tokio::test]
+    async fn write_back_is_scoped_to_the_applied_generation() {
+        let env = env("writeback-gen").await;
+        let (id, file) =
+            add_track(&env, "tags", "Unknown", "pending", &[MissingField::Title], &result("ID"))
+                .await;
+        let job = identification::create_job(&env.pool, "manual", 0).await.unwrap();
+        let claim =
+            identification::claim_next(&env.pool, job.id, IDENTIFICATION_VERSION).await.unwrap().unwrap();
+        env.manager
+            .apply(&claim, &result("Identified"), &settings(false), None)
+            .await
+            .unwrap();
+        let generation = claim.claim_token + 1;
+        env.manager
+            .write_back_tags(
+                &claim,
+                &result("Identified"),
+                &[MissingField::Title],
+                &settings(true),
+                None,
+                generation,
+            )
+            .await;
+        assert_eq!(
+            crate::importer::tags::read_audio_meta(&std::fs::read(&file).unwrap())
+                .unwrap()
+                .title
+                .as_deref(),
+            Some("Identified")
+        );
+        let (_, _, _, _, _, written_at, tag_error) = identification_state(&env.pool, id).await;
+        assert!(written_at.is_some());
+        assert_eq!(tag_error, None);
+
+        identification::queue_tracks(
+            &env.pool,
+            &[id],
+            true,
+            false,
+            false,
+            IDENTIFICATION_VERSION,
+        )
+        .await
+        .unwrap();
+        let (status, owner, token, _, _, written_after_requeue, _) =
+            identification_state(&env.pool, id).await;
+        assert_eq!((status.as_str(), owner, token), ("pending", None, generation + 1));
+        env.manager
+            .write_back_tags(
+                &claim,
+                &result("Stale write"),
+                &[MissingField::Title],
+                &settings(true),
+                None,
+                generation,
+            )
+            .await;
+        assert_eq!(
+            crate::importer::tags::read_audio_meta(&std::fs::read(&file).unwrap())
+                .unwrap()
+                .title
+                .as_deref(),
+            Some("Identified"),
+            "a stale generation must not touch the media file"
+        );
+        let (_, _, _, _, _, written_after_stale, tag_error) =
+            identification_state(&env.pool, id).await;
+        assert_eq!(written_after_stale, written_after_requeue);
+        assert_eq!(tag_error, None);
+    }
+
+    #[tokio::test]
+    async fn write_back_metadata_failure_keeps_identified_job_outcome() {
+        let env = env("writeback-fail").await;
+        let (id, _) =
+            add_track(&env, "tagfail", "Unknown", "pending", &[MissingField::Title], &result("ID"))
+                .await;
+        let job = identification::create_job(&env.pool, "manual", 0).await.unwrap();
+        let claim =
+            identification::claim_next(&env.pool, job.id, IDENTIFICATION_VERSION).await.unwrap().unwrap();
+        sqlx::query(
+            "CREATE TRIGGER fail_tag_metadata BEFORE UPDATE ON track_identification \
+             WHEN NEW.tags_written_at IS NOT NULL \
+             BEGIN SELECT RAISE(ABORT, 'forced tag metadata failure'); END",
+        )
+        .execute(&env.pool)
+        .await
+        .unwrap();
+
+        env.manager
+            .apply(&claim, &result("Identified"), &settings(true), None)
+            .await
+            .expect("tag metadata failure must not fail an applied identification");
+        let (status, owner, _, _, _, written_at, tag_error) =
+            identification_state(&env.pool, id).await;
+        assert_eq!((status.as_str(), owner), ("done", None));
+        assert_eq!(written_at, None);
+        assert_eq!(tag_error, None);
+        let current = identification::get_job(&env.pool, job.id).await.unwrap();
+        assert_eq!(
+            (current.processed, current.total, current.identified, current.failed),
+            (1, 1, 1, 0)
+        );
+        assert!(identification::finish_if_drained(&env.pool, job.id).await.unwrap());
+    }
 }

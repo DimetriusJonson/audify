@@ -62,6 +62,12 @@ pub fn estimate(samples: &[f32], sample_rate: u32) -> KeyEstimate {
 }
 
 pub fn estimate_from_chroma(chroma: &[f64; 12]) -> KeyEstimate {
+    // A zero vector has no pitch information. Choosing the first profile would
+    // store an unsupported key/mode for silence or an empty spectrogram.
+    if chroma.iter().all(|v| v.abs() <= 1e-12) {
+        return KeyEstimate { key: None, mode: None, confidence: 0.0 };
+    }
+
     let mut best: Option<(i64, i64, f64)> = None; // (key, mode, score)
     let mut second = f64::NEG_INFINITY;
 
@@ -156,12 +162,13 @@ mod tests {
         assert!(est.confidence < 0.5, "confidence {}", est.confidence);
     }
 
-    /// An empty chroma still returns an answer (rotation-invariant profiles
-    /// never match a zero vector) without panicking.
+    /// An empty chroma has no key or mode; silence must not invent C major.
     #[test]
-    fn zero_chroma_does_not_panic() {
+    fn zero_chroma_has_no_key() {
         let est = estimate_from_chroma(&[0.0f64; 12]);
-        assert!(est.confidence <= 1.0);
+        assert_eq!(est.key, None);
+        assert_eq!(est.mode, None);
+        assert_eq!(est.confidence, 0.0);
     }
 
     /// The windowed estimator agrees on a synthetic sustained C-major chord:

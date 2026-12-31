@@ -127,7 +127,9 @@ pub fn family(raw: Option<&str>) -> &'static str {
         return "unknown";
     };
 
-    for part in raw.split(['/', ';', ',', '&']) {
+    // `&` is part of the R&B alias, not a genre separator. Other lists are
+    // split on `/`, `;`, and `,`; substring matching still handles "Rock & Pop".
+    for part in raw.split(['/', ';', ',']) {
         let normalized = part.trim().to_lowercase();
         if normalized.is_empty() {
             continue;
@@ -171,5 +173,8 @@ mod tests {
         assert_eq!(family(Some("Поп;Рок")), "pop");
         assert_eq!(family(None), "unknown");
         assert_eq!(family(Some("whatever")), "unknown");
+        assert_eq!(family(Some("R&B")), "rnb");
+        assert_eq!(family(Some("r'n'b")), "rnb");
+        assert_eq!(family(Some("Rock & Pop")), "rock");
     }
 }

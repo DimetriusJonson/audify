@@ -91,23 +91,10 @@ impl AnalysisManager {
                 "сначала дождитесь окончания переноса библиотеки",
             ));
         }
-        // An in-flight job already consumes the pending backlog — appending
-        // tracks and returning the current job is enough. The kick matters:
-        // idle workers would otherwise sleep up to 60 s before noticing the
-        // new tracks (CODE_REVIEW №10).
-        if let Some(job) = analysis::active_job(&self.pool).await? {
-            if !track_ids.is_empty() || force {
-                analysis::queue_tracks(&self.pool, track_ids, force, ANALYSIS_VERSION).await?;
-            }
-            // CODE_REVIEW №11: кикаем и пустой запрос — воркеры могли заснуть
-            // до 60 с и не заметить треки, добавленные напрямую в БД.
-            self.kick();
-            return Ok(job);
-        }
-
-        analysis::queue_tracks(&self.pool, track_ids, force, ANALYSIS_VERSION).await?;
-        let backlog = analysis::backlog_count(&self.pool).await?;
-        let job = analysis::create_job(&self.pool, trigger, backlog).await?;
+        // Queueing and active-job selection are one transaction. If a drain
+        // finishes just before this call, start_job creates a replacement job
+        // for the newly queued backlog instead of returning a done job.
+        let job = analysis::start_job(&self.pool, trigger, track_ids, force, ANALYSIS_VERSION).await?;
         self.spawn_workers();
         self.kick();
         Ok(job)
@@ -115,7 +102,7 @@ impl AnalysisManager {
 
     /// Cancels the active job. Workers notice between tracks; a track being
     /// decoded is reset back to the queue, and its worker's late result is
-    /// dropped by the `running`+`attempts` guard in the save queries
+    /// dropped by the job/claim-token/`running` guards in the save queries
     /// (CODE_REVIEW №11) — it can neither resurrect the track nor bump the
     /// canceled job's counters.
     pub async fn cancel(&self, job_id: i64) -> Result<(), AppError> {
@@ -123,9 +110,10 @@ impl AnalysisManager {
         if !job.is_active() {
             return Ok(());
         }
-        analysis::set_status(&self.pool, job_id, "canceled").await?;
-        // Tracks left `running` go back to the queue.
-        analysis::reset_running_tracks(&self.pool).await?;
+        // Status change and recovery of this job's claims are atomic. Only
+        // claims owned by the canceled job are reset; a newer job's live claims
+        // remain untouched.
+        analysis::cancel_job(&self.pool, job_id).await?;
         // Broadcast the canceled row right away: no worker will publish it,
         // and the UI would otherwise keep the progress card spinning forever.
         self.publish_job(job_id).await;
@@ -155,32 +143,41 @@ impl AnalysisManager {
     async fn run_worker(&self) {
         let mut since_publish = std::time::Instant::now();
         loop {
+            // Register before checking the database. `notify_waiters` does not
+            // store a permit, so creating the future only after the check can
+            // lose a kick between the check and the wait.
+            let wake = self.notify.notified();
+            tokio::pin!(wake);
+            wake.as_mut().enable();
+
             // Idle until there is an active job.
             let job = match analysis::active_job(&self.pool).await {
                 Ok(Some(job)) if job.is_active() => job,
                 _ => {
-                    self.wait().await;
+                    tokio::select! {
+                        _ = wake.as_mut() => {}
+                        _ = tokio::time::sleep(std::time::Duration::from_secs(60)) => {}
+                    }
                     continue;
                 }
             };
 
-            match analysis::claim_next(&self.pool, ANALYSIS_VERSION).await {
+            match analysis::claim_next(&self.pool, job.id, ANALYSIS_VERSION).await {
                 Ok(None) => {
                     // Backlog drained (or nothing eligible right now — failed
                     // retries wake up via the 60 s poll).
                     if analysis::finish_if_drained(&self.pool, job.id).await.unwrap_or(false) {
                         self.publish_job(job.id).await;
                     }
-                    self.wait().await;
+                    tokio::select! {
+                        _ = wake.as_mut() => {}
+                        _ = tokio::time::sleep(std::time::Duration::from_secs(60)) => {}
+                    }
                 }
                 Ok(Some(track)) => {
-                    let outcome = self.process(&track).await;
-                    if analysis::update_job(&self.pool, job.id, Some(&track.title), outcome)
-                        .await
-                        .is_err()
-                    {
-                        break;
-                    }
+                    // Terminal saves update the row and this job's counters in
+                    // one transaction. Do not apply the outcome a second time.
+                    let _ = self.process(&track).await;
                     // Throttled progress broadcast: every 500 ms or every 10th
                     // track. The counter is read *before* this track was
                     // processed, so the track just finished is `processed + 1`
@@ -197,13 +194,6 @@ impl AnalysisManager {
                     tokio::time::sleep(std::time::Duration::from_secs(5)).await;
                 }
             }
-        }
-    }
-
-    async fn wait(&self) {
-        tokio::select! {
-            _ = self.notify.notified() => {}
-            _ = tokio::time::sleep(std::time::Duration::from_secs(60)) => {}
         }
     }
 
@@ -247,6 +237,8 @@ impl AnalysisManager {
                 let saved = analysis::save_result(
                     &self.pool,
                     track.track_id,
+                    track.job_id,
+                    track.claim_token,
                     track.attempts,
                     ANALYSIS_VERSION,
                     duration_ms,
@@ -283,38 +275,81 @@ impl AnalysisManager {
                             track_id = track.track_id,
                             "result dropped: track re-queued or locked"
                         );
-                        JobOutcome::Failed
+                        JobOutcome::Ignored
                     }
                     Err(e) => {
                         tracing::warn!(track_id = track.track_id, "save_result failed: {e}");
-                        JobOutcome::Failed
+                        JobOutcome::Ignored
                     }
                 }
             }
             Ok(Err(AnalyzeError::Skipped(reason))) => {
-                let _ = analysis::save_skipped(
+                let saved = analysis::save_skipped(
                     &self.pool,
                     track.track_id,
+                    track.job_id,
+                    track.claim_token,
                     track.attempts,
                     ANALYSIS_VERSION,
                     &reason,
                 )
                 .await;
-                tracing::debug!(track = %title, "skipped: {reason}");
-                JobOutcome::Skipped
+                match saved {
+                    Ok(true) => {
+                        tracing::debug!(track = %title, "skipped: {reason}");
+                        JobOutcome::Skipped
+                    }
+                    Ok(false) => JobOutcome::Ignored,
+                    Err(e) => {
+                        tracing::warn!(track = %title, "save_skipped failed: {e}");
+                        JobOutcome::Ignored
+                    }
+                }
             }
             Ok(Err(AnalyzeError::Failed(message))) => {
-                let _ = analysis::save_failed(&self.pool, track.track_id, track.attempts, &message)
-                    .await;
-                tracing::warn!(track = %title, "analysis failed: {message}");
-                JobOutcome::Failed
+                let saved = analysis::save_failed(
+                    &self.pool,
+                    track.track_id,
+                    track.job_id,
+                    track.claim_token,
+                    track.attempts,
+                    &message,
+                )
+                .await;
+                match saved {
+                    Ok(true) => {
+                        tracing::warn!(track = %title, "analysis failed: {message}");
+                        failure_outcome(track.attempts)
+                    }
+                    Ok(false) => JobOutcome::Ignored,
+                    Err(e) => {
+                        tracing::warn!(track = %title, "save_failed failed: {e}");
+                        JobOutcome::Ignored
+                    }
+                }
             }
             Err(join_err) => {
                 let message = format!("внутренняя ошибка: {join_err}");
-                let _ = analysis::save_failed(&self.pool, track.track_id, track.attempts, &message)
-                    .await;
-                tracing::warn!(track = %title, "analysis task failed: {join_err}");
-                JobOutcome::Failed
+                let saved = analysis::save_failed(
+                    &self.pool,
+                    track.track_id,
+                    track.job_id,
+                    track.claim_token,
+                    track.attempts,
+                    &message,
+                )
+                .await;
+                match saved {
+                    Ok(true) => {
+                        tracing::warn!(track = %title, "analysis task failed: {join_err}");
+                        failure_outcome(track.attempts)
+                    }
+                    Ok(false) => JobOutcome::Ignored,
+                    Err(e) => {
+                        tracing::warn!(track = %title, "save_failed failed: {e}");
+                        JobOutcome::Ignored
+                    }
+                }
             }
         }
     }
@@ -323,6 +358,16 @@ impl AnalysisManager {
         if let Ok(job) = analysis::get_job(&self.pool, job_id).await {
             self.events.publish(crate::models::AnalysisEvent { job });
         }
+    }
+}
+
+/// The first two failures are retries; the third is terminal. A retry is
+/// still in the backlog and must not increment `processed` or `failed`.
+fn failure_outcome(attempts: i64) -> JobOutcome {
+    if (1..=2).contains(&attempts) {
+        JobOutcome::Retry
+    } else {
+        JobOutcome::Failed
     }
 }
 

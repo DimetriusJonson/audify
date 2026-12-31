@@ -406,14 +406,27 @@ pub async fn album_tracks(pool: &DbPool, album_id: i64) -> Result<Vec<TrackView>
 ///
 /// Returns the data-dir-relative audio path so the caller can remove it from disk.
 pub async fn delete_track(pool: &DbPool, id: i64) -> Result<Vec<String>, AppError> {
+    let mut tx = pool.begin_with("BEGIN IMMEDIATE").await?;
     let track: (String,) = sqlx::query_as("SELECT path FROM tracks WHERE id = ?")
         .bind(id)
-        .fetch_optional(pool)
+        .fetch_optional(&mut *tx)
         .await?
         .ok_or_else(|| AppError::not_found(format!("трек {id}")))?;
 
-    sqlx::query("DELETE FROM tracks WHERE id = ?").bind(id).execute(pool).await?;
+    sqlx::query("DELETE FROM tracks WHERE id = ?").bind(id).execute(&mut *tx).await?;
+    refresh_processing_totals_tx(&mut tx).await?;
+    tx.commit().await?;
     Ok(vec![track.0])
+}
+
+/// Removing tracks cascades their queue rows, so active analysis and
+/// identification jobs must recompute `total` from the remaining backlog in the
+/// same transaction. Otherwise a job can never reach `processed == total`.
+async fn refresh_processing_totals_tx(
+    tx: &mut sqlx::Transaction<'_, sqlx::sqlite::Sqlite>,
+) -> Result<(), AppError> {
+    crate::repo::analysis::refresh_active_job_totals_tx(tx).await?;
+    crate::repo::identification::refresh_active_job_totals_tx(tx).await
 }
 
 /// Deletes an artist together with all their albums and tracks (the schema cascades).
@@ -422,34 +435,38 @@ pub async fn delete_track(pool: &DbPool, id: i64) -> Result<Vec<String>, AppErro
 /// audio files, album covers, gallery images and the artist image — so the caller
 /// can remove them from disk.
 pub async fn delete_artist(pool: &DbPool, id: i64) -> Result<Vec<String>, AppError> {
+    let mut tx = pool.begin_with("BEGIN IMMEDIATE").await?;
     let image: (Option<String>, Option<String>) =
         sqlx::query_as("SELECT image_path, image_preview_path FROM artists WHERE id = ?")
             .bind(id)
-            .fetch_optional(pool)
+            .fetch_optional(&mut *tx)
             .await?
             .ok_or_else(|| AppError::not_found(format!("артист {id}")))?;
 
     let tracks: Vec<(String,)> = sqlx::query_as("SELECT path FROM tracks WHERE artist_id = ?")
         .bind(id)
-        .fetch_all(pool)
+        .fetch_all(&mut *tx)
         .await?;
     let covers: Vec<(Option<String>, Option<String>)> =
         sqlx::query_as("SELECT cover_path, cover_preview_path FROM albums WHERE artist_id = ?")
             .bind(id)
-            .fetch_all(pool)
+            .fetch_all(&mut *tx)
             .await?;
     let gallery: Vec<(String, Option<String>)> = sqlx::query_as(
         "SELECT ai.path, ai.preview_path FROM album_images ai \
          JOIN albums al ON al.id = ai.album_id WHERE al.artist_id = ?",
     )
     .bind(id)
-    .fetch_all(pool)
+    .fetch_all(&mut *tx)
     .await?;
 
-    let result = sqlx::query("DELETE FROM artists WHERE id = ?").bind(id).execute(pool).await?;
+    let result = sqlx::query("DELETE FROM artists WHERE id = ?").bind(id).execute(&mut *tx).await?;
     if result.rows_affected() == 0 {
+        tx.rollback().await?;
         return Err(AppError::not_found(format!("артист {id}")));
     }
+    refresh_processing_totals_tx(&mut tx).await?;
+    tx.commit().await?;
 
     let mut files: Vec<String> = tracks
         .into_iter()
@@ -513,13 +530,14 @@ pub async fn delete_album(pool: &DbPool, id: i64) -> Result<Vec<String>, AppErro
             .await?;
 
     // Tracks first, so their cascades run while the transaction is open.
-    let mut tx = pool.begin().await?;
+    let mut tx = pool.begin_with("BEGIN IMMEDIATE").await?;
     sqlx::query("DELETE FROM tracks WHERE album_id = ?").bind(id).execute(&mut *tx).await?;
     let result = sqlx::query("DELETE FROM albums WHERE id = ?").bind(id).execute(&mut *tx).await?;
     if result.rows_affected() == 0 {
         tx.rollback().await?;
         return Err(AppError::not_found(format!("альбом {id}")));
     }
+    refresh_processing_totals_tx(&mut tx).await?;
     tx.commit().await?;
 
     let mut files: Vec<String> = tracks.into_iter().map(|(path,)| path).collect();
